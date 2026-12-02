@@ -46,6 +46,54 @@ export function degenerateTail(raw, { minTail = MIN_TAIL, maxUnit = MAX_UNIT, mi
   return null;
 }
 
+// Only used after an unfinished action hits its output limit. Whole function
+// bodies can repeat while names and literal data vary, escaping the short
+// fragment detector above. Restarting such a draft is a recovery decision,
+// never a judgement about the correctness of a completed source file.
+export function repetitiveSourceTail(source) {
+  if (typeof source !== 'string' || source.length < 2000) return null;
+  const counts = new Map();
+  let blocks = 0;
+  for (const block of source.slice(-18000).split(/\n[ \t]*\n/)) {
+    if (block.length < 120 || block.split('\n').length < 5
+        || !/\b(?:def|function|fn|func)\s+[A-Za-z_$][\w$]*\s*\(/.test(block)) continue;
+    const shape = block
+      .replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`/g, 'LITERAL')
+      .replace(/\b(def|function|fn|func)\s+[A-Za-z_$][\w$]*/g, '$1 NAME')
+      .replace(/\b\d+(?:\.\d+)?\b/g, 'NUMBER')
+      .replace(/\s+/g, ' ').trim();
+    counts.set(shape, (counts.get(shape) ?? 0) + 1);
+    blocks++;
+  }
+  const repeats = Math.max(0, ...counts.values());
+  if (repeats >= 8 && repeats / blocks >= 0.7) return { blocks, repeats, unit: 'function blocks' };
+  // Literal fixture records can expand without defining any functions. Look
+  // for repeated multiline structures as well, keeping changing literal data
+  // out of the comparison. Single-line tables and small common scaffolding do
+  // not supply this signal. Complete actions never enter this recovery path.
+  const lines = source.slice(-18000).split('\n').map(line => line
+    .replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g, 'LITERAL')
+    .replace(/\b\d+(?:\.\d+)?\b/g, 'NUMBER').replace(/\s+/g, ' ').trim()).filter(Boolean);
+  const windows = [], patterns = new Map();
+  for (let i = 0; i + 8 <= lines.length; i++) {
+    const window = lines.slice(i, i + 8);
+    const shape = window.join('\n');
+    if (shape.length < 100 || new Set(window).size < 4) continue;
+    windows.push(shape);
+    patterns.set(shape, (patterns.get(shape) ?? 0) + 1);
+  }
+  const repeated = windows.filter(shape => patterns.get(shape) >= 8).length;
+  return windows.length >= 40 && repeated / windows.length >= 0.7
+    ? { blocks: windows.length, repeats: repeated, unit: 'multiline source windows' } : null;
+}
+
+export function repetitiveSourceRepairMessage({ blocks, repeats }, target = null) {
+  const subject = target ? ` for ${JSON.stringify(target)}` : '';
+  return `[repetitive-source] The unfinished action${subject} hit its output limit while repeating the same source structure (${repeats} of ${blocks} recent blocks, with names or literals changed).`
+    + ' No action from this draft was applied. Stop extending or replaying it. Emit one small, complete action from the original task; retain any required single-file format.'
+    + ' Reuse shared data or a short loop instead of enumerating near-identical helpers. For verification, write one focused test with actual assertions using the configured runner, then execute it. Fixture definitions alone verify nothing.';
+}
+
 /**
  * The repair message for a degenerated generation. Deliberately different from
  * the output-limit advice: the fix is to stop PASTING the repetitive data, not

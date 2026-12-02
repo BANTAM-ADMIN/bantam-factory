@@ -383,6 +383,10 @@ export class Executor {
     });
   }
 
+  hasPendingEditConfirmation() {
+    return this._reviewedWrites.size > 0;
+  }
+
   resolveEditConfirmation(action) {
     if (!this.editConfirmations) throw new Error("Edit confirmation receipts are disabled");
     const pending = this._reviewedWrites.get(action.id);

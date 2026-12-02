@@ -147,6 +147,7 @@ export function buildArtifact({
       rawOutput: t.rawOutput ?? null,
       parsedAction: serializableCopy(t.parsedAction ?? t.action ?? null),
       ...(t.editConfirmation ? { editConfirmation: serializableCopy(t.editConfirmation) } : {}),
+      ...(t.nativeToolRecipient ? { nativeToolRecipient: t.nativeToolRecipient } : {}),
       protocolViolation: Boolean(t.protocolViolation),
       observation: t.observation ?? null,
       rawObservation: t.rawObservation ?? null,

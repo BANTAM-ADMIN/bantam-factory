@@ -1,3 +1,4 @@
+import { collectionAuditHypothesis } from './fixtures/collection-audit-hypothesis.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -123,7 +124,7 @@ test('last-work-turn focused assertion plus actual controller project check can 
     task:'Implement and export synchronous value(items = []) in src/value.js. items must be an array, reject nonarrays. Return 7 including for an empty array. Run npm test.',
     model:{assistantPrefill:'',actTemperature:null,async complete(prompt){
       if(String(prompt).includes('You are a source-code state-machine auditor.')){
-        audits++;return {content:JSON.stringify({findings:[],note:'Execute one public-API assertion.'}),tokens:1};
+        audits++;return {content:JSON.stringify(collectionAuditHypothesis('value', 7)),tokens:1};
       }
       workerCalls++;assert.ok(actions.length);return {content:JSON.stringify(actions.shift()),tokens:1,stoppedEos:true};
     }},

@@ -127,3 +127,34 @@ handoff state under `.bantam/gpu-validation/`. Recover an interrupted GPU reserv
 with `:image recover` before resuming local inference.
 
 **[Start your first job](GETTING-STARTED.md) · [Run a fight card](BRING-YOUR-OWN-COMPARISONS.md) · [Docs](README.md)**
+
+### Inkling and Muse Glimmer
+
+A running llama.cpp server can use either native profile. For a headless run,
+pass `--endpoint` with the server's URL and choose `--profile inkling` or
+`--profile glimmer`. To register a launcher for the interactive picker, use
+your own script and its listening port.
+
+```sh
+bantam models add glimmer --script /path/to/launcher --endpoint http://localhost:8080 --match Muse-Glimmer --profile glimmer
+```
+
+Select it with `:model glimmer`. For Inkling, use `inkling` for the name and
+profile and `Inkling-2-Mini` for the match. Inkling uses separate reasoning
+and answer blocks. With `--think auto`, Glimmer can request an available tool
+during reasoning and continue with its result.
+
+### Checking a repair before the first edit
+
+Pair `--verify-first` with the project's `--verify` command to show the
+worker the starting result. Include the failing example and a passing control
+in the check output so the worker can distinguish competing fixes.
+
+```sh
+bantam run --task "Repair the parser's handling of empty fields" --verify "npm test" --verify-first --verify-workspace-read-only
+```
+
+Bantam checks the resulting workspace again before accepting completion.
+The read-only option runs the verifier in Docker with a writable `/tmp`.
+For slow checks, set `BANTAM_TEST_TIMEOUT_MS` to allow time for the build and
+the full check. `BANTAM_SHELL_TIMEOUT_MS` controls the worker's shell timeout.

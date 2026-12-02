@@ -1,3 +1,4 @@
+import { collectionAuditHypothesis } from './fixtures/collection-audit-hypothesis.js';
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -98,7 +99,7 @@ async function run(workspace, plannedActions, options = {}) {
     maxInvalidPerTurn: 0, terminalClosureTurns: 0, promptTrajectory: "extension",
     model: { assistantPrefill: "", actTemperature: null, async complete(prompt, request) {
       if (prompt.includes("You are a source-code state-machine auditor.")) return {
-        content: JSON.stringify({ findings: [], note: "A public-API assertion is still required; source review is not proof." }), tokens: 1,
+        content: JSON.stringify(collectionAuditHypothesis()), tokens: 1,
       };
       assert.ok(actions.length, "bounded scripted actions; no model requests");
       prompts.push(prompt); requests.push(request);

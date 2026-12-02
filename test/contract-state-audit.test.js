@@ -80,7 +80,9 @@ test('rejected, mixed and empty reviews archive raw notes but never replay them 
     }
     assert.match(block, /not a test result/);
     assert.equal(result.findings.length, findings.includes(finding) ? 1 : 0);
-    assert.ok(pendingContractAudit([{ contractStateAudit: result }], { generation: 7, configuredCommand: 'npm test' }).needsFocused);
+    const pending = pendingContractAudit([{ contractStateAudit: result }], { generation: 7, configuredCommand: 'npm test' });
+    if (findings.length) assert.equal(pending.needsFocused, true);
+    else assert.equal(pending, null, 'an empty review adds no focused assertion obligation');
   }
 });
 
@@ -415,8 +417,6 @@ test("new findings require differing JSON observations; old prose remains readab
   assert.ok(parseCollectionContractAudit(JSON.stringify({ findings: [legacy], note: "historical" })));
   assert.equal(parseCollectionContractAudit(JSON.stringify({ findings: [legacy], note: "historical" }), { requireContrast: true }), null);
   for (const item of [legacy,
-    { ...finding, contrast: { ...contrast, expectedJson: "true", predictedJson: "true" } },
-    { ...finding, contrast: { ...contrast, expectedJson: '{"exit":2,"stdout":""}', predictedJson: '{ "stdout":"", "exit":2 }' } },
     { ...finding, expected: "Throws", predicted: "Throws" },
     { ...finding, contrast: { ...contrast, predictedJson: 'undefined' } },
     { ...finding, contrast: { ...contrast, predictedJson: '{"exit":0,"exit":2}' } },
@@ -431,6 +431,29 @@ test("new findings require differing JSON observations; old prose remains readab
     const pending = pendingContractAudit([{ i: 0, contractStateAudit: receipt }], { generation: 7, configuredCommand: "npm test" });
     assert.equal(pending.needsFocused, true, "bad audit prose cannot bypass actual focused verification");
     assert.equal(pending.needsProject, true);
+  }
+});
+
+test('explicit equal observations propose no defect and cannot discharge an older finding', async () => {
+  for (const item of [
+    { ...finding, contrast: { ...finding.contrast, expectedJson: 'true', predictedJson: 'true' } },
+    { ...finding, contrast: { ...finding.contrast, expectedJson: '{"exit":2,"stdout":""}', predictedJson: '{ "stdout":"", "exit":2 }' } },
+    { ...finding, expected: "['a', 'z']", predicted: "['a', 'z']",
+      contrast: { ...finding.contrast, expectedJson: "['a', 'z']", predictedJson: "['a', 'z']" } },
+  ]) {
+    const receipt = await runCollection({ findings: [item], note: 'x'.repeat(300) });
+    assert.deepEqual(receipt.findings, []);
+    assert.equal(receipt.quality.dismissed.length, 1);
+    assert.equal(receipt.quality.candidateVerified, false);
+    assert.equal(pendingContractAudit([{contractStateAudit: receipt}], {generation: 7}), null);
+    assert.match(formatContractStateAudit(receipt), /no correctness evidence/);
+    assert.doesNotMatch(formatContractStateAudit(receipt), /Check these hypotheses|NOT a clean review/);
+    const earlier = await runCollection(collectionReport);
+    assert.ok(pendingContractAudit([{contractStateAudit: earlier}, {contractStateAudit: receipt}], {generation: 7}),
+      'dismissing a no-difference proposal cannot retire an earlier real counterexample');
+    const mixed = await runCollection({findings: [item, finding], note: ''});
+    assert.equal(mixed.findings.length, 1);
+    assert.equal(pendingContractAudit([{contractStateAudit: mixed}], {generation: 7}).needsFocused, true);
   }
 });
 

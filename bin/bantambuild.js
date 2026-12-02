@@ -619,7 +619,8 @@ function liveLogger(e) {
   } else if (e.type === "verification") {
     process.stderr.write(`  ⚑ verification: ${e.verification.status}\n`);
   } else if (e.type === "auto_verify") {
-    const reason = e.trigger === "stale" ? "turn(s) without the project check"
+    const reason = e.trigger === "continued-write" ? "resumed file write"
+      : e.trigger === "stale" ? "turn(s) without the project check"
       : e.trigger === "probes" ? "inline probe(s)" : "blind edit(s)";
     process.stderr.write(`  ⚙ auto-verify after ${e.streak} ${reason}: ${e.verdict}\n`);
   } else if (e.type === "scoped_verify") {

@@ -72,7 +72,9 @@ test("fresh collection audit makes an empty-work precondition executable before 
   assert.equal(result.turns[5].verificationEvidence.status, "fail", "real new API assertion demonstrates the defect");
   assert.equal(result.turns[7].verificationEvidence?.status, "pass", JSON.stringify(result.turns.map(turn => ({ a: turn.action.a, obs: turn.observation?.slice(0,180), proof: turn.verificationEvidence?.status }))));
   assert.equal(result.turns[7].contractStateAudit.focus, "collection-preconditions");
-  assert.equal(result.turns[8].verificationEvidence?.status, "pass", JSON.stringify(result.turns.map(turn => ({ a: turn.action.a, obs: turn.observation?.slice(0,180), proof: turn.verificationEvidence?.status }))));
+  assert.match(result.turns[8].observation, /Deduplicated/, "an empty second review needs no repeat of the fresh focused check");
+  assert.equal(result.turns[8].verificationEvidence, null);
+  assert.equal(result.turns[9].verificationEvidence.status, "pass", "the configured suite still executes after the repair");
   assert.equal(result.turns[8].contractStateAudit, undefined, "two-call cap stays fixed");
   assert.equal(result.turns.at(-1).doneAccepted, true);
   assert.equal(result.metrics.contractAuditRecoveryRejections, 1);

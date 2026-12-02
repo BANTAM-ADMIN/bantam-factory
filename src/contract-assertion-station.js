@@ -5,7 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { clipText } from "./clip.js";
-import { CHATML_TEMPLATE } from "./profiles.js";
+import { CHATML_TEMPLATE, directAnswerPrefill } from "./profiles.js";
 import { isGeneratedPath, isTestPath } from "./scope-guard.js";
 import { canonicalEncode } from "./factory/fact-fabric.js";
 import { runProbe } from "./probe.js";
@@ -83,8 +83,7 @@ function assertionPrompt({ model, task, documents, sources, audit }) {
   const markers = model.thinkMarkers ?? model.profile?.think;
   return `${template.open("system")}${system}${outputFor(model).instruction}\n${template.close}`
     + `${template.open("user")}${instruction}\n\n${contract}\n\n${code}${advice}\n${template.close}`
-    + template.open(template.assistantRole ?? "assistant")
-    + (typeof markers?.open === "string" && typeof markers?.close === "string" ? `${markers.open}${markers.close}\n\n` : "");
+    + directAnswerPrefill(template, markers);
 }
 
 // This checker does not trust an injected runner's projection or status. Bind

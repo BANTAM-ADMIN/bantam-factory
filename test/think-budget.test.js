@@ -1,5 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+import { runAgent } from "../src/agent.js";
+import { QWEN_ASSISTANT_PREFILL } from "../src/profiles.js";
 
 import { thinkBudget } from "../src/logic/think-budget.js";
 
@@ -26,4 +32,24 @@ test("a one-shot grant hands the deep budget to the next think even after edits"
   assert.equal(thinkBudget({ normal: 4096, deep: 16384, editCount: 9, grant: false }), 4096);
   // no deep budget configured -> a grant changes nothing
   assert.equal(thinkBudget({ normal: 4096, deep: 0, editCount: 9, grant: true }), 4096);
+});
+
+test("an optional longer pass is spent once after a truncated reasoning call", async t => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "bantam-think-cut-"));
+  t.after(() => fs.rmSync(workspace, {recursive: true, force: true}));
+  for (const file of ["one", "two", "three"]) fs.writeFileSync(path.join(workspace, file), file);
+  const budgets = [];
+  const files = ["one", "two", "three"];
+  await runAgent({workspace, task: "Read the three files.", maxTurns: 3,
+    grounding: false, thinkMode: "always", thinkNPredict: 16, thinkNPredictAfterCutoff: 32,
+    verificationPolicy: "after_edit", shellSandbox: "host",
+    model: {assistantPrefill: QWEN_ASSISTANT_PREFILL, stop: [], async complete(prompt, opts) {
+      if (prompt.endsWith("<think>\n")) {
+        budgets.push(opts.nPredict);
+        return {content: "Inspect the next file.", tokens: opts.nPredict, stoppedLimit: true};
+      }
+      return {content: JSON.stringify({a:"read_file",p:files.shift()}), tokens: 8};
+    }},
+  });
+  assert.deepEqual(budgets, [16, 32, 16]);
 });

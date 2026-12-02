@@ -284,6 +284,7 @@ Headless print mode — runs a task without a REPL, suitable for scripts.
 Options:
   --workspace <dir>   workspace directory (default: current directory)
   --verify "<cmd>"    verification command to run after the task completes
+  --verify-first      run the configured check before the first turn and show the worker its result
   --verify-workspace-read-only  run configured verification with source read-only (Docker; /tmp writable)
   --verify-output-dirs <dirs>   comma-separated report/screenshot output directories (never inputs)
   --dangerously-allow-net   grant shell NETWORK access for the whole run without asking
@@ -1656,10 +1657,13 @@ function liveLogger(e) {
     process.stderr.write(`  ⚠ image worker ${e.kind}: ${e.reason}\n`);
   } else if (e.type === "image_generation_finished") {
     process.stderr.write(`  ● image generation finished (${e.completed}/${e.variants}, ${Math.round(e.elapsedMs / 1000)}s)\n`);
+  } else if (e.type === "initial_verification") {
+    process.stderr.write(`  ⚑ initial verification: ${e.status}\n`);
   } else if (e.type === "verification") {
     process.stderr.write(`  ⚑ verification: ${e.verification.status}\n`);
   } else if (e.type === "auto_verify") {
-    const reason = e.trigger === "stale" ? "turn(s) without the project check"
+    const reason = e.trigger === "continued-write" ? "resumed file write"
+      : e.trigger === "stale" ? "turn(s) without the project check"
       : e.trigger === "probes" ? "inline probe(s)" : "blind edit(s)";
     process.stderr.write(`  ⚙ auto-verify after ${e.streak} ${reason}: ${e.verdict}\n`);
   } else if (e.type === "scoped_verify") {
@@ -2490,6 +2494,7 @@ if (cmd === undefined || cmd === "chat") {
       maxTurns: runMaxTurns,
       ...(args["write-batch"] === true ? { writeBatch: true } : {}),
       verificationScript: args.verify || null,
+      verifyFirst: args["verify-first"] === true,
       verificationWorkspaceReadOnly: args["verify-workspace-read-only"] ? true : undefined,
       verificationOutputDirs: args["verify-output-dirs"],
       // --no-edit: answer questions about a codebase without touching it. The
@@ -6002,6 +6007,7 @@ async function repl() {
           // --max-turns or BANTAM_MAX_TURNS; Ctrl-C interrupts.
           maxTurns: args["max-turns"] ? Number(args["max-turns"]) : (Number(process.env.BANTAM_MAX_TURNS) || (model.diffusionGemma ? 12 : 60)),
           verificationScript,
+          verifyFirst: args["verify-first"] === true,
           verificationWorkspaceReadOnly: args["verify-workspace-read-only"] ? true : undefined,
           verificationOutputDirs: args["verify-output-dirs"],
           verificationPolicy: "after_edit",
@@ -6781,7 +6787,7 @@ bantam chat                       same as above (explicit)
 ./bin/run-dev.sh self-improve [--candidate ID] [--verify "npm test"] [--max-turns 120] [--no-apply]
 ./bin/run-dev.sh self-improve --plan
                                   inspect candidates; no model or controller/source writes
-bantam run --task "..." [--workspace . | --lane ID [--state-home DIR]] [--max-turns 30] [--verify "npm test"] [--verify-workspace-read-only] [--autonomous] [--ground] [--tui] [--plan] [--skills] [--save-run[=path]]
+bantam run --task "..." [--workspace . | --lane ID [--state-home DIR]] [--max-turns 30] [--verify "npm test"] [--verify-first] [--verify-workspace-read-only] [--autonomous] [--ground] [--tui] [--plan] [--skills] [--save-run[=path]]
            [--self-review [--self-review-home DIR] [--self-review-every 40] [--self-review-turns 40] [--self-review-spec DESIGN.md]]
            --self-review alternates a local builder and an independent inspector; evidence stays outside the project.
            --max-turns unlimited removes the turn deadline; --save-run preserves resumable checkpoints. Ctrl-C stops the run.
@@ -6850,7 +6856,7 @@ bantam strut [idle|peck|flap|crow|walk|all] [--micro] [--loops N] [--fps N] [--l
 ledger). Interactive mode leaves them off so the harness just does what you ask.
 For autonomous runs, use --ground or BANTAM_GROUND=1 to enable the query socket.
 
-Common model flags: [--endpoint URL] [--profile qwen|gemma|generic] [--think auto|off|always] [--temperature N] [--act-temperature N] [--top-p N] [--top-k N]
+Common model flags: [--endpoint URL] [--profile qwen|gemma|inkling|glimmer|generic] [--think auto|off|always] [--temperature N] [--act-temperature N] [--top-p N] [--top-k N]
 More run flags: [--tui] [--title "..."] [--plan] [--skills [path]] [--lang X] [--no-pregate] [--no-ground] [--no-edit] [--analysis] [--rea]
   --analysis: inspect and answer; disable file edits, shell and done; preserve complete source read ranges.
   --rea:      connect the REA reverse-engineering add-on (bantam addons install rea); BANTAM_REA_TOOLS narrows its tools.

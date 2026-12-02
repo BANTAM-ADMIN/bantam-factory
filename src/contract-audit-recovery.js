@@ -10,6 +10,8 @@ import { verificationShellStatusRisk } from "./verification-evidence.js";
 import { projectProbeEvidence } from "./probe-evidence.js";
 import { canonicalEncode } from "./factory/fact-fabric.js";
 import { parseAssertionSpec, buildAssertionProbe } from "./contract-assertion-spec.js";
+import { pythonAuditWorkOrder } from "./contract-audit-phase.js";
+import { collectionAuditHasNoFindings } from "./contract-state-audit.js";
 
 const HASH = /^[a-f0-9]{64}$/;
 const SOURCES = new Set(["shell", "automatic", "scoped", "landing", "completion"]);
@@ -18,7 +20,7 @@ const record = value => Boolean(value) && typeof value === "object" && !Array.is
 const badFlags = value => ["blocked", "invalidated", "interrupted", "aborted", "timedOut", "bufferExceeded", "error", "signal", "uncertainty"].some(key => Boolean(value?.[key]));
 
 import { recordedCommandText, sameRecordedCommand, canonicalAuditCommand, sameAuditCommand,
-  wordsForDirectCommand, sameCommand, sameConfiguredExecution, isConfiguredAuditCommand } from "./verification-command.js";
+  wordsForDirectCommand, sameCommand, sameConfiguredExecution, isConfiguredAuditCommand, exactConfiguredAndList } from "./verification-command.js";
 export { canonicalAuditCommand, sameAuditCommand, isConfiguredAuditCommand } from "./verification-command.js";
 
 // Recognition only: never rewrite or re-execute a shell program. A successful
@@ -47,13 +49,16 @@ export function workspacePrefixedCommand(command, workspace, cwd) {
   return target === workspace && wordsForDirectCommand(direct) ? direct : null;
 }
 
-function commandForAuditReceipt(proof, shell, workspace) {
+function commandForAuditReceipt(proof, shell, workspace, configured) {
   const receipt = proof ?? shell;
   const command = receipt.statusCommand ?? receipt.executedCommand ?? receipt.command;
   const executed = receipt.executedCommand ?? receipt.command;
   // A claimed whole-execution status cannot silently select a different command.
   if (proof?.statusScope === "execution" && command !== executed) return null;
   if (wordsForDirectCommand(command)) return command;
+  if (proof?.statusScope === "execution" && proof.configuredCommand === configured
+      && proof.command === executed && (!shell || (shell.executedCommand === executed && shell.command === proof.command))
+      && exactConfiguredAndList(command, configured)) return command;
   if (!shell || (proof && (proof.statusScope !== "execution" || proof.source !== "shell"
       || !sameRecordedCommand(proof.command, shell.command) || proof.executedCommand !== shell.executedCommand
       || (proof.cwd != null && proof.cwd !== shell.cwd)))
@@ -120,22 +125,33 @@ function inlineNodeAssertion(source) {
         ? callee.property?.type === "Literal" ? callee.property.value : null : callee.property?.name))));
 }
 
+// -B suppresses bytecode-cache writes. It changes neither assertion execution
+// nor the identity of a configured Python check.
+function auditWords(command) {
+  const words = wordsForDirectCommand(command);
+  if (!words) return null;
+  while (/^[A-Za-z_][A-Za-z0-9_]*=/.test(words[0] ?? "")) words.shift();
+  if (/^python(?:3(?:\.\d+)?)?$/.test(words[0]?.split("/").at(-1)) && words[1] === "-B") {
+    words.splice(1, 1);
+  }
+  return words;
+}
+
 export function isFocusedAuditCommand(command, configured = null) {
   if (configured && sameConfiguredExecution(command, configured)) return false;
   // Denial-only alias recognition: a leading ./ on a standalone script does
   // not turn the configured suite into an independent focused witness. Never
   // use this relaxed comparison to grant project verification credit.
+  const words = auditWords(command);
+  if (!words?.length) return false;
   if (configured) {
-    const actual = wordsForDirectCommand(command), expected = wordsForDirectCommand(configured);
+    const actual = words, expected = auditWords(configured);
+    if (expected?.length === actual.length && expected.every((word, i) => word === actual[i])) return false;
     if (actual?.length === 2 && expected?.length === 2 && actual[0] === expected[0]
         && /^(?:node|nodejs|python(?:3(?:\.\d+)?)?|ruby)$/.test(actual[0].split('/').at(-1))
         && !actual[1].startsWith('-') && !expected[1].startsWith('-')
         && actual[1].replace(/^(?:\.\/)+/, '') === expected[1].replace(/^(?:\.\/)+/, '')) return false;
   }
-  const words = wordsForDirectCommand(command);
-  if (!words) return false;
-  while (/^[A-Za-z_][A-Za-z0-9_]*=/.test(words[0] ?? "")) words.shift();
-  if (!words.length) return false;
   const executable = words[0].split("/").at(-1), args = words.slice(1);
   if (args.some(arg => /^(?:--help|--version|-h|-V|--list-tests|--collect-only|--check|--print|-p|-c)$/.test(arg))
       && !/^python(?:3(?:\.\d+)?)?$/.test(executable)) return false;
@@ -273,7 +289,7 @@ function orderedTurnReceipts(turn, index) {
   return entries;
 }
 
-function orderedReceiptCommand(proof, shell, { generation, workspace }) {
+function orderedReceiptCommand(proof, shell, { generation, workspace, configured }) {
   if ((proof && !validReceipt(proof, generation, { verification: true }))
       || (shell && !validReceipt(shell, generation))) return null;
   if (proof && (proof.statusScope !== "execution" || proof.statusCommand !== proof.executedCommand)) return null;
@@ -286,7 +302,7 @@ function orderedReceiptCommand(proof, shell, { generation, workspace }) {
       || !["passed", "failed", "total"].every(key => Number.isSafeInteger(proof.counts[key]) && proof.counts[key] >= 0)
       || proof.counts.failed !== 0 || proof.counts.total < 1 || proof.counts.passed < 1
       || proof.counts.passed > proof.counts.total || proof.countsScope !== "single-execution")) return null;
-  const command = commandForAuditReceipt(proof, shell, workspace);
+  const command = commandForAuditReceipt(proof, shell, workspace, configured);
   // A successful Node test launcher may discover no cases. In this new ordered
   // path retain measured execution counts, not merely the launcher's exit zero.
   const words = wordsForDirectCommand(command);
@@ -311,7 +327,7 @@ function staleFocusedCheck(turns, auditIndex, generation, configured, workspace)
       const proof = entry.verificationEvidence, shell = entry.shellExecution;
       const oldGeneration = (proof ?? shell)?.generation;
       if (!Number.isSafeInteger(oldGeneration) || oldGeneration < 0 || oldGeneration >= generation) continue;
-      const command = orderedReceiptCommand(proof, shell, { generation: oldGeneration, workspace });
+      const command = orderedReceiptCommand(proof, shell, { generation: oldGeneration, workspace, configured });
       if (command && isFocusedAuditCommand(command, configured)) prior = { command, generation: oldGeneration, turn: index };
     }
   }
@@ -399,7 +415,7 @@ function focusedAdmissionDiagnostic(turns, auditIndex, generation, configured, w
       });
       if (!nodeAttempt && !isFocusedAuditCommand(shell.executedCommand, configured)) continue;
       if (configured && sameConfiguredExecution(shell.executedCommand, configured)) continue;
-      const admitted = orderedReceiptCommand(proof, shell, { generation, workspace });
+      const admitted = orderedReceiptCommand(proof, shell, { generation, workspace, configured });
       let reason;
       if (shell.exitCode !== 0 || proof?.status === 'fail') reason = 'execution-failed';
       else if (!words || !requested || verificationShellStatusRisk(shell.executedCommand)) reason = 'non-direct-or-status-opaque';
@@ -454,7 +470,8 @@ function evaluateContractAudit(turns = [], { generation, configuredCommand = nul
   let auditIndex = -1;
   for (let index = turns.length - 1; index >= 0; index--) {
     const audit = turns[index]?.contractStateAudit;
-    if (audit?.focus === "collection-preconditions" && audit.status === "report") {
+    if (audit?.focus === "collection-preconditions" && audit.status === "report"
+        && !collectionAuditHasNoFindings(audit)) {
       auditIndex = index;
       break;
     }
@@ -504,7 +521,7 @@ function evaluateContractAudit(turns = [], { generation, configuredCommand = nul
       if (!entries || turn.controllerStop || turn.shellScopeRollback?.violations?.length) { clear(index); continue; }
       for (const entry of entries) {
         const at = order++, proof = entry.verificationEvidence, shell = entry.shellExecution;
-        const command = orderedReceiptCommand(proof, shell, { generation, workspace });
+        const command = orderedReceiptCommand(proof, shell, { generation, workspace, configured });
         if (!command) { clear(index); continue; }
         if (isFocusedAuditCommand(command, configured)) {
           focusedTurn = index; focusedOrder = at;
@@ -533,7 +550,7 @@ function evaluateContractAudit(turns = [], { generation, configuredCommand = nul
       clear(index);
       continue;
     }
-    const command = commandForAuditReceipt(proof, shell, workspace);
+    const command = commandForAuditReceipt(proof, shell, workspace, configured);
     if (!command) { clear(index); continue; }
     const at = order++;
     const nameFiltered = wordsForDirectCommand(command)?.some(word => /^--test-name-pattern(?:=|$)/.test(word));
@@ -545,13 +562,13 @@ function evaluateContractAudit(turns = [], { generation, configuredCommand = nul
       focusedTurn = index; focusedOrder = at;
       // Preserve legacy acceptance semantics, but do not protect a script on
       // weaker legacy aliases than the current ordered execution path permits.
-      focusedWitness = orderedReceiptCommand(proof, shell, { generation, workspace }) === command
+      focusedWitness = orderedReceiptCommand(proof, shell, { generation, workspace, configured }) === command
         ? { command, turn: index, generation } : null;
     }
     if (proof && configured && sameConfiguredExecution(command, configured)) {
       projectTurn = index; projectOrder = at;
       const controller = proof.source !== "shell";
-      projectWitnessValid = orderedReceiptCommand(proof, shell, { generation, workspace }) === command
+      projectWitnessValid = orderedReceiptCommand(proof, shell, { generation, workspace, configured }) === command
         && (proof.configuredCommand === configured || (!controller && proof.configuredCommand == null))
         && (!controller || (sameCommand(proof.command, configured) && sameConfiguredExecution(proof.executedCommand, configured)))
         && (!controller || typeof verificationWorkspaceReadOnly !== "boolean"
@@ -606,14 +623,18 @@ export function contractAuditRecoveryNote(pending) {
   const stale = pending.staleFocus;
   const brief = value => String(value).replace(/[\x00-\x1f\x7f]/g, " ").slice(0, 160);
   const staleNote = stale ? `Workspace changed since the successful focused check (generation ${stale.generation} -> ${pending.generation}): ${brief(stale.changedPaths?.map(file => `${file}${stale.removedPaths?.includes(file) ? " (removed)" : ""}`).join(", ") || "changed source generation")}. Earlier ${JSON.stringify(brief(stale.command))} is stale, not current proof. Keep intended check scripts; recreate a removed check or use a fresh direct assertion. Finish cleanup BEFORE final focused/project verification; DONE requires the unchanged verified tree.\n` : "";
+  const projectInstruction = configured ? `After the focused assertion, execute exactly this configured project command:\n${configured}\n` : "";
+  const excerpt = `Unverified review from turn ${pending.turn + 1} (bounded excerpt):\n${report.slice(0, 500)}`
+    + (report.length > 500 ? "\n[Review excerpt truncated; the full audit remains recorded.]" : "");
+  const pythonOrder = pythonAuditWorkOrder(pending);
+  if (pythonOrder) return `[contract-audit-recovery] ${staleNote}${pythonOrder}\n${projectInstruction}${excerpt}`;
   return `[contract-audit-recovery] ${staleNote}Next: assert the current diagnostic; missing ${pending.missing?.join(" + ") || "current executable evidence"}. An observed task-valid failure outranks the unverified audit hypothesis. Test the actual API or real CLI (Node: spawnSync(process.execPath,[entry,...args]); entry is the subject CLI, NOT this check); assert child.status and output against the public contract. Run the focused launcher directly${configured ? `, then exactly: ${configured}` : ""}. No echoes or filters.\n`
     + "Replace console.log(condition) with assert.ok(condition) or assert.deepEqual(actual, expected), bound to node:assert/strict and the actual public API result. Printouts and earlier broad green suites are not assertions. Create/repair the check separately; launch directly without setup, filters or status-printing suffixes.\n"
     + "Establish one valid-path case first with writable temporary fixtures and public-contract expectations. Assert actual output. Fix a demonstrated implementation/fixture defect before zero-work or other boundary cases; establish that case and its launcher before scaling a fuzz run.\n"
     + "For a Node CLI, derive entry from the subject's actual CLI entrypoint, NOT the diagnostic's import.meta.url or process.argv[1]. Use spawnSync(process.execPath, [entry, ...args], {encoding: 'utf8', timeout: 5000, killSignal: 'SIGKILL'}), with a task-appropriate finite timeout. Assert exit and stdout/stderr: assert.equal(child.status, expectedStatus, child.stderr). A timeout is not a pass. Do not simulate the CLI by changing process.argv in node -e. Other CLIs require their actual runtime; derive arguments/expectations from the task.\n"
     + "Accepted launch shapes: `node --test test/edge.test.js`, `node check-api.mjs`, `python check_api.py`, or a direct inline assertion. JavaScript assertion shape (supply actual/expected from the public call first): `node -e 'const assert=require(\"node:assert/strict\"); assert.deepEqual(actual, expected);'`. Run the check directly; the check's own exit must measure the assertion.\n"
-    + (configured ? `After the focused assertion, execute exactly this configured project command:\n${configured}\n` : "")
+    + projectInstruction
     + "Keep intended regression checks; clean temporary fixtures before final verification. For JSON comparisons, parse the actual output and compare structured values with assert.deepEqual instead of manually escaping nested JSON literals.\n"
     + "The audit below is a falsifiable model hypothesis, NOT an established defect or an authoritative expected value. Reject unsupported predictions with an executable counterexample; do not change correct behavior to satisfy the review. Repair only a demonstrated defect. Focused and project receipts must be fresh on the same source generation; an edit or model prose supplies neither. These receipts show execution, not oracle correctness or complete contract coverage. No extra work turns are granted; any explicitly configured terminal allowance is DONE-only.\n"
-    + `Unverified review from turn ${pending.turn + 1} (bounded excerpt):\n${report.slice(0, 500)}`
-    + (report.length > 500 ? "\n[Review excerpt truncated; the full audit remains recorded.]" : "");
+    + excerpt;
 }

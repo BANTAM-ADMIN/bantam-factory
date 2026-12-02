@@ -26,21 +26,23 @@ export const ACTION_DECISION_CONTEXT = '[action decision]\nUse the latest observ
 export function deriveThinkPrefills(assistantPrefill = "", markers = DEFAULT_THINK_MARKERS) {
   const openMarker = markers?.open ?? DEFAULT_THINK_MARKERS.open;
   const closeMarker = markers?.close ?? DEFAULT_THINK_MARKERS.close;
-  const openIdx = assistantPrefill.indexOf(openMarker);
-  const closeIdx = assistantPrefill.indexOf(closeMarker);
+  // Recipient-based templates open a self message only on reasoning turns.
+  const prefill = markers?.prefill ?? assistantPrefill;
+  const openIdx = prefill.indexOf(openMarker);
+  const closeIdx = prefill.indexOf(closeMarker);
   if (openIdx === -1 || closeIdx === -1) {
     return { canThink: false, openThink: null, closeThink: null, stop: [], cleanReasoning: (r) => r };
   }
-  const openThink = assistantPrefill.slice(0, openIdx + openMarker.length);  // "…<think>\n"
-  const tail = assistantPrefill.slice(closeIdx);                             // "</think>\n\n"
+  const openThink = prefill.slice(0, openIdx + openMarker.length);  // "…<think>\n"
+  const tail = prefill.slice(closeIdx);                             // "</think>\n\n"
   return {
     canThink: true,
     openThink,
-    closeThink: (reasoning) => `${openThink}${String(reasoning).trim()}\n${tail}`,
+    closeThink: (reasoning) => `${openThink}${String(reasoning).trim()}${markers?.separator ?? "\n"}${tail}`,
     // Phase 1 runs ungrammared, so it needs an explicit stop at the reasoning
     // terminator. Callers add the turn terminator too, in case the model closes
     // the whole turn instead of just the channel.
-    stop: [closeMarker],
+    stop: markers?.stops ?? [closeMarker],
     // Defensive: phase 1 hands the model an already-open block, but if it ever
     // re-emits the opener that echo must not get sealed into the closed block.
     cleanReasoning: (reasoning) => {
@@ -146,6 +148,7 @@ export function visualReviewBoundary(turn) {
 export function shouldThink(mode, ctx = {}) {
   if (mode === "always") return true;
   if (mode !== "auto") return false;
+  if (ctx.toolResultReady) return true;
   // LEAN gate (BANTAM_THINK_LEAN=1): fire only on problem-solving moments that carry a signal the
   // reasoning is needed — a repair, a harness correction, an audit, or a failed/erroring action.
   // A measured 8-task spread (2026-07-20) showed the turn-0 and clean-green thinks — the two that

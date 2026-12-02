@@ -1,3 +1,4 @@
+import { collectionAuditHypothesis } from './fixtures/collection-audit-hypothesis.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -29,7 +30,7 @@ test('an early-exiting custom check cannot complete the focused/project verifica
     testFocus:false, regressionGuard:false, diagnoseStuckTests:false,
     autoVerifyBlindEdits:0, autoVerifyProbes:0, autoVerifyStaleTurns:0,
     model:{assistantPrefill:'', async complete(prompt, options) {
-      if (prompt.includes('You are a source-code state-machine auditor.')) return {content:JSON.stringify({findings:[], note:''}), tokens:1};
+      if (prompt.includes('You are a source-code state-machine auditor.')) return {content:JSON.stringify(collectionAuditHypothesis()), tokens:1};
       if (index === 4) afterEmpty = options.jsonSchema.properties.a.enum;
       assert.ok(actions[index], 'bounded worker');
       return {content:JSON.stringify(actions[index++]), tokens:1};
@@ -114,7 +115,7 @@ for (const resumed of [false, true]) test(`a real failed CommonJS check remains 
     testFocus: false, regressionGuard: false, diagnoseStuckTests: false,
     autoVerifyBlindEdits: 0, autoVerifyProbes: 0, autoVerifyStaleTurns: 0,
     model: { assistantPrefill: '', async complete(prompt, options) {
-      if (prompt.includes('You are a source-code state-machine auditor.')) return { content: JSON.stringify({ findings: [], note: '' }), tokens: 1 };
+      if (prompt.includes('You are a source-code state-machine auditor.')) return { content: JSON.stringify(collectionAuditHypothesis()), tokens: 1 };
       if (index === 4) {
         failureContext = prompt.slice(prompt.lastIndexOf('[verification workflow: current decision]'));
         failureAllowed = options.jsonSchema.properties.a.enum;

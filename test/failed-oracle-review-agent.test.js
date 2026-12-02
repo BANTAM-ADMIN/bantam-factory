@@ -1,3 +1,4 @@
+import { collectionAuditHypothesis } from './fixtures/collection-audit-hypothesis.js';
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -65,7 +66,7 @@ async function run(workspace, actions, { siteAnswer = () => answer("revise", "Th
         return answer(); // Deliberately imperfect original whole-bundle admission.
       }
       if (prompt.includes("You are a source-code state-machine auditor.")) {
-        return { content: JSON.stringify({ findings: [], note: "Execute a focused public API assertion." }), tokens: 1 };
+        return { content: JSON.stringify(collectionAuditHypothesis()), tokens: 1 };
       }
       if (prompt.includes("Propose ONE small discriminating assertion")) {
         return { content: JSON.stringify({ assertion: "" }), tokens: 1 };

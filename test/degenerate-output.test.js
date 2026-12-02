@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { degenerateRepairMessage, degenerateTail } from "../src/logic/degenerate-output.js";
+import { degenerateRepairMessage, degenerateTail, repetitiveSourceTail, repetitiveSourceRepairMessage } from "../src/logic/degenerate-output.js";
 
 // Across all stored TB2 runs, 27 of 29 rejected outputs were unterminated JSON.
 // Two different faults wear that one label:
@@ -41,4 +41,29 @@ test("the repair tells it to STOP PASTING, not to shrink", () => {
   assert.match(msg, /did not run out of room/);
   assert.match(msg, /read it at runtime/);
   assert.doesNotMatch(msg, /emit a smaller/i, "that is the OTHER fault's advice");
+});
+
+test('detects whole function repetition with varying names and fixture values', () => {
+  const source = Array.from({length: 18}, (_, i) =>
+    `    @staticmethod\n    def sample_${i}():\n        orders = [{'id': 'order-${i}', 'quantity': ${i}}]\n        path = Path('sample_${i}.json')\n        path.write_text(json.dumps(orders))\n        return str(path)`).join('\n\n');
+  assert.equal(degenerateTail(source), null, 'this is not a short-fragment loop');
+  const repeated = repetitiveSourceTail(source);
+  assert.ok(repeated);
+  assert.ok(repeated.repeats >= 8);
+  assert.match(repetitiveSourceRepairMessage(repeated, 'checks.py'), /actual assertions/);
+});
+
+test('ordinary long code, short shared helpers and literal tables do not trigger source recovery', () => {
+  for (const source of ['', null,
+    'def helper():\n    return 1\n',
+    Array.from({length: 500}, (_, i) => `    print(compute_row(${i}), header[${i}], scale)`).join('\n'),
+    Array.from({length: 500}, (_, i) => `    {"id": ${i}, "value": "entry-${i}"},`).join('\n'),
+  ]) assert.equal(repetitiveSourceTail(source), null);
+});
+
+test('detects expanding multiline fixture data without any helper functions', () => {
+  const records = Array.from({length: 50}, (_, i) => `    {\n        'id': 'order-${i}',\n        'region': 'region-${i}',\n        'category': 'sample',\n        'status': 'open',\n        'items': [\n            {'sku': 'sku-${i}', 'quantity': ${i}, 'shipped': 0, 'unit_cents': 100},\n        ],\n    },`).join('\n');
+  const result = repetitiveSourceTail(`FIXTURES = [\n${records}`);
+  assert.ok(result);
+  assert.equal(result.unit, 'multiline source windows');
 });

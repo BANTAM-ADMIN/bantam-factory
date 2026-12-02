@@ -10,7 +10,7 @@ import crypto from "node:crypto";
 import { localModelEndpoint, waitForImageGpu } from './image-gpu.js';
 import { getGlobalDispatcher } from "undici";
 import { snapshotJsonValue } from "./json-file.js";
-import { resolveProfile } from "./profiles.js";
+import { MODEL_PROFILES, resolveProfile } from "./profiles.js";
 import { ChatSessionPlanner } from "./chat-sessions.js";
 import { grammarFieldFor, buildOpenAiBody, buildChatCompletionsBody, buildDeepSeekBody, extractCompletionText, extractStreamDelta, isStreamDone } from "./openai-transport.js";
 import { addModelUsage, emptyModelUsage, usageFromResponse } from "./model-usage.js";
@@ -299,6 +299,10 @@ export class ModelClient {
     this.pinned = new Set(
       ["nPredict", "stop", "assistantPrefill", "historyPrefill"].filter((k) => opts[k] !== undefined),
     );
+    for (const key of ["temperature", "topP", "topK"]) {
+      if (opts[key] != null) this.pinned.add(key);
+    }
+    if (opts.actTemperature !== undefined || envActTemperature?.trim()) this.pinned.add("actTemperature");
     this.cachePrompt = opts.cachePrompt ?? true;
     // Opt-in chat transport (see src/chat-transport.js). `null` means the byte-
     // fidelity gate has not run yet; it runs once, on the first request, and a
@@ -868,7 +872,8 @@ export class ModelClient {
       // and never on a first attempt.
       if (opts.presencePenalty) body.presence_penalty = opts.presencePenalty;
       if (opts.repeatPenalty) body.repeat_penalty = opts.repeatPenalty;
-      if (opts.grammar) body.grammar = opts.grammar;
+      if (this.profile.preservedTokens) body.preserved_tokens = this.profile.preservedTokens;
+      if (opts.grammar) body.grammar = this.profile.formatGrammar?.(opts.grammar) ?? opts.grammar;
       if (seed !== undefined) body.seed = seed;
       // Streaming is OPT-IN via onProgress: the interactive surface streams so a minutes-long
       // generation can say what it's producing as it goes. Eval/benchmark paths (no onProgress)
@@ -1034,6 +1039,7 @@ export class ModelClient {
         content: stripChatPrefill(extractCompletionText(data), request.chatTransport ? request.chatPrefill : ""),
         tokens: data.tokens_predicted ?? data.usage?.completion_tokens ?? 0,
         stoppedEos: Boolean(data.stopped_eos),
+        ...(data.stopping_word ? { stoppingWord: data.stopping_word } : {}),
         stoppedLimit: stoppedLimitOf(data),
         // llama.cpp sets `truncated` when the PROMPT overran the slot's context
         // and was cut to fit. That is silent — no error, no stopped_limit — and
@@ -1187,6 +1193,7 @@ export class ModelClient {
             content: finishContent?.(extractCompletionText(data)) ?? extractCompletionText(data),
             tokens: data.tokens_predicted ?? data.usage?.completion_tokens ?? 0,
             stoppedEos: Boolean(data.stopped_eos),
+            ...(data.stopping_word ? { stoppingWord: data.stopping_word } : {}),
             stoppedLimit: stoppedLimitOf(data),
             timings: serverTimings(data.timings) ?? measuredTimings({
               promptN: Number(data.usage?.prompt_tokens ?? data.tokens_evaluated ?? 0) || 0,
@@ -1213,6 +1220,7 @@ export class ModelClient {
         ...(completedAction ? { completionBoundary: 'validated_action', tokensSource } : {}),
         tokens: streamedTokenCount(),
         stoppedEos: Boolean(final?.stopped_eos),
+        ...(final?.stopping_word ? { stoppingWord: final.stopping_word } : {}),
         stoppedLimit: stoppedLimitOf(final),
         truncated: Boolean(final?.truncated),
         promptTokens: streamedPromptTokens(),
@@ -1456,7 +1464,13 @@ export class ModelClient {
   // Keep this compatibility correction scoped to the tested Orion 26B-A4B;
   // existing Gemma dense and Qwen configurations retain their behavior.
   applyDetectedLocalProfile(modelId) {
-    if (this.codex || this.apiMode || !ORION_26B_A4B.test(String(modelId ?? ""))) return false;
+    if (this.codex || this.apiMode) return false;
+    const native = [MODEL_PROFILES.inkling, MODEL_PROFILES.glimmer].find(profile => profile.match(modelId));
+    if (native) {
+      if (!this.profileExplicit && !this.localRegistryProfile) this._applyProfile(native);
+      return this.profileName === native.name;
+    }
+    if (!ORION_26B_A4B.test(String(modelId ?? ""))) return false;
     if (this.profileExplicit || this.localRegistryProfile) {
       if (this.profileName !== "gemma") return false;
     } else {
@@ -1517,10 +1531,15 @@ export class ModelClient {
   // Switching profiles must also switch the things a profile OWNS about prompt
   // shape: the chat template, the reasoning markers, the assistant prefill, and
   // the stop tokens (a Gemma server never sees `<|im_end|>`, so keeping ChatML
-  // stops across a switch would leave generation unbounded). Sampling is left
-  // alone deliberately — it is not template-derived, and an in-session switch
-  // has never reset it. Anything the caller pinned explicitly always wins.
+  // stops across a switch would leave generation unbounded).
   _applyProfile(profile) {
+    // Preserve pinned settings and active-session overrides when switching local families.
+    const nativeSamplers = [MODEL_PROFILES.inkling, MODEL_PROFILES.glimmer];
+    if (nativeSamplers.includes(profile) || nativeSamplers.includes(this.profile)) {
+      for (const [key, value] of Object.entries(profile.sampling)) {
+        if (!this.pinned.has(key) && this[key] === this.profile.sampling[key]) this[key] = value;
+      }
+    }
     this.profile = profile;
     this.profileName = profile.name;
     if (!this.pinned.has("assistantPrefill")) this.assistantPrefill = profile.assistantPrefill;
@@ -1631,6 +1650,7 @@ function normalizedResponseRecord(value) {
     content: value?.content ?? "",
     tokens: value?.tokens ?? 0,
     stoppedEos: Boolean(value?.stoppedEos),
+    ...(value?.stoppingWord ? { stoppingWord: value.stoppingWord } : {}),
     stoppedLimit: Boolean(value?.stoppedLimit),
     timings: value?.timings ?? {},
     usage: value?.usage ?? null,

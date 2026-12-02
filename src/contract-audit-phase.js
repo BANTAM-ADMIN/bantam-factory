@@ -2,6 +2,11 @@
 // They supply neither executable proof nor additional work/authority.
 const STANDALONE_NODE_CHECK = "Next: use a permitted file-edit action (e.g. write_file) to create a new workspace check script, e.g. check-contract.mjs. Import the real production API and assert public-contract expectations with node:assert/strict. Temporary fixture DATA goes under os.tmpdir(); the check SCRIPT stays in the workspace. In a separate permitted shell action run only node check-contract.mjs (substitute its actual relative path): no cd, bash -c, setup, echo, filters or cleanup. Keep the check; printed pass messages are not proof.";
 
+export function pythonAuditWorkOrder(pending) {
+  if (!/^(?:\S*\/)?(?:python(?:3(?:\.\d+)?)?|pytest)\b/.test(pending?.configuredCommand ?? "")) return "";
+  return "Next action: use shell to run one Python assertion on the disputed public behavior. Use python3 -B -c 'from MODULE import FUNCTION; assert FUNCTION(INPUT) == EXPECTED', substituting the real import, input, and expected result from the task. An earlier printout can supply the input; turn it into an assertion. After it passes, run the configured project check on the same files.";
+}
+
 function focusedWorkOrder(pending) {
   const d = pending?.admissionDiagnostic, c = pending?.checkCandidate;
   const reasons = {
@@ -31,7 +36,7 @@ function focusedWorkOrder(pending) {
   return diagnostic + (candidate
     ? `Existing authored check located in CURRENT source: ${JSON.stringify(c.path)} (sha256 ${c.sourceSha256}). ${candidateNext} It imports local code and uses node:assert; this is a launcher hint, NOT proof of coverage or correctness. If a specific public-contract obligation is missing, add one discriminating assertion; do not build another comprehensive suite just to obtain a receipt. `
     : failed ? 'Next: use the observed failure to repair a demonstrated source or fixture defect, then rerun the affected check directly. Preserve its assertions and use the existing check where possible; a failed execution does not require creating a replacement suite. '
-    : `${STANDALONE_NODE_CHECK} Start with one discriminating fixture/assertion and execute it before expanding coverage. `)
+    : `${pythonAuditWorkOrder(pending) || STANDALONE_NODE_CHECK} Start with one discriminating fixture/assertion and execute it before expanding coverage. `)
     + 'A successful admitted focused check still requires fresh configured project verification. No completion gate is waived.';
 }
 
@@ -51,10 +56,11 @@ export function contractAuditPhaseState(pending, {
   const command = pending.configuredCommand;
   const commandText = typeof command === "string" && command.length <= 512
     && !/[\x00-\x1f\x7f]/.test(command) ? JSON.stringify(command) : null;
+  const pythonOrder = pending.needsFocused && pythonAuditWorkOrder(pending);
   const next = pending.needsCli === true
     ? "The separate public CLI process check is still missing, stale, or failing. Repair a demonstrated source or fixture defect and run the configured verifier; the controller will execute its fixed real-CLI check. API-only green cannot substitute for CLI evidence."
     : pending.needsFocused === true
-    ? focusedWorkOrder(pending) || (pending.focusedCheckRecovery === "standalone-node-file" ? STANDALONE_NODE_CHECK
+    ? focusedWorkOrder(pending) || pythonOrder || (pending.focusedCheckRecovery === "standalone-node-file" ? STANDALONE_NODE_CHECK
       : "Next: run a direct assertion against the actual API or CLI and the public contract. Prefer an existing focused check or one minimal witness for the hypothesis. Use node check-contract.mjs (its actual path), node --test test/edge.test.js, or an inline node:assert assertion; a final 2>&1 stderr merge is allowed. Start with one discriminating fixture/assertion and execute it before expanding coverage. Create or repair the check separately if needed. Printouts and broad-suite green do not replace focused proof. Repair source only for a demonstrated defect, not merely to satisfy the review.")
     : `Focused proof is accepted for the current tree. Next: run ${commandText ? `exactly the configured project verifier ${commandText}` : "the exact configured project verifier"}, directly, on that unchanged tree. Do not repeat the focused check.`;
   return { active: true, excludeVerbs, note: [
@@ -87,12 +93,13 @@ export function contractAuditDecisionContext(pending, witness = null, reviewScop
   } else if (pending.needsFocused === true) {
     phase = "focused";
     const workOrder = focusedWorkOrder(pending);
+    const pythonOrder = pythonAuditWorkOrder(pending);
     if (workOrder) return { schema: 1, phase, generation,
       text: `CONTRACT AUDIT PHASE: completion is not yet available; generation ${generation} still needs focused proof. ${workOrder} The audit is a hypothesis, not an oracle.`,
       ...(pending.admissionDiagnostic ? { admissionDiagnostic: pending.admissionDiagnostic } : {}),
       ...(pending.checkCandidate ? { checkCandidate: pending.checkCandidate } : {}) };
     if (pending.focusedCheckRecovery === "standalone-node-file") {
-      text = `CONTRACT AUDIT PHASE: completion is not yet available; generation ${generation} still needs focused proof. ${STANDALONE_NODE_CHECK} The audit is a hypothesis, not an oracle.`;
+      text = `CONTRACT AUDIT PHASE: completion is not yet available; generation ${generation} still needs focused proof. ${pythonOrder || STANDALONE_NODE_CHECK} The audit is a hypothesis, not an oracle.`;
       return { schema: 1, phase, generation, text };
     }
     const stale = pending.staleFocus, command = literal(stale?.command);
@@ -102,6 +109,7 @@ export function contractAuditDecisionContext(pending, witness = null, reviewScop
     if (command) text += ` Earlier successful check ${command} belongs to generation ${stale.generation}, NOT this tree.`;
     if (removed.length) text += ` Removed files: ${removed.map(p => literal(p)).join(", ")}. Recreate the assertion check or use a direct inline assertion against the public API; do not rerun a missing file.`;
     else if (command) text += ` Continue any unfinished implementation milestone. At its verification boundary, run a focused assertion for the behavior changed, then the configured project check. Reuse ${command} if it covers that behavior; its earlier success alone does not make it the next required action. Do not rerun an unrelated check after each edit.`;
+    else if (pythonOrder) text += " " + pythonOrder;
     else text += " Next: run an existing focused assertion directly, or make one minimal witness against the public API/CLI and contract. Accepted launchers include node check-contract.mjs (its actual path), node --test test/edge.test.js, or an inline node:assert assertion. A final 2>&1 stderr merge is allowed; chains, output filters and status masks are not.";
     text += " Start with one discriminating fixture/assertion and execute it before expanding coverage. Rereading unchanged implementation and print-only probes do not discharge this step. The review is a hypothesis, not an expected value. Keep passing checks; do not clean them away.";
   } else if (pending.needsProject === true) {

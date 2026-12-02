@@ -488,7 +488,7 @@ function turnSize(turn, readObservationMaxChars = 4000, fullReadContext = false)
   // metadata here. Valid current-state blocks are outside OBS_MAX, not budget.
   const workflow = verificationWorkflowPromptText(turn.verificationWorkflow);
   // buildPrompt replays the parsed action and bounded source/command views;
-  // raw model output and private reasoning are evidence-only fields. Price the
+  // native recipient turns also replay the reasoning that requested the result. Price the
   // intermediate replay view, not arbitrary raw artifact fields. This is not
   // an exact bound on final prompt bytes: annotation-aware/frozen rendering may
   // restore a source range whose apparent origin was clipped. That rescue
@@ -504,6 +504,7 @@ function turnSize(turn, readObservationMaxChars = 4000, fullReadContext = false)
       ? Math.max(4000, Math.min(24000, Number(readObservationMaxChars) || 4000)) : 4000).length;
   return (action ? JSON.stringify(action).length : 0)
     + observationChars
+    + (turn.nativeToolRecipient && typeof turn.reasoning === "string" ? turn.reasoning.length : 0)
     + (typeof turn.promptPrelude === "string" && turn.promptPrelude ? clipObservation(turn.promptPrelude).length + 96 : 0)
     + (Array.isArray(turn.promptAttempts) ? turn.promptAttempts.reduce((size, attempt) => size
       + (typeof attempt?.rawOutput === "string" && typeof attempt?.observation === "string"

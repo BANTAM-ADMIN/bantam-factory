@@ -3,7 +3,7 @@ import { declarativeJsonOutput } from './declarative-json-output.js';
 // The model proposes data only; the measured API return is a coherence reference.
 import fs from 'node:fs';
 import crypto from 'node:crypto';
-import {CHATML_TEMPLATE} from './profiles.js';
+import { CHATML_TEMPLATE, directAnswerPrefill } from './profiles.js';
 import {canonicalEncode} from './factory/fact-fabric.js';
 import {runProbe} from './probe.js';
 import {readBoundInputs,validateAssertionProbeReceipt} from './contract-assertion-station.js';
@@ -35,8 +35,7 @@ function promptFor({model,task,documents,sources,contract}){
     ...sources.map(s=>`CURRENT SOURCE ${scrub(s.path)}:\n${scrub(s.text)}`)].join('\n\n');
   const markers=model.thinkMarkers??model.profile?.think;
   return `${template.open('system')}${system}${outputFor(model).instruction}\n${template.close}${template.open('user')}${instruction}\n\n${content}\n${template.close}`
-    +template.open(template.assistantRole??'assistant')
-    +(typeof markers?.open==='string'&&typeof markers?.close==='string'?`${markers.open}${markers.close}\n\n`:'');
+    +directAnswerPrefill(template, markers);
 }
 
 export async function runContractCliStation({workspace,model,task,documents=[],sources=[],generation,signal=null,

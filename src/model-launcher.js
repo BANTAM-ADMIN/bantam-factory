@@ -3,7 +3,7 @@
 // override with a JSON file at BANTAM_MODELS or the repository's .bantam/models.json:
 //   [{ "name": "qwen38uc-duo", "script": "/abs/path/start.sh", "endpoint": "http://127.0.0.1:8085",
 //     "slots": 2, "vision": true, "vramMb": 22800, "notes": "...",
-//     "match": "substring of the id the server reports", "profile": "qwen|gemma|generic" }]
+//     "match": "substring of the id the server reports", "profile": "qwen|gemma|inkling|glimmer|generic" }]
 // `name` is the handle `bantam swap <name>` resolves on; `label` (a prose display name) is optional
 // and defaults to `name`. Everything after `endpoint` is optional: omit `profile` and it is inferred
 // from the model id. Prefer `bantam models add` over hand-editing — it validates the script path,

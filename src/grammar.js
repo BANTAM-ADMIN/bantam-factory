@@ -15,18 +15,24 @@ import {
 } from "./action-protocol.js";
 import { lintGrammar } from "./grammar-lint.js";
 
+export const JSON_STRING_CHARACTER_RULES = String.raw`schar   ::= [^"\\\x7F\x00-\x1F] | "\\" escape
+escape  ::= ["\\/bfnrt] | "u" hex hex hex hex
+hex     ::= [0-9a-fA-F]`;
+
 export { ACTION_VERBS };
 
 const GRAMMAR_CACHE = new Map();
 
 /** Build a sampling-time action grammar with selected top-level verbs removed. */
-export function actionGrammar({ excludeVerbs = [], features = [] } = {}) {
+export function actionGrammar({ excludeVerbs = [], features = [], onlyVerb = null } = {}) {
   const { definitions, featureNames, excluded, allowed, inspectSubOps } = selectActions({
     excludeVerbs,
     features,
   });
+  const topLevel = onlyVerb ? allowed.filter(definition => definition.verb === onlyVerb) : allowed;
+  if (!topLevel.length) return null;
   const availableVerbs = definitions.map((definition) => definition.verb);
-  const key = `${featureNames.sort().join(",")}|${availableVerbs.filter((verb) => excluded.has(verb)).join(",")}`;
+  const key = `${onlyVerb ?? "*"}|${featureNames.sort().join(",")}|${availableVerbs.filter((verb) => excluded.has(verb)).join(",")}`;
   const cached = GRAMMAR_CACHE.get(key);
   if (cached) return cached;
 
@@ -38,9 +44,9 @@ export function actionGrammar({ excludeVerbs = [], features = [] } = {}) {
   // producing a DANGLING GBNF reference. llama.cpp then silently ignores the entire grammar and
   // free-generates, so masking becomes a no-op (the model happily emits the "masked" verb). That was
   // the invisible force-edit / wrap-up / repeat-escape bug: the masks fired but never constrained.
-  const inspectUsable = allowed.some(({ verb }) => verb === "inspect");
+  const inspectUsable = topLevel.some(({ verb }) => verb === "inspect");
 
-  const actionRules = allowed
+  const actionRules = topLevel
     .map((definition, index) => (
       `${index === 0 ? "      " : "    | "}${renderAction(definition, 17)}`
     ))
@@ -56,7 +62,7 @@ export function actionGrammar({ excludeVerbs = [], features = [] } = {}) {
     .join("\n");
   // Render field/record rules for every verb actually referenced (top-level allowed ∪ inspect sub-ops)
   // so no reference dangles. renderFieldRules dedupes by field key, so overlaps are harmless.
-  const referencedVerbs = new Set([...allowed, ...inspectSubOps].map(({ verb }) => verb));
+  const referencedVerbs = new Set([...topLevel, ...(inspectUsable ? inspectSubOps : [])].map(({ verb }) => verb));
   const referencedDefs = definitions.filter(({ verb }) => referencedVerbs.has(verb));
   const recordRules = renderRecordArrayRules(referencedDefs);
   const fieldRules = renderFieldRules(referencedDefs);
@@ -73,9 +79,7 @@ ${actionRules}
 ${inspectBlock}${recordRules ? `${recordRules}\n\n` : ""}${fieldRules}
 
 string  ::= "\"" schar* "\""
-schar   ::= [^"\\\x7F\x00-\x1F] | "\\" escape
-escape  ::= ["\\/bfnrt] | "u" hex hex hex hex
-hex     ::= [0-9a-fA-F]
+${JSON_STRING_CHARACTER_RULES}
 positive ::= [1-9] [0-9]*
 ws      ::= [ \t\n]*
 `;

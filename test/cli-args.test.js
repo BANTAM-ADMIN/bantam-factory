@@ -5,11 +5,12 @@ import { describe, it } from "node:test";
 import { BOOLEAN_FLAGS, parseArgs } from "../src/cli-args.js";
 
 describe("CLI argument parsing", () => {
-  it("readonly verification is a value-less opt-in and does not consume a positional task", () => {
-    assert.deepEqual(parseArgs(["run", "--verify-workspace-read-only", "task words"]),
-      { _: ["run", "task words"], "verify-workspace-read-only": true });
-    assert.throws(() => parseArgs(["run", "--verify-workspace-read-only=false"]), /takes no value/);
-  });
+  for (const flag of ["verify-workspace-read-only", "verify-first"]) {
+    it(`${flag} is a value-less opt-in and does not consume a positional task`, () => {
+      assert.deepEqual(parseArgs(["run", `--${flag}`, "task words"]), { _: ["run", "task words"], [flag]: true });
+      assert.throws(() => parseArgs(["run", `--${flag}=false`]), /takes no value/);
+    });
+  }
   it("keeps commands and task text positional while value options consume one token", () => {
     assert.deepEqual(
       parseArgs(["run", "--workspace", "project dir", "--task", "fix the parser"]),

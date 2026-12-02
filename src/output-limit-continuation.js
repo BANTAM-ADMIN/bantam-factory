@@ -1,17 +1,33 @@
-// A raw completion can resume inside an unfinished JSON string. Keep the bytes
-// as prompt prefill; never turn a truncated edit into a filesystem mutation.
-export function resumableWriteFilePrefix(raw) {
+import { JSON_STRING_CHARACTER_RULES } from "./grammar.js";
+
+const writeHead = /^[ \t\r\n]*\{[ \t\r\n]*"a"[ \t\r\n]*:[ \t\r\n]*"write_file"[ \t\r\n]*,[ \t\r\n]*"p"[ \t\r\n]*:[ \t\r\n]*"(?:[^"\\\x00-\x1f]|\\(?:["\\/bfnrt]|u[\da-fA-F]{4}))*"[ \t\r\n]*,[ \t\r\n]*"content"[ \t\r\n]*:[ \t\r\n]*"/;
+
+const closeObject = String.raw`[ \t\r\n]* "}"`;
+const afterStringGrammar = 'root ::= ' + closeObject;
+
+// llama.cpp starts the grammar at the next generated token. Only the suffix
+// is sampled; the path and all previously generated file bytes stay fixed.
+export function writeFileContinuationGrammar(raw) {
   if (typeof raw !== "string") return null;
-  const head = /^\s*\{\s*"a"\s*:\s*"write_file"\s*,\s*"p"\s*:\s*"(?:\\.|[^"\\])*"\s*,\s*"content"\s*:\s*"/.exec(raw);
+  const head = writeHead.exec(raw);
   if (!head) return null;
-  let escaped = false;
-  for (let i = head[0].length; i < raw.length; i++) {
-    const ch = raw[i];
-    if (escaped) escaped = false;
-    else if (ch === "\\") escaped = true;
-    else if (ch === '"') return null; // content already closed; the tail is another failure
-  }
-  return raw;
+  const unit = /[^"\\\x00-\x1f]+|\\(?:["\\/bfnrt]|u[\da-fA-F]{4})/y;
+  let offset = head[0].length;
+  unit.lastIndex = offset;
+  while (unit.exec(raw)) offset = unit.lastIndex;
+  const tail = raw.slice(offset);
+  if (/^"[ \t\r\n]*$/.test(tail)) return afterStringGrammar;
+
+  let first = "";
+  if (tail === "\\") first = "escape ";
+  else if (/^\\u[\da-fA-F]{0,3}$/.test(tail)) first = "hex ".repeat(4 - (tail.length - 2));
+  else if (tail !== "") return null;
+  return 'root ::= ' + first + String.raw`schar* "\"" ` + closeObject + "\n" + JSON_STRING_CHARACTER_RULES;
+}
+
+export function resumableWriteFilePrefix(raw) {
+  const grammar = writeFileContinuationGrammar(raw);
+  return grammar && grammar !== afterStringGrammar ? raw : null;
 }
 
 export function canResumeWriteFile(model) {

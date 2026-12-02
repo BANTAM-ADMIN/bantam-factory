@@ -75,7 +75,109 @@ export const GEMMA_ASSISTANT_PREFILL = `<|turn>model\n<|channel>thought\n<channe
 // disables the rail for the rest of the run.
 export const GEMMA_HISTORY_PREFILL = `<|turn>model\n`;
 
+const inklingModel = "<|message_model|>";
+const inklingText = "<|content_text|>";
+const inklingEnd = "<|end_message|>";
+const inklingThinking = "<|content_thinking|>";
+const inklingAnswer = inklingModel + inklingText;
+// llama.cpp's grammar normally allows only EOS after a complete value. Inkling
+// emits end_message first. Rename the start symbol (including recursive uses)
+// without changing quoted text, character classes, token literals or comments.
+function inklingGrammar(grammar) {
+  let payload = "inkling-payload";
+  while (grammar.includes(payload)) payload += "-inner";
+  const terms = /"(?:\\.|[^"\\])*"|\[(?:\\.|[^\]\\])*\]|<[^>\n]*>|#[^\n]*|[a-zA-Z0-9-]+/g;
+  const rules = grammar.replace(terms, term => term === "root" ? payload : term);
+  return `root ::= ${payload} ${inklingEnd}\n${rules}`;
+}
+
+const INKLING_TEMPLATE = Object.freeze({
+  name: "inkling",
+  open: (role) => `<|message_${role === "assistant" ? "model" : role}|>${inklingText}`,
+  close: inklingEnd,
+  assistantRole: "model",
+  assistantClose: inklingEnd + "<|content_model_end_sampling|>",
+  // The model card's template emits a separate effort message after system instructions.
+  systemClose: (thinking) => `${inklingEnd}<|message_system|>${inklingText}Thinking effort level: ${thinking ? "0.2" : "0"}${inklingEnd}`,
+  control: /<\|(?:message_\w+|content_\w+|end_message|unused_\d+)\|>/gi,
+});
+
+const glimmerAnswer = "<|start|>assistant to=user<|message|>";
+const glimmerSelf = "<|start|>assistant to=self<|message|>";
+const glimmerMessage = "<|message|>";
+const glimmerEnd = "<|eot|>";
+const glimmerMessageEnd = "<|eom|>";
+
+// A recipient becomes actionable only when llama.cpp stopped at its message header.
+function glimmerDecision(completion) {
+  const [reasoning, next, extra] = completion.content.split(glimmerMessageEnd, 3);
+  const header = extra === undefined && completion.stoppingWord === glimmerMessage && next?.match(/^<\|start\|>assistant to=((?:bantam\.)?([a-z][a-z0-9_]*))$/);
+  const recipient = header?.[1];
+  return { reasoning, recipient, verb: recipient === "bantam" ? null : header?.[2], dispatcher: recipient === "bantam" };
+}
+
+function glimmerToolFrame(recipient, verb, reasoning = "") {
+  if (recipient !== "bantam" && (typeof verb !== "string" || !/^[a-z][a-z0-9_]*$/.test(verb)
+      || (recipient !== verb && recipient !== `bantam.${verb}`))) return null;
+  return {
+    actionOpen: (reasoning ? glimmerSelf + reasoning + glimmerMessageEnd : "") + `<|start|>assistant to=${recipient}${glimmerMessage}`,
+    resultOpen: `<|start|>tool ${recipient}${glimmerMessage}<tool_output name="${recipient}">\n`,
+    resultClose: "\n</tool_output>" + glimmerEnd,
+  };
+}
+
+// Sidecar JSON prompts also need a direct answer turn. Some families close an
+// empty thought block on that turn; recipient-based templates already name the answer.
+export function directAnswerPrefill(template, markers, separator = "\n\n") {
+  if (template.directAnswerPrefill) return template.directAnswerPrefill;
+  const open = template.open(template.assistantRole ?? "assistant");
+  return typeof markers?.open === "string" && typeof markers?.close === "string"
+    ? open + markers.open + markers.close + separator : open;
+}
+
 export const MODEL_PROFILES = {
+  glimmer: {
+    name: "glimmer",
+    match: (id = "") => /\bmuse[-_ ]?glimmer(?=[^a-z0-9]|$)/i.test(id),
+    sampling: { temperature: 1.0, actTemperature: 0.4, topP: 0.95, topK: 64 },
+    nPredict: 8192,
+    stop: [glimmerEnd],
+    preservedTokens: [glimmerEnd, glimmerMessageEnd, "<|start|>", glimmerMessage],
+    assistantPrefill: glimmerAnswer,
+    historyPrefill: glimmerAnswer,
+    template: Object.freeze({
+      name: "glimmer",
+      open: (role) => role === "assistant" ? glimmerAnswer : `<|start|>${role}<|message|>`,
+      close: glimmerEnd,
+      assistantRole: "assistant",
+      systemClose: (thinking) => "\n\nReasoning strength: high.\n\n" + (thinking
+        ? 'For a tool result while reasoning, address bantam.<action> with one available Bantam JSON action. Resume after its tool result.\n\n# Valid recipients: "self", "bantam.*", "user".'
+        : '# Valid recipients: "self", "user".') + glimmerEnd,
+      toolFrame: glimmerToolFrame,
+      directAnswerPrefill: glimmerAnswer,
+      control: /<\|(?:start|message|eot|eom|begin_of_text|end_of_text|finetune_right_pad|reserved_[\w]+|image(?:_start|_end)?|vid_(?:start|end|frame_separator)|video|patch)\|>/gi,
+    }),
+    think: {
+      open: glimmerSelf, close: glimmerMessageEnd, separator: "",
+      prefill: glimmerSelf + glimmerMessageEnd + glimmerAnswer,
+      // Pause after the model chooses a recipient, before it generates any arguments.
+      stops: [glimmerMessage],
+      decision: glimmerDecision,
+    },
+  },
+  inkling: {
+    name: "inkling",
+    match: (id = "") => /\binkling[-_ ]2[-_ ]mini\b/i.test(id),
+    sampling: { temperature: 0.8, actTemperature: 0.4, topP: 0.93, topK: 40 },
+    nPredict: 8192,
+    stop: [inklingEnd, "<|content_model_end_sampling|>"],
+    preservedTokens: [inklingEnd],
+    formatGrammar: inklingGrammar,
+    assistantPrefill: inklingModel + inklingThinking + inklingEnd + inklingAnswer,
+    historyPrefill: inklingAnswer,
+    template: INKLING_TEMPLATE,
+    think: { open: inklingThinking, close: inklingEnd },
+  },
   qwen: {
     name: "qwen",
     match: (modelId = "") => /qwen/i.test(modelId),

@@ -168,7 +168,31 @@ export function wordsForDirectCommand(command) {
   return words.length ? words : null;
 }
 
+// A successful AND-list proves that every command ran successfully. Admit
+// only the exact configured bytes and independently direct commands.
+export function exactConfiguredAndList(actual, configured) {
+  const text = recordedCommandText(actual);
+  if (!text || !text.includes("&&") || text !== recordedCommandText(configured)) return false;
+  if (verificationShellStatusRisk(text, { finalSequenceScope: true }) !== null) return false;
+  const parts = shellSegments(text);
+  if (parts.length < 2 || !parts.every(part => wordsForDirectCommand(part))) return false;
+  // shellSegments also splits on other operators. Check every separator in
+  // the original command, preserving quoted or escaped text inside each part.
+  let offset = 0;
+  for (const [i, part] of parts.entries()) {
+    if (i > 0) {
+      const separator = /^[ \t]*&&[ \t]*/.exec(text.slice(offset));
+      if (!separator) return false;
+      offset += separator[0].length;
+    }
+    if (!text.startsWith(part, offset)) return false;
+    offset += part.length;
+  }
+  return offset === text.length;
+}
+
 export function sameCommand(actual, expected) {
+  if (exactConfiguredAndList(actual, expected)) return true;
   const a = wordsForDirectCommand(actual), b = wordsForDirectCommand(expected);
   return Boolean(a && b && a.length === b.length && a.every((word, index) => word === b[index]));
 }

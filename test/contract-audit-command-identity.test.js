@@ -8,11 +8,11 @@ const workspace='/tmp/bantam-audit-command-fixture';
 const options={generation:8,workspace,configuredCommand:'npm test',verificationWorkspaceReadOnly:true};
 const audit=()=>({contractStateAudit:{focus:'collection-preconditions',status:'report',
   promptSha256:'a'.repeat(64),report:'Unverified public-contract hypothesis',sources:[]}});
-function execution(command,{source='shell',generation=8,...changes}={}){
-  const project=isConfiguredAuditCommand(command,'npm test');
+function execution(command,{source='shell',generation=8,configuredCommand='npm test',...changes}={}){
+  const project=isConfiguredAuditCommand(command,configuredCommand);
   const raw={command,executedCommand:command,cwd:workspace,sandbox:'docker:fixture',workspaceReadOnly:source!=='shell',
     pipefail:true,exitCode:0,stdout:project?'# tests 13\n# pass 13\n# fail 0\n':'check-contract: all assertions passed\n',stderr:'',...changes};
-  return {verificationEvidence:verificationReceipt(verificationEvidence({execution:raw,generation,configuredCommand:'npm test',source})),
+  return {verificationEvidence:verificationReceipt(verificationEvidence({execution:raw,generation,configuredCommand,source})),
     shellExecution:source==='shell'?shellExecutionReceipt(raw,{generation}):null};
 }
 const project=()=>execution('npm test',{source:'automatic'});
@@ -115,4 +115,33 @@ test('canonical dedup identity never erases contradictory aliases, failed checks
   assert.ok(pendingContractAudit([audit(),ordered([merged,project()]),audit()],options),'new audit supersedes prior credit');
   assert.ok(pendingContractAudit([audit(),ordered([merged,project()])],{...options,generation:9}),'new generation needs actual new checks');
   assert.equal(sameAuditCommand('node check-contract.mjs; echo PASS','node check-contract.mjs'),false);
+});
+
+test('bytecode-cache suppression preserves Python focused assertion and suite identity', () => {
+  const comparison = "from choices import select; assert select([]) == []";
+  const check = 'python3 -B -c "' + comparison + '"';
+  assert.equal(isFocusedAuditCommand(check, 'python3 -B -m unittest'), true);
+  assert.equal(isFocusedAuditCommand(check, 'python3 -c "' + comparison + '"'), false);
+  assert.equal(isFocusedAuditCommand('python3 -B ./verify_edges.py', 'python3 verify_edges.py'), false);
+  assert.equal(isFocusedAuditCommand('python3 -B -c "print(123)"'), false);
+  assert.equal(isFocusedAuditCommand('python3 -B -O -c "' + comparison + '"'), false);
+  assert.equal(isFocusedAuditCommand(check + ' | tail -1'), false);
+});
+
+test('the exact configured AND-list completes project proof after a distinct focused check', () => {
+  const configuredCommand = 'python3 -B -m unittest -v && python3 -B verify_edges.py';
+  const config = {...options, configuredCommand};
+  const focus = execution('python3 -B -c "from choices import select; assert select([]) == []"', {configuredCommand});
+  const row = (cmd, opts) => ordered([focus, execution(cmd, {configuredCommand, ...opts})]);
+  for (const source of ['shell', 'automatic']) {
+    assert.equal(pendingContractAudit([audit(), row(configuredCommand, {source})], config), null);
+  }
+  assert.ok(pendingContractAudit([audit(), ordered([execution(configuredCommand, {configuredCommand})])], config)?.needsFocused);
+  for (const cmd of [configuredCommand + ' || true', configuredCommand + ' | tail', configuredCommand.replace('&&', ';'),
+                     configuredCommand.split(' && ').reverse().join(' && '), 'python3 -B verify_edges.py']) {
+    assert.notEqual(pendingContractAudit([audit(), row(cmd)], config), null);
+  }
+  for (const cmd of ['exit 0 && python3 verify_edges.py', 'python3 a.py || true && python3 b.py', 'python3 a.py &&']) {
+    assert.equal(isConfiguredAuditCommand(cmd, cmd), false);
+  }
 });

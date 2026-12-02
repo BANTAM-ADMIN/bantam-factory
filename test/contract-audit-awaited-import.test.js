@@ -1,3 +1,4 @@
+import { collectionAuditHypothesis } from './fixtures/collection-audit-hypothesis.js';
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -96,7 +97,7 @@ test("last-turn awaited-namespace focus receives an actual project check and bou
     workspace, terminalClosureTurns: 1, maxTurns: 3, maxInvalidPerTurn: 0,
     model: { assistantPrefill: "", actTemperature: null, async complete(prompt) {
       if (String(prompt).includes("You are a source-code state-machine auditor.")) {
-        audits++; return { content: JSON.stringify({ findings: [], note: "Execute one public-API assertion." }), tokens: 1 };
+        audits++; return { content: JSON.stringify(collectionAuditHypothesis('value', 7)), tokens: 1 };
       }
       workerCalls++; assert.ok(actions.length, "only one bounded terminal completion call");
       return { content: JSON.stringify(actions.shift()), tokens: 1, stoppedEos: true };

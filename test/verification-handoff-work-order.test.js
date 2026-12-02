@@ -1,3 +1,4 @@
+import { collectionAuditHypothesis } from './fixtures/collection-audit-hypothesis.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -99,7 +100,7 @@ test('successful custom checks get an explicit non-admission reason and the curr
   const result = await runAgent({ ...settings, workspace, verificationScript: 'npm test', contractStateAudit: 'auto',
     task: 'Implement public API collectItems(items). Require an array including empty; otherwise throw. Return a copy in input order. Run npm test.',
     model: { assistantPrefill: '', async complete(prompt, options) {
-      if (prompt.includes('You are a source-code state-machine auditor.')) return { content: JSON.stringify({ findings: [], note: '' }), tokens: 1 };
+      if (prompt.includes('You are a source-code state-machine auditor.')) return { content: JSON.stringify(collectionAuditHypothesis()), tokens: 1 };
       if (step === 4) {
         const current = prompt.slice(prompt.lastIndexOf('[verification workflow: current decision]'));
         assert.match(current, /ran and exited 0/);assert.match(current, /NOT ADMITTED/);

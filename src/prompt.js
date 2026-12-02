@@ -531,13 +531,14 @@ export function buildPrompt({
 }) {
   if (extensionTrajectory) immutableHistory = true;
   const scrub = (s) => scrubWith(template.control, s);
+  const assistantClose = template.assistantClose ?? template.close;
   const userTurn = (body) => `${template.open("user")}${body}${template.close}`;
   const promptAttempts = (prelude, attempts) => {
     let text = typeof prelude === "string" && prelude
       ? userTurn(`<observation>\n${scrub(clipKeepingControllerAnnotation(prelude))}\n</observation>\n`) : "";
     for (const attempt of Array.isArray(attempts) ? attempts : []) {
       if (typeof attempt?.rawOutput !== "string" || typeof attempt?.observation !== "string") continue;
-      text += `${historyPrefill}${scrub(attempt.rawOutput)}${template.close}`;
+      text += `${historyPrefill}${scrub(attempt.rawOutput)}${assistantClose}`;
       text += userTurn(`<observation>\n${scrub(clipKeepingControllerAnnotation(attempt.observation))}\n</observation>\n`);
     }
     return text;
@@ -556,7 +557,7 @@ export function buildPrompt({
   // Extension mode intentionally drops volatile tail reanchors. The reasoning
   // scope is run-stable, so keep it in the system prefix on both rails.
   const decisionContext = thinkEnabled ? `\n\n${ACTION_DECISION_CONTEXT}` : "";
-  let p = `${template.open("system")}${systemFlag}${systemPrompt({ actionFeatures, maxTurns, sandboxedShell, outputTokenCap, reasoningEffort, compactRules, diffusionTools })}${decisionContext}${interactiveNote}${profileBlock}\n${template.close}`;
+  let p = `${template.open("system")}${systemFlag}${systemPrompt({ actionFeatures, maxTurns, sandboxedShell, outputTokenCap, reasoningEffort, compactRules, diffusionTools })}${decisionContext}${interactiveNote}${profileBlock}\n${template.systemClose?.(thinkEnabled) ?? template.close}`;
   const planBlock = planText ? `\n\n${scrub(planText)}` : "";
   const skillsBlock = skillsText ? `\n\n${scrub(skillsText)}` : "";
   const toolsBlock = toolsText && !diffusionTools ? `\n\n${scrub(toolsText)}` : "";
@@ -727,6 +728,7 @@ export function buildPrompt({
     const reviewEnd = trustedReviewEvidenceEnd(turn, shellReplay.observation);
     const sourceObservation = fullObservation(turn.action, fullReadContext) || reviewEnd !== null || refreshedReads.has(sourceReadKey(turn)) ? shellReplay.observation
       : compactSourceRanges(shellReplay.observation, deliveredSourceLines, recordedTurn);
+    const toolFrame = turn.nativeToolRecipient && template.toolFrame?.(turn.nativeToolRecipient, turn.action?.a, scrub(turn.reasoning));
     if (turn.action) {
       // Scrub the replayed action too: a prior write_file/replace whose content contains
       // `<|im_start|>` or a `<think>` block would otherwise inject a fake turn on replay
@@ -749,7 +751,7 @@ export function buildPrompt({
         : (immutableHistory || turnIndex === latestFailedEditProposal
           ? shellReplay.action
           : slimReplayedAction(shellReplay.action, stickyLivePaths, unslimPaths)));
-      p += `${historyPrefill}${scrub(JSON.stringify(replayedAction))}${template.close}`;
+      p += `${toolFrame?.actionOpen ?? historyPrefill}${scrub(JSON.stringify(replayedAction))}${assistantClose}`;
     }
     const staleReadPaths = new Set(
       [...latestAcceptedEdit.entries()]
@@ -822,8 +824,9 @@ export function buildPrompt({
     const deliveredObservation = scrub(resolvePointer(observation, stubbedTurns));
     recordDeliveredSourceLines(deliveredObservation, deliveredSourceLines, recordedTurn);
     deliveredObservations.set(recordedTurn, deliveredObservation);
-    const observationOffset = p.length - fragStart + template.open("user").length + "<observation>\n".length;
-    p += userTurn(`<observation>\n${deliveredObservation}\n</observation>\n`);
+    const observationOpen = (toolFrame?.resultOpen ?? template.open("user")) + "<observation>\n";
+    const observationOffset = p.length - fragStart + observationOpen.length;
+    p += `${observationOpen}${deliveredObservation}\n</observation>\n${toolFrame?.resultClose ?? template.close}`;
     if (typeof onRenderedObservation === "function") {
       onRenderedObservation(turn, deliveredObservation,
         (!extensionTrajectory || extensionWorkingSet) ? scrub(openFilesText) : "");

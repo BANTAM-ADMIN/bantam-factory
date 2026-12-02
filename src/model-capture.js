@@ -1,5 +1,6 @@
 // Machine-local restart recipes. Read argv as NUL-separated bytes, never ps text.
 import fs from 'node:fs';
+import { MODEL_PROFILES } from './profiles.js';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { bantamConfigDirectory } from './config-directory.js';
@@ -65,8 +66,10 @@ export async function captureLocalModel(endpoint, { registry, readLaunch = readL
     && (entry.slots == null || entry.slots === slots) && (entry.ctx == null || entry.ctx === ctx));
   // Curated startup scripts remain authoritative; capture never rewrites them.
   if (known) { await (await import('./gpu-handoff.js')).ensureGpuHandoff(endpoint); return known; }
+  const families = [MODEL_PROFILES.inkling, MODEL_PROFILES.glimmer, MODEL_PROFILES.gemma, MODEL_PROFILES.qwen];
+  const profile = /mero/i.test(id) ? 'gemma' : families.find(family => family.match(id))?.name ?? 'generic';
   const entry = { name: `captured-${hash}`, label: id, endpoint: endpointKey(endpoint), script, match: id,
-    slots, ctx, vision: Boolean(props.modalities?.vision), profile: /gemma|orion|mero/i.test(id) ? 'gemma' : /qwen/i.test(id) ? 'qwen' : 'generic',
+    slots, ctx, vision: Boolean(props.modalities?.vision), profile,
     files, captured: true, recipe };
   fs.mkdirSync(path.dirname(script), { recursive: true, mode: 0o700 });
   fs.chmodSync(path.dirname(script), 0o700);

@@ -121,6 +121,7 @@ export class RunCheckpoint {
         i: this._turns.length,
         parsedAction: event.action ?? null,
         ...(event.editConfirmation ? { editConfirmation: serializableCopy(event.editConfirmation) } : {}),
+        ...(event.nativeToolRecipient ? { nativeToolRecipient: event.nativeToolRecipient } : {}),
         rawOutput: event.rawOutput ?? this._pendingProtocol?.rawOutput ?? null,
         reasoning: event.reasoning ?? this._pendingReasoning,
         protocolViolation: Boolean(event.protocolViolation ?? this._pendingProtocol),

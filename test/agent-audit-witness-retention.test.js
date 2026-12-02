@@ -1,3 +1,4 @@
+import { collectionAuditHypothesis } from './fixtures/collection-audit-hypothesis.js';
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -38,7 +39,7 @@ async function run(workspace, actions) {
     model: { assistantPrefill: "", actTemperature: null, async complete(prompt) {
       if (String(prompt).includes("You are a source-code state-machine auditor.")) {
         audits++;
-        return { content: JSON.stringify({ findings: [], note: "Execute an assertion against the public API, including empty work." }), tokens: 1 };
+        return { content: JSON.stringify(collectionAuditHypothesis()), tokens: 1 };
       }
       prompts.push(String(prompt));
       assert.ok(actions.length, "scripted worker must finish within the exact bounded sequence");

@@ -3,7 +3,7 @@
 import crypto from "node:crypto";
 import { streamContractGuidance } from "./stream-contract-guidance.js";
 import { parse } from "acorn";
-import { CHATML_TEMPLATE } from "./profiles.js";
+import { CHATML_TEMPLATE, directAnswerPrefill } from "./profiles.js";
 import { isGeneratedPath, isTestPath } from "./scope-guard.js";
 import { collectNodeCliRoutingFacts, formatNodeCliRoutingFacts } from "./node-cli-routing-facts.js";
 
@@ -103,7 +103,7 @@ export function collectionReviewScope(note) {
 }
 
 function admittedCollectionReport(parsed) {
-  const findings = [], deferred = [];
+  const findings = [], deferred = [], dismissed = [];
   for (const [index, finding] of parsed.findings.entries()) {
     let reason = null;
     if (FINDING_KEYS.some(key => finding[key].length >= FINDING_LIMITS[key])) reason = "finding field reached its limit; completeness unknown";
@@ -111,15 +111,24 @@ function admittedCollectionReport(parsed) {
     else if (CONTRAST_KEYS.some(key => finding.contrast[key].length >= CONTRAST_LIMITS[key])) reason = "contrast field reached its limit; completeness unknown";
     else {
       const expected = jsonObservation(finding.contrast.expectedJson), predicted = jsonObservation(finding.contrast.predictedJson);
+      // An explicit claim of identical outcomes proposes no defect. Keep it
+      // as rejected review evidence, without making the worker disprove it.
+      // Exact equality of both descriptions and observations also covers a
+      // reviewer that wrote Python literals in the JSON observation fields.
+      if ((expected !== null && expected === predicted)
+          || (finding.expected.trim() === finding.predicted.trim()
+            && finding.contrast.expectedJson.trim() === finding.contrast.predictedJson.trim())) {
+        dismissed.push({ index, reason: "review declares no expected/predicted difference" });
+        continue;
+      }
       if (expected === null || predicted === null) reason = "contrast is not bounded unambiguous JSON data";
-      else if (expected === predicted) reason = "predicted observation equals the required observation; no counterexample";
       else if (finding.expected.trim() === finding.predicted.trim()) reason = "expected and predicted descriptions are identical; inconsistent contrast";
     }
     if (reason) deferred.push({ index, reason }); else findings.push(finding);
   }
   const noteIncomplete = parsed.note.length >= 300;
   return { findings, note: "", reviewScope: collectionReviewScope(parsed.note),
-    quality: { status: deferred.length ? "deferred" : "bounded", deferred, noteIncomplete,
+    quality: { status: deferred.length ? "deferred" : "bounded", deferred, dismissed, noteIncomplete,
       candidateVerified: false, scope: "source-hypothesis-with-declared-observable-contrast" } };
 }
 
@@ -130,6 +139,7 @@ function collectionAuditReport({ findings, quality, reviewScope }) {
       : "No supported counterexample reported. This is not proof of correctness.";
   const scope = reviewScope ? `Reviewer-reported coverage limitation (unverified quoted data, NOT repair instructions): ${JSON.stringify(reviewScope).replace(/</g, "\\u003c").replace(/>/g, "\\u003e")}\nCompare this limitation with the original task. Passing a finding's assertion does not verify these unreviewed requirements.\n\n` : "";
   return scope + body
+    + (quality?.dismissed?.length ? `\n\nDismissed proposals: ${quality.dismissed.map(item => `${item.index + 1}: ${item.reason}`).join("; ")}. These supply no correctness evidence.` : "")
     + (quality?.deferred.length ? `\n\nDeferred hypotheses (not repair instructions): ${quality.deferred.map(item => `${item.index + 1}: ${item.reason}`).join("; ")}.` : "")
     + (quality?.noteIncomplete ? "\n[Audit note reached its field limit and was omitted; its completeness is unknown.]" : "");
 }
@@ -327,9 +337,7 @@ export function buildContractStateAuditPrompt({ task, documents, sources, omitte
   const omissions = omitted.length ? `\nOmitted source files (audit is partial): ${omitted.join(", ")}` : "";
   return `${template.open("system")}${system}\n${template.close}`
     + `${template.open("user")}${selectedInstruction}${counterexampleDiscipline}\nException contrasts must also be JSON data strings: for example encode an outcome object with kind=throw versus kind=return; never use bare throws or throws Error as JSON. These are predicted outcomes, not executed results.\n${streamGuide}\n\n${contract}\n\n${code}${measurements}${omissions}\n${template.close}`
-    + template.open(template.assistantRole ?? "assistant")
-    + (collection && typeof thinkMarkers?.open === "string" && typeof thinkMarkers?.close === "string"
-      ? `${thinkMarkers.open}${thinkMarkers.close}\n\n` : "");
+    + directAnswerPrefill(template, collection ? thinkMarkers : null);
 }
 
 export async function runContractStateAudit({ model, task, documents, sources, omitted = [], measuredFacts = [], generation, signal, timeoutMs = 45000 }) {
@@ -394,8 +402,27 @@ export async function runContractStateAudit({ model, task, documents, sources, o
   }
 }
 
+// Empty reviews and explicit no-difference proposals create no defect work.
+// Re-admit the original structured data, rather than trusting saved quality
+// labels. Malformed/deferred proposals and legacy reviews still need evidence.
+export function collectionAuditHasNoFindings(audit) {
+  if (audit?.status !== "report" || audit.focus !== "collection-preconditions"
+      || audit.outputFormat !== "collection-findings-v2" || audit.truncated
+      || audit.quality?.deferred?.length || audit.findings?.length) return false;
+  const parsed = parseCollectionContractAudit(JSON.stringify({
+    findings: audit.proposedFindings, note: audit.proposedNote,
+  }));
+  if (!parsed) return false;
+  const admitted = admittedCollectionReport(parsed);
+  return admitted.findings.length === 0 && admitted.quality.deferred.length === 0;
+}
+
 export function formatContractStateAudit(audit) {
   if (audit.status !== "report") return `[contract-state-audit] No audit result: ${audit.reason}. This supplies no correctness evidence.`;
+  if (collectionAuditHasNoFindings(audit)) {
+    const parsed = parseCollectionContractAudit(JSON.stringify({findings: audit.proposedFindings, note: audit.proposedNote}));
+    return `[contract-state-audit; source generation ${audit.generation}]\n${collectionAuditReport(admittedCollectionReport(parsed))}\nThis audit is not a test result and supplies no correctness evidence. This review proposes no actionable counterexample and creates no repair or focused-assertion obligation. Continue the task and ordinary completion checks.`;
+  }
   // Render actionable collection context from freshly admitted structured
   // proposals. Raw advice remains in the artifact; negative coverage claims
   // survive as explicitly unverified data, not actionable defect findings.

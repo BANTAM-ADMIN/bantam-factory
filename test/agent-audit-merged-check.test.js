@@ -1,3 +1,4 @@
+import { collectionAuditHypothesis } from './fixtures/collection-audit-hypothesis.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -22,7 +23,7 @@ test('revoked focused proof permits one real repeat instead of deadlocking again
     {a:'shell',c:'node check-contract.mjs'},{a:'done',summary:'Implemented and verified.'}];
   const result=await runAgent({workspace,task:'Implement public API collectItems(token, items). Reject an empty token and non-array items. Return a copy of the items array in input order. Run npm test.',
     model:{assistantPrefill:'',async complete(prompt){
-      if(prompt.includes('You are a source-code state-machine auditor.'))return {content:JSON.stringify({findings:[],note:''}),tokens:1};
+      if(prompt.includes('You are a source-code state-machine auditor.'))return {content:JSON.stringify(collectionAuditHypothesis()),tokens:1};
       assert.ok(actions.length);return {content:JSON.stringify(actions.shift()),tokens:1};
     }},maxTurns:7,maxInvalidPerTurn:0,useGrammar:true,interactive:false,grounding:false,promptTrajectory:'extension',
     shellSandbox:'host',verificationScript:'npm test',contractStateAudit:'auto',contractAssertionStation:'off',
@@ -55,7 +56,7 @@ test('actual merged focus and one post-audit project repeat reopen DONE without 
     task:'Implement synchronous src/items.js collectItems(token, items). Require token to be a nonempty string and items to be an array, including when empty; otherwise throw Error. Return a copied array in input order. Run npm test; preserve package.json and test/public.test.js.',
     maxTurns:actions.length,maxInvalidPerTurn:0,promptTrajectory:'extension',
     model:{assistantPrefill:'',actTemperature:null,async complete(prompt,request){
-      if(prompt.includes('You are a source-code state-machine auditor.')){audits++;return {content:JSON.stringify({findings:[],note:'Source review only; execute one public-API assertion.'}),tokens:1};}
+      if(prompt.includes('You are a source-code state-machine auditor.')){audits++;return {content:JSON.stringify(collectionAuditHypothesis()),tokens:1};}
       assert.ok(actions.length,'no invented worker calls or extra work budget');
       prompts.push(prompt);requests.push(request);
       return {content:JSON.stringify(actions.shift()),tokens:1,stoppedEos:true};

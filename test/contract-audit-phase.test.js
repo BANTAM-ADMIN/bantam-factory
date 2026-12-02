@@ -167,7 +167,13 @@ async function run(workspace, actions, options = {}) {
           reason: 'Check the public observable, not a test-selected substitute.'}), tokens: 1,
       };
       if (prompt.includes("You are a source-code state-machine auditor.")) return {
-        content: JSON.stringify({ findings: [], note: "Source review only; execute a public-API assertion." }), tokens: 1,
+        content: JSON.stringify({ findings: [{
+          entrypoint: 'collectItems', requirement: 'token must be a nonempty string even for empty arrays',
+          location: 'src/items.js collectItems', fixture: "assert.throws(() => collectItems('', []));",
+          expected: 'Throws Error', predicted: 'Returns an empty array',
+          contrast: {observable: 'outcome', expectedJson: '{"kind":"throw"}',
+            predictedJson: '{"kind":"return","value":[]}'},
+        }], note: "Source hypothesis only; check against execution." }), tokens: 1,
       };
       assert.ok(actions.length, "fixed action budget; no extra completion requests");
       prompts.push(prompt); requests.push(request);
@@ -392,4 +398,17 @@ test("resumed pending proof cannot create an empty grammar or grant a forbidden 
   assert.equal(result.reachedDone, false);
   assert.equal(result.controllerStop?.kind, "contract-audit-no-action");
   assert.equal(result.turns.length, prior.result.turns.length);
+});
+
+test('a pending Python audit tells the worker how to produce the required assertion', async () => {
+  const {contractAuditDecisionContext, contractAuditPhaseState} = await import('../src/contract-audit-phase.js');
+  const pending = {needsFocused:true, generation:1, configuredCommand:'python3 -B -m unittest -v'};
+  const decision = contractAuditDecisionContext(pending);
+  const phase = contractAuditPhaseState(pending);
+  for (const text of [decision.text, phase.note]) {
+    assert.match(text, /python3 -B -c/);
+    assert.match(text, /assert FUNCTION/);
+    assert.doesNotMatch(text, /node:assert/);
+  }
+  assert.ok(phase.excludeVerbs.includes('done'));
 });

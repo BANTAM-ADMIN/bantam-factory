@@ -1,7 +1,7 @@
 // A source-blind review of test expectations. A model verdict is not execution
 // evidence: acceptance only permits the existing verification workflow to proceed.
 import crypto from 'node:crypto';
-import { CHATML_TEMPLATE } from './profiles.js';
+import { CHATML_TEMPLATE, directAnswerPrefill } from './profiles.js';
 import { wordsForDirectCommand } from './verification-command.js';
 import { parse } from 'acorn';
 import { contradictoryReviewArithmetic } from './review-arithmetic.js';
@@ -159,7 +159,7 @@ export async function proposeAssertionCorrection({model,task,documents=[],assert
   const template=model.template??CHATML_TEMPLATE;
   const prompt=template.open('system')+'Propose ONE small discriminating assertion to resolve the supplied rejected-check objection using only the public contract. Production source is intentionally absent: do not reproduce the candidate implementation or adopt a field merely because the rejected check used it. Derive the expected observable independently. Include needed imports and fixture setup; reuse the actual public entrypoint path from the rejected check. Do not invent a new interface or reconstruct the production algorithm inside the test. Preserve valid checks separately; this snippet is an unexecuted proposal, not a replacement suite or execution authority. If the contract is insufficient return an empty assertion string. Return only JSON {"assertion":"code"}, at most 2000 characters.'+template.close
     +template.open('user')+JSON.stringify({publicRequirements:task,documents,rejectedAssertion:assertionReviewProjection(assertion),objection:{verdict:review.verdict,requirement:review.requirement,reason:review.reason}})+template.close
-    +template.open(template.assistantRole??'assistant')+(model.thinkMarkers?model.thinkMarkers.open+model.thinkMarkers.close+'\n':'');
+    +directAnswerPrefill(template, model.thinkMarkers, "\n");
   const local=new AbortController(),combined=signal?AbortSignal.any([signal,local.signal]):local.signal;
   const timer=setTimeout(()=>local.abort(Error('Assertion correction timeout')),45000);let listener;
   try{
@@ -434,11 +434,11 @@ export function groundingPrompt({task, documents=[], assertion, scope='focused',
     + ' Comments and diagnostic messages have been omitted and supply no authority. Report a concrete disagreement rather than general praise.\n'
     +JSON.stringify({publicRequirements:task,documents:documents.map(d=>({path:d.path,text:d.text})),assertion:projectedAssertion,
       ...(focusSite?{focusSite:{...focusSite,expression:projectedAssertion.slice(focusSite.start,focusSite.end)}}:{})})+template.close
-    +template.open(template.assistantRole??'assistant')+(think?think.open+think.close+'\n':'');
+    +directAnswerPrefill(template, think, "\n");
 }
 
 function assertionReviewRetryPrompt(prompt, template, think) {
-  const suffix=template.open(template.assistantRole??'assistant')+(think?think.open+think.close+'\n':'');
+  const suffix=directAnswerPrefill(template, think, "\n");
   const reminder=template.open('user')+'FORMAT RECOVERY ONLY: the previous response did not produce a complete valid review. Review the same original inputs; no prior partial answer is supplied. Return one complete compact JSON object, with a brief concrete reason (aim for at most 1200 characters). Do not repeat deliberation. All original semantic review rules remain unchanged.'+template.close;
   return prompt.endsWith(suffix)?prompt.slice(0,-suffix.length)+reminder+suffix:prompt;
 }

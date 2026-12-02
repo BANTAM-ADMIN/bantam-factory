@@ -21,8 +21,8 @@ import { numericContractWitness, formatNumericContractWitness } from "./logic/nu
 import { GATE_ENGAGEMENT_METRIC } from "./logic/gate-engagement.js";
 import { ModelClient, modelOutputTokenCap } from "./model.js";
 import { parseDiffusionGemmaAction } from './diffusiongemma-output.js';
-import { canResumeWriteFile, resumableWriteFilePrefix } from "./output-limit-continuation.js";
-import { createOutputCheckpointStore } from './output-checkpoint.js';
+import { canResumeWriteFile, writeFileContinuationGrammar } from "./output-limit-continuation.js";
+import { createOutputCheckpointStore, partialOutputData } from './output-checkpoint.js';
 import { acquireModelLock } from "./model-lock.js";
 import { frameInjection } from "./logic/attendant.js";
 import { trustedReviewEvidenceEnd } from "./run-continuation.js";
@@ -41,7 +41,7 @@ import { latestVerificationRecovery, verificationRecoveryNote, latestUnresolvedF
 import { terminalClosureAllowance, terminalClosureEligible, terminalClosureNote, wallClosureDue } from "./terminal-closure.js";
 import { createTestProvenance } from "./test-provenance.js";
 import { priorDiagnosisFollowup } from "./diagnosis-evidence.js";
-import { contractStateAuditEnabled, collectionContractAuditApplies, collectContractAuditSources, runContractStateAudit, formatContractStateAudit, collectionReviewScope } from "./contract-state-audit.js";
+import { contractStateAuditEnabled, collectionContractAuditApplies, collectContractAuditSources, runContractStateAudit, formatContractStateAudit, collectionReviewScope, collectionAuditHasNoFindings } from "./contract-state-audit.js";
 import { assertionInput, reviewAssertionGrounding, inlineThrowCheck, coverageAssertions, updateAssertionRecovery, assertionRecoveryText, proposeAssertionCorrection, publicRequirementQuote } from "./assertion-grounding.js";
 import { failedAssertionSite } from "./failed-assertion-site.js";
 import { wordsForDirectCommand } from "./verification-command.js";
@@ -182,7 +182,7 @@ import { assessScaffold, createScaffoldState, workspaceOracleExists } from "./sc
 import { assessBugStall, createBugStallState } from "./bug-stall.js";
 import { assessScriptChurn, createChurnState } from "./script-churn.js";
 import { assessBulkEdit, createBulkEditState } from "./bulk-edit-gate.js";
-import { degenerateRepairMessage, degenerateTail } from "./logic/degenerate-output.js";
+import { degenerateRepairMessage, degenerateTail, repetitiveSourceTail, repetitiveSourceRepairMessage } from "./logic/degenerate-output.js";
 import { shellSyntaxHint } from "./logic/shell-syntax-guard.js";
 import { blastRadiusNote, dependentsOf } from "./logic/blast-radius.js";
 import { compactActionReasoning, deriveThinkPrefills, inspectionCheckpointDue, inspectionCheckpointText, shouldThink, successfulVerificationBoundary, visualReviewBoundary } from "./thinking.js";
@@ -495,6 +495,7 @@ async function runAgentCore({
   maxInvalidPerTurn = 3,
   resumeOutputCheckpoint = null,
   verificationScript = null,
+  verifyFirst = false,
   profileText = null,   // standing operator preferences (see src/operator-profile.js)
   // Evaluators grade the final tree unconditionally. Interactive callers can
   // select after_edit so questions do not pay for a project-wide verifier.
@@ -593,6 +594,8 @@ async function runAgentCore({
   thinkMode = "off",       // "off" | "auto" | "always"
   thinkNPredict = positiveInt(process.env.BANTAM_THINK_N_PREDICT, 4096),
   thinkNPredictFirst = positiveInt(process.env.BANTAM_THINK_N_PREDICT_FIRST, 0),
+  // Optional one-time extension for the next reasoning call after a budget cutoff.
+  thinkNPredictAfterCutoff = positiveInt(process.env.BANTAM_THINK_N_PREDICT_AFTER_CUTOFF, 0),
   reasoningEffort = (process.env.BANTAM_REASONING_EFFORT ?? "").trim() || null,
   skills = null,           // { library, retrieve?, distill?, language? }
   // Experimental next-action hints remain an evidence candidate, not default
@@ -1188,7 +1191,21 @@ async function runAgentCore({
   const preloadedContextNote = taskPreloadedPaths.length
     ? `[preloaded-sources] These named implementation paths are already placed in <open_files> below: ${taskPreloadedPaths.join(", ")}. A fully rendered panel satisfies the investigate-before-edit rule: do not emit read_file/inspect for that path again. If a panel is clipped, read only its omitted range.`
     : "";
+  let initialVerification = null;
+  if (verifyFirst) {
+    if (!verificationScript) throw new Error("--verify-first requires a configured verification command");
+    if (advisoryMode || callerExcludedActions.includes("shell")) throw new Error("--verify-first requires shell access");
+    if (!signal?.aborted && !shouldAbort?.()) {
+      onEvent({ type: "activity", label: "running initial verification" });
+      initialVerification = await runVerification(workspace, verificationScript, signal, verificationTimeoutMs, {
+        envOverrides: shellEnvOverrides, shellSandbox, shellNetwork, dockerImage,
+        readOnlyWorkspacePaths, workspaceReadOnly: verificationWorkspaceReadOnly, processRunner: shellProcessRunner,
+      });
+      onEvent({ type: "initial_verification", command: verificationScript, ...initialVerification });
+    }
+  }
   const taskContractText = [preloadedContextNote, sourceProvenance?.message,
+    initialVerification && `Initial verification on the workspace before this run's edits (${initialVerification.status}).\nCommand: ${verificationScript}\n${initialVerification.detail}`,
     supportingContext ? `SUPPORTING EVIDENCE (diagnostic context, not additional task deliverables):\n${supportingContext}` : ""]
     .filter(Boolean)
     .join("\n\n");
@@ -1249,6 +1266,7 @@ async function runAgentCore({
         // bounded EAVT working note so a rewind at an audit/read boundary does
         // not forget the conclusion that motivated the next action.
         ...(typeof t.reasoning === "string" && t.reasoning.trim() ? { reasoning: t.reasoning } : {}),
+        ...(typeof t.nativeToolRecipient === "string" ? { nativeToolRecipient: t.nativeToolRecipient } : {}),
         queryTool: Object.prototype.hasOwnProperty.call(t, "queryTool") ? t.queryTool : repositoryQueryTool(t),
         ...(typeof t.queryExecuted === "boolean" ? { queryExecuted: t.queryExecuted } : {}),
         ...(typeof t.editApplied === "boolean" ? { editApplied: t.editApplied } : {}),
@@ -1456,6 +1474,7 @@ async function runAgentCore({
   const runStartedAt = Date.now();
 
   const metrics = {
+    ...(initialVerification ? { initialVerification } : {}),
     turns: 0,
     turnLimit: Number.isFinite(maxTurns) ? maxTurns : null,
     unlimitedTurns: maxTurns === Infinity,
@@ -1732,6 +1751,8 @@ async function runAgentCore({
   const failStreak = new Map();   // failing test name -> consecutive verifications it has failed
   const diagnosed = new Map();    // stuck test name -> failStreak value at its last diagnostic call
   const firstRedTurn = new Map(); // test name -> turn index when it FIRST went red (teacher turn-clock)
+  let cutoffBudgetAvailable = thinkNPredictAfterCutoff > 0;
+  let extendNextThink = false;
   let deepThinkGrant = false; // one-shot: a test stuck red x3 hands the NEXT think the deep budget (think-budget.js grant path)
   const turnRenderCache = new Map();  // frozen per-turn renders under the extension invariant (see prompt.js)
   let lastStableBuild = null;   // {prompt, end} of the previous build — the extension-invariant gauge compares against it
@@ -2774,6 +2795,9 @@ async function runAgentCore({
       enabledActionDefinitions({ features: turnActionFeatures })
         .map((definition) => definition.verb),
     );
+    if (contractAuditPhase.active && !exec.hasPendingEditConfirmation()) {
+      requestedExclusions.push(EDIT_CONFIRMATION_FEATURE);
+    }
     const excludeThisTurn = [...new Set([...(terminalClosureTurn
       ? [...callerExcludedActions, ...[...enabledTurnVerbs].filter(verb => verb !== "done")]
       : requestedExclusions), ...contractAuditPhase.excludeVerbs])]
@@ -2824,11 +2848,13 @@ async function runAgentCore({
     // Pull one valid action, allowing a few repair attempts.
     let action = null;
     let editConfirmation = null;
+    let nativeToolRecipient = null;
     let rawOutput = null;      // accepted raw model output, preserved for the artifact
     let protocolViolation = false;
     let reasoning = null;      // reasoning that produced the accepted action, if any
     let repairObs = null;
-    let pendingWriteFilePrefix = null;
+    let pendingWrite = null;
+    let continuedWrite = false;
     // Rejected generations are real conversation history, not executed actions.
     // Ephemeral retry notes rewrote a Sol observation and then disappeared,
     // restarting its native Codex thread twice. Keep them before this turn's
@@ -3397,12 +3423,15 @@ async function runAgentCore({
       // Optional thinking phase: at critical moments, reason in an open <think>
       // block first, then seal it and generate the grammar-constrained action.
       let assistantPrefill = bareHistory && !model.sealActionPrefill ? bareTurnPrefill : model.assistantPrefill;
-      let turnReasoning = null;
+      let turnReasoning = pendingWrite?.reasoning ?? null;
+      let recipientDecision = null;
+      let recipientGrammar = null;
       const synthesisThisAttempt = preEditSynthesisTurn && attempt === 0;
       const verifiedGreen = successfulVerificationBoundary(turns.at(-1)?.verificationEvidence, workspaceEditGeneration);
-      if (!terminalClosureTurn && thinkingAvailable && shouldThink(thinkMode, {
+      if (!pendingWrite && !terminalClosureTurn && thinkingAvailable && shouldThink(thinkMode, {
         turnIndex: turns.length,
         lastObservation: prevObs,
+        toolResultReady: Boolean(turns.at(-1)?.nativeToolRecipient),
         lastWasInvalid: attempt > 0,
         preEditSynthesis: synthesisThisAttempt,
         inspectionCheckpoint: inspectionCheckpointTurn && attempt === 0,
@@ -3432,9 +3461,14 @@ async function runAgentCore({
           metrics.deepThinkGrants = (metrics.deepThinkGrants ?? 0) + 1;
           onEvent({ type: "deep_think_grant", turn: turns.length });
         }
+        let activeThinkBudget = thinkBudget({ normal: thinkNPredict, deep: thinkNPredictFirst, editCount, grant: grantedDeepThink });
+        if (extendNextThink) {
+          activeThinkBudget = Math.max(activeThinkBudget, thinkNPredictAfterCutoff);
+          extendNextThink = false;
+        }
         const thought = await safeComplete(
           () => buildPrompt({ diffusionTools: model.diffusionGemma === true, compactRules, readObservationMaxChars, fullReadContext, refreshedReads, freezeNewest: preservePromptAttempts, pendingPromptPrelude: promptPrelude, pendingPromptAttempts: promptAttempts, onRenderedObservation: recordReadDelivery, task, env, maxTurns, profileText, sandboxedShell, turns: capTurns(historyForPrompt), assistantPrefill: thinkP.openThink, historyPrefill: bareHistory ? bareTurnPrefill : model.historyPrefill, skillsText: extensionTrajectory ? extensionHeadSkillsText : skillsText, planText: extensionTrajectory ? extensionHeadPlanText : planText, contractText: taskContractText, extensionTrajectory, extensionWorkingSet, outputTokenCap: modelOutputTokenCap(model, { action: true }), reasoningEffort, reanchorText, finalReanchorText: finalDecisionReanchor, openFilesText, openPaths, readPaths: completeReadPaths, interactive, toolsText, actionFeatures: baseActionFeatures, unslimPaths: echoedPaths, repoContextTurn: repositoryTurnId, repoContextQuery: repositoryText ? repositoryState?.query : "", repositoryHeadText: extensionTrajectory ? (extensionHeadRepositoryText ?? "") : "", template: promptTemplate, thinkEnabled, slimSuccessfulShellActions: successfulShellReplaySlim, immutableHistory, everSlimmedPaths, preserveSlimmedControlAnnotations, renderCache: extensionTrajectory ? turnRenderCache : null }),
-          { stop: [...thinkP.stop, ...model.stop], nPredict: thinkBudget({ normal: thinkNPredict, deep: thinkNPredictFirst, editCount, grant: grantedDeepThink }),
+          { stop: [...thinkP.stop, ...model.stop], nPredict: activeThinkBudget,
             codexAdaptiveRebase: !completionAuditEmitted,
             ...(interactive ? { onProgress: (p) => { onEvent({ type: "model_stream", phase: "thinking", tokens: p.tokens, content: p.content ?? "" }); onEvent({ type: "activity", label: "thinking", detail: `${p.tokens} tokens` }); } } : {}) }
         );
@@ -3454,7 +3488,6 @@ async function runAgentCore({
           // The remedy is not a bigger budget (that buys the same fragment later
           // at more cost). It is to TELL the action phase what happened, and to
           // name the move that a severed plan must not license.
-          const activeThinkBudget = thinkBudget({ normal: thinkNPredict, deep: thinkNPredictFirst, editCount, grant: grantedDeepThink });
           if (thought.tokens >= activeThinkBudget) {
             metrics.thinkTruncations = (metrics.thinkTruncations ?? 0) + 1;
             onEvent({
@@ -3464,11 +3497,24 @@ async function runAgentCore({
               budget: activeThinkBudget,
             });
             thinkTruncatedThisTurn = true;
+            if (cutoffBudgetAvailable && thinkNPredictAfterCutoff > activeThinkBudget) {
+              extendNextThink = true;
+              cutoffBudgetAvailable = false;
+            }
           }
           lastThinkSevered = thinkTruncatedThisTurn;
           // Gemma writes its own `<|channel>thought` opener in phase 1; strip it
           // so only the reasoning itself is sealed into the closed block.
-          turnReasoning = thinkP.cleanReasoning(thought.content);
+          const decision = model.thinkMarkers?.decision?.(thought);
+          turnReasoning = thinkP.cleanReasoning(decision?.reasoning ?? thought.content);
+          if (decision?.dispatcher && !thought.stoppedLimit) {
+            // The model selected Bantam itself; its JSON action names the specific tool.
+            recipientDecision = decision;
+            recipientGrammar = turnActionGrammar;
+          } else if (decision?.verb && legalTurnVerbs.includes(decision.verb) && !thought.stoppedLimit) {
+            recipientGrammar = actionGrammar({ excludeVerbs: excludeThisTurn, features: turnActionFeatures, onlyVerb: decision.verb });
+            if (recipientGrammar) recipientDecision = decision;
+          }
           if (thinkTruncatedThisTurn && turnReasoning) {
             turnReasoning += "\n\n[reasoning-budget] This thought was cut off at the budget"
               + " before it reached a conclusion — what is above is a fragment, not a finished plan."
@@ -3494,6 +3540,8 @@ async function runAgentCore({
             metrics.actionReasoningOmittedChars += Math.max(0, turnReasoning.length - actionReasoning.length);
             if (actionReasoning.length < turnReasoning.length) metrics.actionReasoningCompactions++;
             assistantPrefill = thinkP.closeThink(actionReasoning);
+          } else if (recipientDecision) {
+            thinkingProven = true;
           } else if (!thinkingProven) {
             if (synthesisThisAttempt) onEvent({ type: "pre_edit_synthesis_empty", paths: [...taskNamedPaths] });
             // An empty first probe means this profile/model is not supplying a
@@ -3512,7 +3560,14 @@ async function runAgentCore({
         }
       }
 
-      if (pendingWriteFilePrefix) assistantPrefill += pendingWriteFilePrefix;
+      if (recipientDecision) {
+        const text = compactActionReasoning(turnReasoning, actionReasoningMaxChars);
+        assistantPrefill = promptTemplate.toolFrame(recipientDecision.recipient, recipientDecision.verb, text).actionOpen;
+      }
+      const actionPrefill = pendingWrite?.prefill ?? assistantPrefill;
+      if (pendingWrite) assistantPrefill = actionPrefill + pendingWrite.prefix;
+      const actionConstraints = pendingWrite ? { grammar: pendingWrite.grammar }
+        : { grammar: recipientGrammar ?? turnActionGrammar, jsonSchema: turnActionJsonSchema };
       onEvent({ type: "activity", label: "generating" });
       const out = await safeComplete(
         () => {
@@ -3522,9 +3577,7 @@ async function runAgentCore({
           return built;
         },
         {
-          // A grammar rooted at a fresh JSON object cannot resume from inside
-          // the content string already present in the prompt.
-          ...(useGrammar && !pendingWriteFilePrefix ? { grammar: turnActionGrammar, jsonSchema: turnActionJsonSchema } : {}),
+          ...(useGrammar ? actionConstraints : {}),
           ...(model.diffusionGemma ? { agentAction: true,
             diffusionTools: { checkpoint: activeOutputCheckpoint?.draftPath ? activeOutputCheckpoint : null, verbs: legalTurnVerbs, paths: [...new Set([...workspaceListing(workspace, { depth: workspaceTree ? 1 : 0 }).split('\n').filter(entry => entry && !entry.startsWith('[') && !entry.startsWith('(')), ...openPaths, ...taskNamedPaths, ...editedPathsThisRun,
               ...turns.flatMap(turn => turn.action?.a === 'read_file' ? [turn.action.p] : [])])],
@@ -3543,7 +3596,7 @@ async function runAgentCore({
           // Interactive: stream so the heartbeat can say WHAT is being generated as it grows —
           // once the action head appears in the partial JSON, name the verb and target.
           onProgress: p => {
-            if (p.content) checkpointOutput(pendingWriteFilePrefix ? pendingWriteFilePrefix + p.content : p.content);
+            if (p.content) checkpointOutput(pendingWrite ? pendingWrite.prefix + p.content : p.content);
             if (interactive) { onEvent({ type: "model_stream", phase: "action", tokens: p.tokens, content: p.content ?? "" }); onEvent({ type: "activity", label: "generating", detail: describePartialAction(p) }); }
           },
           onOutputCheckpoint: snapshot => {
@@ -3589,15 +3642,21 @@ async function runAgentCore({
         }
       }
 
-      const candidateOutput = pendingWriteFilePrefix
-        ? pendingWriteFilePrefix + out.content : out.content;
-      const parsed = model.diffusionGemma ? parseDiffusionGemmaAction(candidateOutput) : parseAction(candidateOutput);
+      const candidateOutput = pendingWrite ? pendingWrite.prefix + out.content : out.content;
+      let parsed = model.diffusionGemma ? parseDiffusionGemmaAction(candidateOutput) : parseAction(candidateOutput);
+      const recipient = pendingWrite?.recipientDecision ?? recipientDecision;
+      if (recipient && parsed.ok && (!legalTurnVerbs.includes(parsed.action.a)
+          || (recipient.verb && parsed.action.a !== recipient.verb)
+          || parsed.action.ops?.some(op => !legalTurnVerbs.includes(op.a)))) {
+        parsed = { ok: false, kind: "recipient_mismatch", error: `Invalid action for tool recipient ${recipient.recipient}.` };
+      }
       if (parsed.ok) {
         if (outputSlot.lastChars) checkpointOutput(candidateOutput, { force: true });
-        if (pendingWriteFilePrefix) {
+        const resumed = Boolean(pendingWrite);
+        if (resumed) {
           onEvent({ type: "output_limit_continued", target: parsed.action.p ?? null,
-            recoveredChars: pendingWriteFilePrefix.length });
-          pendingWriteFilePrefix = null;
+            recoveredChars: pendingWrite.prefix.length });
+          pendingWrite = null;
         }
         degeneratePenalty = 0;
         let normalizedAction = normalizeWorkspaceAction(parsed.action);
@@ -3672,12 +3731,18 @@ async function runAgentCore({
           }
         }
         action = normalizedAction;
+        continuedWrite = resumed && action.a === "write_file";
         editConfirmation = parsed.action.a === "confirm_edit" ? parsed.action : null;
         if (action !== parsed.action && !editConfirmation && !parsed.action.checkpoint) {
           metrics.workspaceAliasNormalizations++;
           onEvent({ type: "workspace_alias_normalized", original: parsed.action, action });
         }
         rawOutput = candidateOutput;
+        nativeToolRecipient = recipient?.recipient ?? null;
+        if (nativeToolRecipient) {
+          metrics.nativeToolCalls = (metrics.nativeToolCalls ?? 0) + 1;
+          onEvent({ type: "native_tool_call", turn: turns.length, recipient: nativeToolRecipient, verb: action.a });
+        }
         reasoning = turnReasoning;
         protocolViolation = !parsed.strictJson && !parsed.fileBlock;
         if (protocolViolation) {
@@ -3695,8 +3760,8 @@ async function runAgentCore({
       const checkpoint = outputLimit ? checkpointOutput(candidateOutput, { force: true, stoppedLimit: true }) : null;
       if (checkpoint) { activeOutputCheckpoint = checkpoint; outputCheckpointGuidance = outputCheckpoints.guidance(checkpoint); }
       const target = parsed.partialAction?.path ?? null;
-      const resumablePrefix = outputLimit && canResumeWriteFile(model)
-        ? resumableWriteFilePrefix(candidateOutput) : null;
+      const suffixGrammar = outputLimit && canResumeWriteFile(model)
+        ? writeFileContinuationGrammar(candidateOutput) : null;
       rejectedOutputs.push({
         turn: turns.length,
         attempt,
@@ -3720,22 +3785,30 @@ async function runAgentCore({
       // JSON, and they need OPPOSITE advice. Check for degeneration first:
       // telling a run that looped to "emit a smaller action" makes it loop again.
       const degenerate = parsed.kind === "unterminated_json" ? degenerateTail(out.content) : null;
+      const repetitiveSource = outputLimit && !degenerate
+        ? repetitiveSourceTail(partialOutputData(candidateOutput)?.content) : null;
       // Advice alone cannot stop a sampler that has collapsed. Ask the RETRY to
       // sample with a small presence penalty — enough to break the loop, applied
       // only after one has actually been observed, so ordinary code generation
       // (where repeated tokens are correct) is never penalised.
-      if (degenerate) degeneratePenalty = 0.6;
-      if (degenerate) {
-        pendingWriteFilePrefix = null;
+      if (degenerate || repetitiveSource) degeneratePenalty = 0.6;
+      if (degenerate || repetitiveSource) {
+        pendingWrite = null;
+        // A saved draft must not contradict the restart with "continue and
+        // FINISH" guidance or prevent a fresh, smaller write to its target.
+        activeOutputCheckpoint = null;
+        outputCheckpointGuidance = checkpoint
+          ? `[output-checkpoint] Repetitive draft retained at ${checkpoint.rawPath} as evidence only. It was not executed. Do not resume this draft; take the bounded recovery action.` : '';
         metrics.degenerateOutputRecoveries = (metrics.degenerateOutputRecoveries ?? 0) + 1;
-        repairObs = degenerateRepairMessage(degenerate, target);
-        onEvent({ type: "degenerate_output", unit: degenerate.unit, repeats: degenerate.repeats, tokens: out.tokens });
+        repairObs = repetitiveSource ? repetitiveSourceRepairMessage(repetitiveSource, target) : degenerateRepairMessage(degenerate, target);
+        onEvent({ type: "degenerate_output", ...(repetitiveSource
+          ? { kind: 'source-blocks', ...repetitiveSource } : degenerate), tokens: out.tokens });
       } else if (outputLimit) {
         metrics.outputLimitRecoveries++;
-        pendingWriteFilePrefix = resumablePrefix && attempt < maxInvalidPerTurn
-          ? resumablePrefix : null;
+        pendingWrite = suffixGrammar && attempt < maxInvalidPerTurn
+          ? { prefix: candidateOutput, grammar: suffixGrammar, prefill: actionPrefill, reasoning: turnReasoning, recipientDecision: recipient } : null;
         const subject = target ? ` for \`${target}\`` : "";
-        repairObs = pendingWriteFilePrefix ? null : [
+        repairObs = pendingWrite ? null : [
           `[output-limit] Your previous ${parsed.partialAction?.action || "action"}${subject} reached the model's output limit before its action could finish.`,
           "Do NOT regenerate the same monolithic action: it will hit the same fixed limit again.",
           checkpoint?.draftPath ? 'Continue the saved file using the output-checkpoint instruction below.'
@@ -3746,10 +3819,10 @@ async function runAgentCore({
           ]),
         ].join(" ");
       } else {
-        pendingWriteFilePrefix = null;
+        pendingWrite = null;
         repairObs = `Your previous output was rejected: ${parsed.error}. ${model.diffusionGemma ? 'Emit exactly one valid action using the declared file-block format for write_file, or one JSON object for another action.' : 'Emit exactly one valid action JSON object.'}`;
       }
-      if (model.diffusionGemma && !pendingWriteFilePrefix && !checkpoint?.draftPath) {
+      if (model.diffusionGemma && !pendingWrite && !checkpoint?.draftPath) {
         repairObs += '\nFor write_file, omit content from the JSON header: {"a":"write_file","p":"filename"}, then a newline and a closed code fence with literal source. For edit_lines, use {"a":"edit_lines","p":"filename","start":12,"end":18} followed by a closed fence of literal replacement lines. Read numbered source first. Do not JSON-escape these source blocks. Keep changes small. Other actions use a single valid JSON object.';
       }
       recordRejectedPrompt(out);
@@ -3758,8 +3831,8 @@ async function runAgentCore({
         error: parsed.error,
         kind: outputLimit ? "output_limit" : parsed.kind,
         target,
-        continuing: Boolean(pendingWriteFilePrefix),
-        checkpointContinuing: Boolean(checkpoint?.draftPath && !pendingWriteFilePrefix),
+        continuing: Boolean(pendingWrite),
+        checkpointContinuing: Boolean(activeOutputCheckpoint?.draftPath && !pendingWrite),
         ...(checkpoint ? { checkpointPath: checkpoint.draftPath ?? checkpoint.rawPath } : {}),
         tokens: out.tokens,
         stoppedLimit: Boolean(out.stoppedLimit),
@@ -3804,6 +3877,7 @@ async function runAgentCore({
     const actionEvent = {
       type: "action",
       action,
+      ...(nativeToolRecipient ? { nativeToolRecipient } : {}),
       ...(editConfirmation ? { editConfirmation } : {}),
       rawOutput,
       reasoning,
@@ -5712,6 +5786,8 @@ async function runAgentCore({
     // the streak never reached 1 and this never fired. The two move together
     // when scoped verify is off, which is the default.
     const staleTrigger = autoVerifyStaleTurns > 0 && editsSinceFullVerify > 0 && turnsSinceVerify >= autoVerifyStaleTurns;
+    const verifyContinuedWrite = continuedWrite && directEditSucceeded
+      && result.scopedVerify?.command !== verificationScript;
     // No verification command configured — SWE-bench withholds its graders by
     // design, so the whole auto-verify block below is inert there. The triggers
     // still fire; only the ACTION needs a script. django-11211 (2026-08-17) made
@@ -5736,7 +5812,8 @@ async function runAgentCore({
       result.observation += `\n[auto-verify] ${pendingVerifier} was absent in the supplied starter and is still missing. Build the current milestone and its meaningful checks; automatic cadence checks begin once this entrypoint exists. Creating another source module does not make this command runnable. Completion still requires the configured verifier to pass.`;
       onEvent({ type: 'auto_verify_deferred', reason: 'missing-initial-entrypoint', path: pendingVerifier });
     }
-    if ((blindTrigger || probeTrigger || staleTrigger) && verificationScript && !pendingVerifier && !result.scopedVerify
+    if ((verifyContinuedWrite || ((blindTrigger || probeTrigger || staleTrigger) && !result.scopedVerify))
+        && verificationScript && !pendingVerifier
         && !interrupted && !result.done) {
       const cadenceTrigger = { edits: blindEditStreak, turns: turnsSinceVerify, probes: probeStreak };
       onEvent({ type: "activity", label: "verifying" });
@@ -5782,7 +5859,8 @@ async function runAgentCore({
           }
         }
         const out = `${digest}${clip(rawOut)}`;
-        const reason = blindTrigger
+        const reason = verifyContinuedWrite ? "The interrupted file write is complete and ready for tests"
+          : blindTrigger
           ? `You have made ${cadenceTrigger.edits} edits without running the tests`
           : staleTrigger && !probeTrigger
             ? `You have edited but not run the tests in ${cadenceTrigger.turns} turns — reading and reasoning is not verification`
@@ -5801,8 +5879,8 @@ async function runAgentCore({
           : `\n[auto-verify] ${reason}, so I ran them for you — ${verdict}:\n${out}\n${close}`;
         if (result.verificationEvidence?.status !== "unverified") result.scopedVerify = { verdict: result.verificationEvidence.status, command: verificationScript, tests: [] };
         metrics.autoVerifies = (metrics.autoVerifies ?? 0) + 1;
-        const verifyTrigger = blindTrigger ? "edits" : (staleTrigger && !probeTrigger ? "stale" : "probes");
-        onEvent({ type: "auto_verify", command: verificationScript, verdict, streak: blindTrigger ? cadenceTrigger.edits : (staleTrigger ? cadenceTrigger.turns : cadenceTrigger.probes), trigger: verifyTrigger });
+        const verifyTrigger = verifyContinuedWrite ? "continued-write" : blindTrigger ? "edits" : (staleTrigger && !probeTrigger ? "stale" : "probes");
+        onEvent({ type: "auto_verify", command: verificationScript, verdict, streak: verifyContinuedWrite ? 1 : (blindTrigger ? cadenceTrigger.edits : (staleTrigger ? cadenceTrigger.turns : cadenceTrigger.probes)), trigger: verifyTrigger });
         applyVerificationCadence(result.verificationEvidence);
       }
     }
@@ -6583,7 +6661,8 @@ async function runAgentCore({
           onEvent({ type: "contract_assertion", contractAssertion: structuredClone(result.contractAssertion),
             status: result.contractAssertion.status, generation: workspaceEditGeneration });
         }
-        if (result.done && result.contractStateAudit.status === "report") {
+        if (result.done && result.contractStateAudit.status === "report"
+            && !collectionAuditHasNoFindings(result.contractStateAudit)) {
           result.done = false;
           result.summary = undefined;
           result.observation += "\nReview this newly supplied audit before requesting completion again.";
@@ -7410,6 +7489,7 @@ async function runAgentCore({
       ...(promptAttempts.length ? { promptAttempts: structuredClone(promptAttempts) } : {}),
       rawOutput,
       reasoning,
+      ...(nativeToolRecipient ? { nativeToolRecipient } : {}),
       action,
       parsedAction: action,
       ...(action.a === "done" ? { doneAccepted: Boolean(result.done && !result.controllerStop) } : {}),
@@ -8555,7 +8635,7 @@ function ledgerReplayMessage(action, openFilesView) {
 // comes from the model profile (ChatML by default, so callers that pass only a
 // prefill are byte-identical to before).
 function buildDistillPrompt(instruction, assistantPrefill, template = CHATML_TEMPLATE) {
-  return `${template.open("system")}You distill reusable engineering skills from solved coding tasks. Output only the requested JSON object.\n${template.close}` +
+  return `${template.open("system")}You distill reusable engineering skills from solved coding tasks. Output only the requested JSON object.\n${template.systemClose?.(false) ?? template.close}` +
     `${template.open("user")}${instruction}\n${template.close}${assistantPrefill}`;
 }
 
@@ -8619,7 +8699,7 @@ export function editScopeRefusal(action, guard) {
 }
 
 function buildAuxPrompt(instruction, assistantPrefill, template = CHATML_TEMPLATE) {
-  return `${template.open("system")}You are a careful senior engineer. Follow the instruction exactly and output only what is asked.\n${template.close}` +
+  return `${template.open("system")}You are a careful senior engineer. Follow the instruction exactly and output only what is asked.\n${template.systemClose?.(false) ?? template.close}` +
     `${template.open("user")}${instruction}\n${template.close}${assistantPrefill}`;
 }
 

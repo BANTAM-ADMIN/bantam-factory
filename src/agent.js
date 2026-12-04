@@ -3114,7 +3114,10 @@ async function runAgentCore({
     // A bounded Factory job nominates one implementation file for independent inspection.
     // Submit through the normal DONE gates, once per verified revision. A rejected
     // submission returns the actual gate's objection to the worker on its next turn.
-    const supervisorHandoff = Boolean(factoryHandoffFile && legalTurnVerbs.includes("done")
+    const needsOperatorProbe = Boolean(factoryHandoffProbe && (auditRecovery?.needsFocused || stateAuditPending)
+      && legalTurnVerbs.includes("shell") && !pendingExternalChanges.size && !currentFailure && !assertionRecoveryNote
+      && authoredReadPaths.has(factoryHandoffFile) && lastFactoryProbeGeneration !== workspaceEditGeneration);
+    const supervisorHandoff = Boolean(factoryHandoffFile && !needsOperatorProbe && legalTurnVerbs.includes("done")
       && configuredResult?.status === "pass" && !pendingExternalChanges.size
       && !assertionRecoveryNote && (!verificationWorkflow || verificationWorkflow.phase === "ready")
       && lastFactoryHandoffGeneration !== workspaceEditGeneration
@@ -3129,9 +3132,7 @@ async function runAgentCore({
     }
     let supervisorProbe = false;
     let operatorProbeSource = null;
-    if (!action && factoryHandoffProbe && auditRecovery?.needsFocused && legalTurnVerbs.includes("shell")
-        && !pendingExternalChanges.size && !currentFailure && !assertionRecoveryNote
-        && authoredReadPaths.has(factoryHandoffFile) && lastFactoryProbeGeneration !== workspaceEditGeneration) {
+    if (needsOperatorProbe && !factoryClosingTurn) {
       const file = path.join(workspace, factoryHandoffProbe.path);
       lastFactoryProbeGeneration = workspaceEditGeneration;
       try {

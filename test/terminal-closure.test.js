@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
+import {createHash} from 'node:crypto';
 import path from 'node:path';
 import {runAgent} from '../src/agent.js';
 import {buildArtifact} from '../src/artifact.js';
@@ -184,4 +185,18 @@ test("passing on the last worker turn can submit the same tree without another g
   assert.equal(result.reachedDone, true);
   assert.ok(requests.length <= 2);
   assert.equal(events.filter(e => e.type === "factory_handoff").length, 1);
+});
+
+test('an outstanding state audit receives the operator probe before supervisor submission', async t => {
+  const workspace = fixture(t);
+  const source = "import assert from 'node:assert/strict'; import {value} from './src/value.js'; assert.equal(value(), 7);";
+  fs.writeFileSync(path.join(workspace, 'orders.mjs'), source);
+  const { events, result } = await run(workspace, [WRITE, VERIFY], {
+    maxTurns: 6, factoryHandoffFile: 'src/value.js',
+    factoryHandoffProbe: {path: 'orders.mjs', sha256: createHash('sha256').update(source).digest('hex')},
+    completionAudit: true, stateAudit: 'on', planAudit: 'off', contractStateAudit: 'off',
+  });
+  const ordered = events.filter(event => ['factory_handoff_probe','factory_handoff'].includes(event.type));
+  assert.deepEqual(ordered.map(event => event.type), ['factory_handoff_probe','factory_handoff']);
+  assert.equal(result.reachedDone, true);
 });

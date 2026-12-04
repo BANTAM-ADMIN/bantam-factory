@@ -247,6 +247,9 @@ function promptFor(m, byId, feedback) {
   if (m.sharedExample) parts.push("Shared integration example (use the public requirements to resolve any discrepancy):\n" + m.sharedExample);
   for (const id of m.deps)
     parts.push("Approved sibling ./" + id + ".mjs\n" + (byId.get(id).handoff ?? byId.get(id).brief));
+  if (feedback?.issue === "changed-assignment")
+    parts.push("Revise your earlier implementation against the current assignment and sibling interfaces. Return the complete file.",
+      "Previous implementation of your file:\n" + feedback.source);
   if (feedback?.issue === "output-limit")
     parts.push(
       "Your response stopped at its output limit. Return a complete concise implementation from the contract.",
@@ -425,23 +428,23 @@ export async function runFactorySwarm({
     const key = hash(JSON.stringify(inputs));
     const assignmentKey = hash(JSON.stringify([version, assignment, interfaces]));
     let cached = null;
+    let previousImplementation = null;
     let reuseMode = null;
     if (reuseFrom) {
       const p = path.join(home, reuseFrom, "owners", m.id + ".json");
       if (fs.existsSync(p)) {
         try {
           const old = load(p);
-          // Unchanged contracts permit testing the old implementation against
-          // new dependency bytes before paying for another model generation.
-          if (old.key === key || old.assignmentKey === assignmentKey) {
-            const oldProduct = store.getEvidence(old.artifactRef);
-            if (
-              oldProduct?.file === m.id + ".mjs" &&
-              typeof oldProduct.source === "string" &&
-              hash(oldProduct.source) === old.sourceHash
-            ) {
+          const oldProduct = store.getEvidence(old.artifactRef);
+          if (oldProduct?.file === m.id + ".mjs" && typeof oldProduct.source === "string"
+              && hash(oldProduct.source) === old.sourceHash) {
+            if (old.key === key || old.assignmentKey === assignmentKey) {
               cached = oldProduct.source;
               reuseMode = old.key === key ? "same-inputs" : "changed-dependency-source";
+            } else {
+              // A changed contract requires fresh generation. Preserve the owner's
+              // exact prior work as repair context, with no earlier approval attached.
+              previousImplementation = oldProduct.source;
             }
           }
         } catch (error) {
@@ -450,7 +453,7 @@ export async function runFactorySwarm({
         }
       }
     }
-    let feedback = null;
+    let feedback = previousImplementation === null ? null : { issue: "changed-assignment", source: previousImplementation };
     for (let attemptNo = cached !== null ? 0 : 1; attemptNo <= 2; attemptNo++) {
       const attempt = start(m.id, attemptNo);
       let source = cached;

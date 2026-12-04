@@ -135,6 +135,10 @@ run or revise a plan, choose a new job ID and name the earlier one.
   --reuse-from shift-first --job-id shift-rechecked
 ```
 
+When an owner’s assignment changes during reuse, its next generation receives
+its own earlier implementation alongside the current requirements. It must pass
+the current owner and integration checks.
+
 Bantam checks saved source against its digest, reruns its public test, and runs
 the final integration test again. A changed brief, public check, or dependency
 interface calls the affected writer back. When only dependency source bytes

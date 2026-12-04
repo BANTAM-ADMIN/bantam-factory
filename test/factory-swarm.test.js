@@ -357,3 +357,18 @@ test("an unpaired Unicode surrogate in a generated example is rejected and retri
   assert.equal(calls, 2);
   assert.match(plan.sharedExample, /a🦊z/);
 });
+
+test("a changed assignment supplies only that owner's verified source for fresh generation", async t => {
+  const fx = fixture(t);
+  const worker = client(async call => reply("previous-" + owner(call)));
+  const verifier = async () => passed;
+  await runFactorySwarm({ ...fx, worker, verifier, jobId: "old-contract" });
+  fx.modules[0].brief += " Handle retry.";
+  fx.savePlan();
+  const result = await runFactorySwarm({ ...fx, worker, verifier, jobId: "new-contract", reuseFrom: "old-contract" });
+  const attempt = JSON.parse(fs.readFileSync(path.join(fx.root, "swarm/new-contract/attempts/alpha-1.json")));
+  assert.match(attempt.messages[1].content, /Previous implementation of your file:\nprevious-alpha/);
+  assert.doesNotMatch(attempt.messages[1].content, /previous-beta/);
+  assert.ok(!result.reused.includes("alpha"));
+  assert.equal(result.status, "released");
+});

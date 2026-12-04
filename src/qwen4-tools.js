@@ -53,7 +53,7 @@ function translateFields(fields, source, verb, toNative) {
   return translated;
 }
 
-export function qwen4ToolMessages(prompt) {
+export function qwen4ToolMessages(prompt, allowed) {
   const rendered = decomposeRenderedPrompt(prompt);
   if (!rendered) throw new Error('Qwen4 native tools require a structured Bantam prompt');
   const messages = [];
@@ -79,6 +79,17 @@ export function qwen4ToolMessages(prompt) {
     messages.push({ role: 'tool', tool_call_id: id, content: next.content });
     i++;
   }
+  if (allowed) {
+    const instructions = ["Select one top-level function per turn, then wait for its observation."];
+    const reads = actionDefinitionsInGroup('readOnly').map(d => d.verb).filter(verb => allowed.includes(verb));
+    if (allowed.includes('inspect') && reads.length)
+      instructions.push("For independent reads, call inspect once with ops drawn from: " + reads.join(", ") + ".");
+    if (allowed.includes('query')) instructions.push("Call query on its own turn.");
+    if (allowed.includes('write_batch')) instructions.push("Use one write_batch call to create several files.");
+    const rule = instructions.join(" ");
+    if (messages[0]?.role === 'system') messages[0].content += "\n\n" + rule;
+    else messages.unshift({role:'system', content:rule});
+  }
   return messages;
 }
 
@@ -94,6 +105,7 @@ export function qwen4ToolAction(data, allowed) {
   const message = data.choices?.[0]?.message;
   if (data.choices?.[0]?.finish_reason === 'length') return '';
   const calls = message?.tool_calls ?? [];
+  if (!Array.isArray(calls)) return '';
   if (!calls.length) {
     const text = message?.content?.trim();
     if (text && allowed.includes('done')) return JSON.stringify({ a: 'done', summary: text });
@@ -102,7 +114,7 @@ export function qwen4ToolAction(data, allowed) {
   }
   const actions = [];
   for (const call of calls) {
-    const verb = call.function?.name;
+    const verb = call?.function?.name;
     if (!allowed.includes(verb)) return '';
     let args = call.function.arguments;
     try { if (typeof args === 'string') args = JSON.parse(args); } catch { return ''; }
@@ -121,4 +133,19 @@ export function qwen4ToolAction(data, allowed) {
   }
   return allowed.includes('inspect') && actions.length <= INSPECT_MAX_OPS && actions.every(action => readOnly.includes(action.a))
     ? JSON.stringify({ a: 'inspect', ops: actions }) : '';
+}
+
+export function qwen4ToolIssue(data, allowed) {
+  const calls = data.choices?.[0]?.message?.tool_calls;
+  if (!Array.isArray(calls) || !calls.length)
+    return "No usable tool call was returned. Select one available function.";
+  const names = calls.map(call => {
+    const name = call?.function?.name;
+    return typeof name === "string" && /^[a-z][a-z0-9_]{0,47}$/.test(name) ? name : "(unnamed)";
+  });
+  const unavailable = names.find(name => !allowed.includes(name));
+  if (unavailable) return unavailable + " is unavailable this turn. Select one of the offered functions.";
+  if (names.length > 1)
+    return "Rejected tool group " + names.slice(0, 4).join(" + ") + ". Send one function, wait for its result, then choose the next.";
+  return "Rejected arguments for " + names[0] + ". Use this turn's advertised function schema.";
 }

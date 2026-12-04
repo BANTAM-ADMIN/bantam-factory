@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { qwen4ToolAction, qwen4ToolMessages, qwen4Tools } from '../src/qwen4-tools.js';
+import { qwen4ToolAction, qwen4ToolIssue, qwen4ToolMessages, qwen4Tools } from '../src/qwen4-tools.js';
 import { ModelClient } from '../src/model.js';
 import { parseAction } from '../src/actions.js';
 
@@ -38,9 +38,26 @@ test('Qwen4 native requests use the chat tool endpoint only for agent actions', 
   const body=JSON.parse(req.body);
   assert.match(req.url,/\/v1\/chat\/completions$/);
   assert.equal(body.reasoning_effort,'none');
-  assert.equal(body.messages[0].content,'Honor local instructions.');
+  assert.ok(body.messages[0].content.startsWith('Honor local instructions.'));
+  assert.equal(body.parallel_tool_calls,false);
+  assert.match(body.messages[0].content,/one top-level function/);
+  assert.match(body.messages[0].content,/call inspect once/);
   assert.equal(body.tools[0].function.name,'list_dir');
   assert.equal(client.buildRequest(prompt).url,'http://127.0.0.1:8080/completion');
   const always=JSON.parse(client.buildRequest(prompt,{qwen4Native:{verbs,thinkMode:'always'}}).body);
   assert.equal(always.reasoning_budget_tokens,4096);
+});
+
+test('mixed list and query calls report the rejected group and the request describes legal batching', () => {
+  const allowed = ['list_dir','read_file','query','inspect'];
+  const mixed = reply(['list_dir',{path:'.'}],['query',{query:'help'}]);
+  assert.equal(qwen4ToolAction(mixed,allowed),'');
+  assert.match(qwen4ToolIssue(mixed,allowed), /list_dir \+ query/);
+  const instructions = qwen4ToolMessages(prompt,allowed)[0].content;
+  assert.match(instructions,/Call query on its own turn/);
+  assert.deepEqual(instructions.match(/ops drawn from: ([^.]+)/)[1].split(", ").sort(), ["list_dir","read_file"]);
+  assert.doesNotMatch(instructions,/write_batch/);
+  const one = reply(['inspect',{ops:[{action:'list_dir',path:'.'},{action:'read_file',path:'example.txt'}]}]);
+  assert.deepEqual(parseAction(qwen4ToolAction(one,allowed)).action, {a:'inspect',ops:[{a:'list_dir',p:'.'},{a:'read_file',p:'example.txt'}]});
+  assert.match(qwen4ToolIssue(reply(['shell',{command:'pwd'}]),allowed),/shell is unavailable/);
 });

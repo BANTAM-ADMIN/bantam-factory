@@ -21,7 +21,7 @@ import { formatLunaReserveNotice, lunaReserveModel, shouldOfferLunaReserve } fro
 import { buildChatBody, chatTransportFidelity, decomposeRenderedPrompt } from "./chat-transport.js";
 import { diffusionGemmaBudget, diffusionGemmaOutputTokens } from './diffusiongemma-budget.js';
 import { diffusionGemmaFinalText, diffusionGemmaActionSystem, completedDiffusionGemmaAction, completedDiffusionGemmaValue } from './diffusiongemma-output.js';
-import { qwen4ToolAction, qwen4ToolMessages, qwen4Tools } from "./qwen4-tools.js";
+import { qwen4ToolAction, qwen4ToolIssue, qwen4ToolMessages, qwen4Tools } from "./qwen4-tools.js";
 import { diffusionGemmaToolTurn } from './diffusiongemma-tools.js';
 
 const FALLBACK_ENDPOINT = "http://localhost:8085";
@@ -795,8 +795,8 @@ export class ModelClient {
       const { verbs, thinkMode } = opts.qwen4Native;
       const thinking = thinkMode !== 'off';
       url = `${this.endpoint}/v1/chat/completions`;
-      body = { messages: qwen4ToolMessages(prompt), tools: qwen4Tools(verbs), tool_choice: 'auto',
-        parallel_tool_calls: verbs.includes('inspect'), temperature, top_p: this.topP, top_k: this.topK,
+      body = { messages: qwen4ToolMessages(prompt, verbs), tools: qwen4Tools(verbs), tool_choice: 'auto',
+        parallel_tool_calls: false, temperature, top_p: this.topP, top_k: this.topK,
         max_tokens: nPredict, reasoning_effort: thinking ? 'high' : 'none', cache_prompt: this.cachePrompt,
         chat_template_kwargs: { enable_thinking: thinking }, ...(seed !== undefined ? { seed } : {}),
         ...(thinking ? { reasoning_budget_tokens: thinkMode === 'always' ? 4096 : 1536 } : {}),
@@ -1077,7 +1077,7 @@ export class ModelClient {
       // acknowledge that same normalized action, just like direct Codex, or
       // every next turn looks rewritten and loses its held-open session.
       if (request.qwen4Tools && !result.content && !result.stoppedLimit) {
-        result.toolCallIssue = "The native tool selection was invalid. Choose one available function or batch independent reads. Send file changes individually unless write_batch is available. None of the rejected calls were executed.";
+        result.toolCallIssue = qwen4ToolIssue(data, request.qwen4Tools);
       }
       if (request.chatSession) result.content = normalizeCodexStructuredContent(
         result.content, request.actionSchema ?? JSON.parse(request.body).response_format?.json_schema?.schema);

@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 
 const cli = fileURLToPath(new URL('../bin/bantam.js', import.meta.url));
 
-test(':max-turns shows, validates and changes the next request budget without a model call', { timeout: 30000 }, async t => {
+test('REPL commands compact history and change the next turn budget without a model call', { timeout: 30000 }, async t => {
   const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'bantam-repl-turns-'));
   t.after(() => fs.rmSync(workspace, { recursive: true, force: true }));
   fs.writeFileSync(path.join(workspace, 'sample.txt'), 'hello');
@@ -58,8 +58,11 @@ test(':max-turns shows, validates and changes the next request budget without a 
   await enter(':MAX-TURNS 2', /max-turns: 2/);
   await enter(':max-turns', /max-turns: 2/);
   await enter(':help', /:max-turns \[N\]/);
+  await enter(':compact', /No chat history to compact/);
   assert.equal(calls.length, 0, 'settings and help never invoke the model');
-  await enter('Read sample.txt repeatedly.', /Paused at the 2-turn limit/);
+  await enter('Read sample.txt repeatedly. Its label is sample.bin.', /Paused at the 2-turn limit/);
+  await enter(':compact', /Compacted chat history/);
+  await enter(':compact', /already compact/);
   await enter(':max-turns 3', /max-turns: 3/);
   await enter('keep going', /Paused at the 3-turn limit/);
   child.stdin.write('exit\n');
@@ -76,4 +79,9 @@ test(':max-turns shows, validates and changes the next request budget without a 
   assert.match(stdout, /Paused at the 3-turn limit/);
   assert.match(stdout, /:max-turns N/);
   assert.equal(calls.length, 5, 'commands must not invoke the model');
+  assert.equal((stdout.match(/REA \(reverse-engineering add-on\)/g) || []).length, 1);
+  const continued = JSON.stringify(calls[2]);
+  assert.match(continued, /sample\.bin/);
+  assert.match(continued, /consent to CONTINUE/);
+  assert.doesNotMatch(continued, /Your last report, in full|:compact/);
 });

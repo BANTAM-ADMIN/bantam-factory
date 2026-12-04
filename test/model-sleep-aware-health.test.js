@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import http from "node:http";
 import test, { after } from "node:test";
 
-import { listModels, modelStatus, startRegisteredModel } from "../src/model-launcher.js";
+import { firstVisionModel, listModels, modelStatus, startRegisteredModel } from "../src/model-launcher.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -16,7 +16,7 @@ const cleanups = [];
 after(() => { for (const fn of cleanups.reverse()) { try { fn(); } catch { /* best effort */ } } });
 
 /** A server that answers /health 200 always, and /props with the given state. */
-async function server({ sleeping, propsStatus = 200, modelId }) {
+async function server({ sleeping, propsStatus = 200, modelId, vision }) {
   const hits = { health: 0, props: 0 };
   const s = http.createServer((req, res) => {
     if (req.url === "/health") { hits.health++; res.writeHead(200); res.end('{"status":"ok"}'); return; }
@@ -24,7 +24,7 @@ async function server({ sleeping, propsStatus = 200, modelId }) {
       hits.props++;
       if (propsStatus !== 200) { res.writeHead(propsStatus); res.end("{}"); return; }
       res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify({ is_sleeping: sleeping }));
+      res.end(JSON.stringify({ is_sleeping: sleeping, modalities: { vision } }));
       return;
     }
     if (req.url === "/slots") { res.writeHead(200, {"content-type":"application/json"}); res.end("[{}]"); return; }
@@ -86,6 +86,16 @@ test("a server with no /props at all is treated as awake, not as broken", async 
   const [m] = await modelStatus();
   assert.equal(m.running, true);
   assert.equal(m.sleeping, false);
+});
+
+test("exact model aliases and projector state distinguish four profiles on one port", async () => {
+  const { endpoint } = await server({ sleeping: false, modelId: "Qwen4-35B-A3B-Heretic", vision: true });
+  const variants = ["Qwen4-35B-A3B", "Qwen4-35B-A3B-Heretic"].flatMap(match =>
+    [false, true].map(vision => ({ name: match + (vision ? "-vision" : "-text"), match, matchExact: true, endpoint, vision, slots: 1 })));
+  registry(variants);
+  assert.deepEqual((await modelStatus()).filter(entry => entry.running).map(entry => entry.name), [variants[3].name]);
+  assert.equal(firstVisionModel(variants[2].match, endpoint).name, variants[3].name);
+  assert.equal(firstVisionModel(variants[0].match, endpoint).name, variants[1].name);
 });
 
 test("starting a model does not report success when the server is asleep", async () => {

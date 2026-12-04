@@ -8,6 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { bantamConfigDirectory } from './config-directory.js';
 import { writeJsonAtomic } from './atomic-file.js';
 import { endpointKey } from './image-gpu.js';
+import { matchesRegistryId } from './profiles.js';
 import { loadJevConfig } from './jev/config.js';
 import { createJevEngine } from './jev/engine.js';
 
@@ -271,7 +272,8 @@ export async function parkLocalModel(endpoint, { keepProcess = true } = {}) {
   const { listModels } = await import('./model-launcher.js');
   const model = await (await import('./model-capture.js')).captureLocalModel(endpoint)
     || listModels().find(entry => endpointKey(entry.endpoint) === endpointKey(endpoint)
-    && entry.match && path.basename(props.model_path || '').toLowerCase().includes(entry.match.toLowerCase()));
+    && (entry.vision == null || entry.vision === props.modalities?.vision)
+    && (matchesRegistryId(entry, props.model_alias) || (!entry.matchExact && matchesRegistryId(entry, path.basename(props.model_path || '')))));
   if (!model) throw Error('The loaded local model has no matching startup registration; register it before managed GPU handoff');
   if (!props.is_sleeping) {
     const slots = await jsonRequest(`${endpointKey(endpoint)}/slots`);

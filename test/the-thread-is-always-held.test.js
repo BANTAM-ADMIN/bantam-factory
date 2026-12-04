@@ -38,6 +38,27 @@ test("real new-instructions are never mistaken for consent", () => {
   ]) assert.ok(!isAffirmation(t), t);
 });
 
+test("manual compaction bounds older asks, retains the proposed next step and leaves subsequent turns full", () => {
+  const request = "Translate the passage. " + "old-middle ".repeat(100) + "Keep the ending.";
+  const sessionLog = [{ request, summary: "Edited the opening.", fullSummary: "Detailed report.\nNext: edit the ending.",
+    turns: [{ i: 1, observation: "old tool output" }] }];
+  const build = () => buildSessionTask({ sessionLog, request: "keep going", compactedThrough: 1 });
+  const compact = build();
+  assert.match(compact, /Translate the passage\./);
+  assert.match(compact, /Keep the ending\./);
+  assert.match(compact, /Edited the opening\./);
+  assert.match(compact, /Proposed next step: edit the ending\./);
+  assert.match(compact, /consent to CONTINUE/);
+  assert.doesNotMatch(compact, /old tool output|Detailed report/);
+  assert.ok(compact.length < buildSessionTask({ sessionLog, request: "keep going" }).length);
+  sessionLog.push({ request: "Revise the ending.", summary: "Revised.", fullSummary: "The complete new report.",
+    turns: [{ i: 1, observation: "new tool output" }] });
+  const next = build();
+  assert.match(next, /The complete new report\./);
+  assert.match(next, /new tool output/);
+  assert.ok(!next.includes(request));
+});
+
 test("the agent's own Next: proposal is extractable", () => {
   assert.equal(extractNextStep("Did X.\nNext: wire the flag through main."), "wire the flag through main.");
   assert.equal(extractNextStep("Next steps: profile the hot loop"), "profile the hot loop");

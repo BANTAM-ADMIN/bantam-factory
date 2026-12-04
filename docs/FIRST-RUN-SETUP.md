@@ -21,6 +21,41 @@ bantamfactory doctor --api-url http://127.0.0.1:8085/v1 --model YOUR_MODEL_ID
 
 Add `--api-dialect vllm` or `--api-dialect chat` for those backends.
 
+### Qwen4 text and vision on the same port
+
+For a running Qwen4-35B-A3B server, including Heretic, start a chat with
+`bantamfactory chat --endpoint http://127.0.0.1:8080 --profile qwen4-native`.
+For images, start llama.cpp with the matching model's `--mmproj` file. In chat,
+choose `:eyes local` and include the path to an image in your project.
+
+If Bantam starts the server for you, give each text and vision configuration
+its own entry in the JSON array at `BANTAM_MODELS` or the checkout's
+`.bantam/models.json`. For example, this entry calls a local vision launcher
+that accepts the variant name and MTP flag as arguments. Replace the script
+path and arguments with those used by your own launcher.
+
+```json
+[
+  {
+    "name": "qwen4-35b-heretic-vision",
+    "endpoint": "http://127.0.0.1:8080",
+    "profile": "qwen4-native",
+    "match": "Qwen4-35B-A3B-Heretic",
+    "matchExact": true,
+    "vision": true,
+    "script": "/absolute/path/to/start_qwen4_vision.sh",
+    "scriptArgs": ["heretic", "--mtp"]
+  }
+]
+```
+
+Use the alias your server reports at `/v1/models` for `match`. For the
+original model the example alias is `Qwen4-35B-A3B`. Give the text-only
+entry its own name, set `vision` to `false`, and point it at the launcher
+that omits the projector. Select an entry by name with `:model`, for example
+`:model qwen4-35b-heretic-vision`. Bantam checks the alias and the server's
+reported vision capability when switching.
+
 ## Have a GPU and need a model?
 
 **Easy mode** offers the DavidAU 27B Q4_K_S model and its vision projector,

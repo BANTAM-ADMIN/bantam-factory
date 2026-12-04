@@ -1,6 +1,6 @@
 // Machine-local restart recipes. Read argv as NUL-separated bytes, never ps text.
 import fs from 'node:fs';
-import { MODEL_PROFILES } from './profiles.js';
+import { MODEL_PROFILES, matchesRegistryId } from './profiles.js';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { bantamConfigDirectory } from './config-directory.js';
@@ -62,7 +62,8 @@ export async function captureLocalModel(endpoint, { registry, readLaunch = readL
   recordLoadout({ args: recipe.args, slots, ctx, label: id });
   const existing = registry ?? (await import('./model-launcher.js')).listModels();
   const known = existing.find(entry => endpointKey(entry.endpoint) === endpointKey(endpoint)
-    && entry.match && id.toLowerCase().includes(entry.match.toLowerCase())
+    && matchesRegistryId(entry, id)
+    && (entry.vision == null || entry.vision === props.modalities?.vision)
     && (entry.slots == null || entry.slots === slots) && (entry.ctx == null || entry.ctx === ctx));
   // Curated startup scripts remain authoritative; capture never rewrites them.
   if (known) { await (await import('./gpu-handoff.js')).ensureGpuHandoff(endpoint); return known; }

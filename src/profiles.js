@@ -27,6 +27,15 @@ export const CHATML_TEMPLATE = Object.freeze({
   control: /<\|im_(?:start|end)\|>|<\/?think>/gi,
 });
 
+// Some quantizations share an ID prefix with a separately trained variant.
+// A curated exact alias distinguishes those; older registrations use substrings.
+export function matchesRegistryId(entry, id) {
+  if (!entry.match || !id) return false;
+  const actual = String(id).toLowerCase();
+  const expected = String(entry.match).toLowerCase();
+  return entry.matchExact ? actual === expected : actual.includes(expected);
+}
+
 // Google's canonical Gemma 4 template, as shipped in the GGUF (verified against
 // the live server's /props chat_template). Turn markers are `<|turn>role\n` …
 // `<turn|>\n`; the assistant role is spelled `model`; reasoning rides a

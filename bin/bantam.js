@@ -67,6 +67,7 @@ import {
 } from "../src/logic/session-modes.js";
 import { randomBytes } from "node:crypto";
 import { offerToLaunchModel, modelStatus, switchToModel, startRegisteredModel, endpointHasVision, firstVisionModel, listModels } from "../src/model-launcher.js";
+import { matchesRegistryId } from "../src/profiles.js";
 import { execFileSync } from "node:child_process";
 import { runChecks, scaffold, renderReport } from "../src/doctor.js";
 import { planProvision, downloadResumable, freeDiskBytes, modelsDir, formatBytes, renderProgress, DEFAULT_QUANT } from "../src/provision.js";
@@ -1433,7 +1434,7 @@ let activeModelId = usingCodex || usingApi
 if (!usingCodex && !usingApi) {
   const resident = listModels().find(entry => entry.match
     && endpointKey(entry.endpoint) === endpointKey(model.endpoint)
-    && String(activeModelId || "").toLowerCase().includes(entry.match.toLowerCase()));
+    && matchesRegistryId(entry, activeModelId));
   if (resident?.profile) model.switchTo(model.endpoint, { profile: resident.profile, modelId: activeModelId });
 }
 model.applyDetectedLocalProfile(activeModelId);
@@ -4437,6 +4438,7 @@ async function repl() {
   // (taste report, 2026-08-18). Build once with the progress bar; reconcile
   // by stat-diff before every later request.
   let chatGround = null;
+  let reaHintShown = false;
   let lastAnswerText = "";  // last respond text, for the post-answer research offer
   let lastUserQuestion = ""; // last real request, so bare `:probe` has a target
   // Deep research: the gap-list A/B (2026-08-18) ruled — elicited self-assessed
@@ -4567,6 +4569,11 @@ async function repl() {
     }
     // Session settings are harness commands, never steering for either model.
     if (running && tty && handleMaxTurnsCommand(s)) return;
+    if (running && tty && /^:compact(?:\s|$)/i.test(s)) {
+      pending.push(s);
+      emit("  Queued :compact for after this request.");
+      return;
+    }
     if (running && tty) {                     // typed mid-run on a terminal -> steer
       if (s) {
         // "how's it coming?" — the operator's status poke, in 100+ of their
@@ -4714,6 +4721,7 @@ async function repl() {
     console.log("");
   }
   const sessionLog = [];
+  let compactedThrough = 0;
   // Offer saved project-local chat context before starting a fresh conversation.
   if (tty) {
     const savedRuns = listSavedChatRuns(workspace);
@@ -5210,6 +5218,17 @@ async function repl() {
     if (["exit", "quit", ":q"].includes(request.toLowerCase())) break;
 
     if (handleMaxTurnsCommand(request)) continue;
+    if (/^:compact(?:\s|$)/i.test(request)) {
+      if (!/^:compact$/i.test(request)) emit("  Usage: :compact");
+      else if (teamSession || trioSession) emit("  :compact applies to single-agent chat. Team and trio manage their own history.");
+      else if (!sessionLog.length) emit("  No chat history to compact yet.");
+      else if (compactedThrough === sessionLog.length) emit("  Chat history is already compact.");
+      else {
+        compactedThrough = sessionLog.length;
+        emit("  Compacted chat history. Recent requests and outcomes carry into your next prompt.");
+      }
+      continue;
+    }
 
     // `:help` / `/help` / `?` — the in-session command list.
     if (/^(?::help|\/help|:h|help|\?)$/i.test(request)) { printReplHelp(); continue; }
@@ -5753,7 +5772,7 @@ async function repl() {
 
     // Image task but the current model has no vision? Offer to load a vision model (interactive only).
     if (!selfImproveRequest && tty && /[\w./-]+\.(?:png|jpe?g|gif|webp|bmp)\b/i.test(request) && !(await endpointHasVision(model.endpoint))) {
-      const vm = firstVisionModel();
+      const vm = firstVisionModel(await fetchModelId(model.endpoint, 2000).catch(() => null), model.endpoint);
       if (vm) {
         emit(paint("33", `  ⓘ Image task, but the current model has no vision. Load ${vm.label} and switch to it? [y/N]`));
         const ans = await nextRequest();               // read y/N as the next line
@@ -5770,7 +5789,7 @@ async function repl() {
     // say 'keep going' to have all that held"). Every request carries the
     // recent asks and the last report in full; bare consent — including an
     // empty Enter — is disambiguated into an explicit continue.
-    let task = selfImproveRequest ? request : buildSessionTask({ request, sessionLog, maxHistoryChars: model.diffusionGemma ? Math.min(4000, model.contextBudget.historyChars) : null });
+    let task = selfImproveRequest ? request : buildSessionTask({ request, sessionLog, compactedThrough, maxHistoryChars: model.diffusionGemma ? Math.min(4000, model.contextBudget.historyChars) : null });
 
     running = true; aborted = false; injections = [];
     lastRunStartedAt = Date.now();
@@ -5959,9 +5978,9 @@ async function repl() {
         if (requestMode.applied) Object.assign(process.env, contextModeEnv(requestMode.mode));
         // Jev mode's decide tool, when the operator turned it on (:jev tool on).
         const jevDecide = (await import("../src/jev/commands.js")).jevDecideTool();
-        if (process.env.BANTAM_REA_MCP !== "1") {
+        if (!reaHintShown && process.env.BANTAM_REA_MCP !== "1") {
           const { taskSuggestsRea, findReaRoot, REA_INSTALL_HINT } = await import("../src/rea-addon.js");
-          if (taskSuggestsRea(task) && !reaHintShown) {
+          if (taskSuggestsRea(request)) {
             reaHintShown = true;
             console.log(paint(C.dim, findReaRoot()
               ? "  REA (reverse-engineering add-on) is installed but off; :rea on enables it for the next request."

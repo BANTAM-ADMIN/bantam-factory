@@ -18,6 +18,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { managedRegistryPath } from './stock-model.js';
 import { userModelRegistryPath } from './model-capture.js';
+import { matchesRegistryId } from './profiles.js';
 
 // No built-in models: a fresh machine must register its own (via
 // `bantam doctor`, `BANTAM_MODELS`, or the repository's .bantam/models.json). Hardcoding one
@@ -154,16 +155,21 @@ export async function modelStatus() {
 }
 
 /** Does the server at `endpoint` have a vision projector (mmproj) loaded? */
-export async function endpointHasVision(endpoint) {
+async function endpointVision(endpoint) {
   try {
     const r = await fetch(`${String(endpoint).replace(/\/$/, "")}/props`, { signal: AbortSignal.timeout(2000) });
-    return r.ok ? Boolean((await r.json())?.modalities?.vision) : false;
-  } catch { return false; }
+    return r.ok ? (await r.json())?.modalities?.vision ?? null : null;
+  } catch { return null; }
 }
 
-/** The first registered model declared vision-capable — used for "load a vision model?". */
-export function firstVisionModel() {
-  return listModels().find((m) => m.vision);
+export async function endpointHasVision(endpoint) {
+  return await endpointVision(endpoint) === true;
+}
+
+/** Prefer the current model's vision loadout when offering to read an image. */
+export function firstVisionModel(currentId, endpoint) {
+  const models = listModels().filter(m => m.vision);
+  return models.find(m => m.endpoint === endpoint && matchesRegistryId(m, currentId)) ?? models[0];
 }
 
 /** The pid holding a port, or null when nothing holds it (or `fuser` is absent). */
@@ -198,8 +204,15 @@ async function liveSlotCount(endpoint) {
 export async function verifyResidentProfile(target) {
   if (target?.match) {
     const id = await loadedModelId(target.endpoint);
-    if (id && !id.toLowerCase().includes(String(target.match).toLowerCase())) {
+    if ((id || target.matchExact) && !matchesRegistryId(target, id)) {
       return { ok: false, detail: `the server reports "${id}", which does not match "${target.match}"` };
+    }
+  }
+  if (typeof target?.vision === "boolean") {
+    const vision = await endpointVision(target.endpoint);
+    if (vision !== target.vision) {
+      return { ok: false, checked: "vision", detail: vision === null ? "the server did not report vision support" :
+        `the loaded server has vision ${vision ? "on" : "off"} but this profile requires it ${target.vision ? "on" : "off"}` };
     }
   }
   if (target?.slots != null) {
@@ -237,7 +250,7 @@ async function startAndWait(target, waitMs, out) {
   if (missing.length) { out(`Missing local model files: ${missing.join(', ')}. Update its path or connect to its running API endpoint.\n`); return false; }
   out(`Starting ${target.label} … (loading can take a minute)\n`);
   const pidBefore = portOwnerPid(target.endpoint);
-  const child = spawn("bash", [target.script], { detached: true, stdio: "ignore" });
+  const child = spawn("bash", [target.script, ...(target.scriptArgs ?? [])], { detached: true, stdio: "ignore" });
   child.unref();
   const deadline = Date.now() + waitMs;
   let ticks = 0;

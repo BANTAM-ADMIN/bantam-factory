@@ -2,6 +2,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
+import { parse } from "acorn";
+import { simple as walk } from "acorn-walk";
 import { writeTextAtomic } from "../atomic-file.js";
 import { MODEL_PROFILES } from "../profiles.js";
 import { parseTestFailures } from "../logic/test-focus.js";
@@ -25,6 +27,43 @@ function readPlan(file) {
   });
 }
 
+// Examples are public plan data. Parse them here and execute only inside the
+// Factory verifier with the owner's candidate and its actual dependencies.
+function validateHandoffExample(id, example) {
+  if (typeof example !== "string" || !example.trim() || example.length > 4096)
+    throw Error("handoffExample for " + id + " must be a JavaScript test body of at most 4096 characters");
+  let syntax;
+  try {
+    syntax = parse("async function example(api, assert) {\n" + example + "\n}", { ecmaVersion: "latest" });
+  } catch (error) {
+    throw Error("invalid handoffExample for " + id + ": " + error.message);
+  }
+  let usesApi = false, checksResult = false;
+  walk(syntax.body[0].body, {
+    Identifier(node) { if (node.name === "api") usesApi = true; },
+    CallExpression({callee}) {
+      const direct = callee.type === "Identifier" && callee.name === "assert";
+      const method = callee.type === "MemberExpression" && callee.object.name === "assert";
+      if (direct || method) checksResult = true;
+    },
+  });
+  if (syntax.body.length !== 1 || !usesApi || !checksResult)
+    throw Error("handoffExample for " + id + " must exercise api and assert an observable result");
+}
+
+function handoffTest(id, example) {
+  return [
+    'import assert from "node:assert/strict";',
+    'import test from "node:test";',
+    'import { resolve } from "node:path";',
+    'import { pathToFileURL } from "node:url";',
+    'test("public handoff for ' + id + '", async () => {',
+    'const api = await import(pathToFileURL(resolve(' + JSON.stringify(id + ".mjs") + ')));',
+    example,
+    '});',
+  ].join("\n");
+}
+
 function normalizePlan(plan, readCheck) {
   if (plan?.schema !== 1 || !Array.isArray(plan.modules) || !plan.modules.length)
     throw Error("swarm plan requires schema 1 and a nonempty modules array");
@@ -45,6 +84,7 @@ function normalizePlan(plan, readCheck) {
     const handoff = m.handoff;
     if (handoff !== undefined && (typeof handoff !== "string" || !handoff.trim()))
       throw Error("handoff must describe the public interface of " + m.id);
+    if (m.handoffExample !== undefined) validateHandoffExample(m.id, m.handoffExample);
     const deps = m.dependsOn ?? [];
     if (
       !Array.isArray(deps) ||
@@ -53,6 +93,7 @@ function normalizePlan(plan, readCheck) {
     )
       throw Error("invalid dependencies for " + m.id);
     return { id: m.id, brief: m.brief, deps, check: readCheck(m.test), handoff,
+      ...(m.handoffExample === undefined ? {} : { handoffExample: m.handoffExample }),
       ...(plan.requirements ? { requirements: plan.requirements } : {}),
       ...(plan.sharedExample ? { sharedExample: plan.sharedExample } : {}) };
   });
@@ -99,6 +140,7 @@ export async function localSwarmWorker(endpoint, signal) {
     model,
     reasoningEffort: qwen4 ? "high" : "server-default",
     slots: slots.length,
+    supportsRepairEdits: qwen4,
     async generate({ messages, maxTokens, thinking, seed, signal, responseSchema }) {
       const response = await requestJson(base + "/v1/chat/completions", signal, {
         model,
@@ -143,8 +185,8 @@ export async function proposeSwarmPlan({ task, sharedExample = null, endpoint = 
   const client = worker ?? await localSwarmWorker(endpoint, signal);
   const string = { type: "string" };
   const moduleSchema = {
-    type: "object", additionalProperties: false, required: ["id", "brief", "handoff", "dependsOn"],
-    properties: { id: string, brief: string, handoff: string, dependsOn: { type: "array", items: string } },
+    type: "object", additionalProperties: false, required: ["id", "brief", "handoff", "dependsOn", "handoffExample"],
+    properties: { id: string, brief: string, handoff: string, handoffExample: string, dependsOn: { type: "array", items: string } },
   };
   const responseSchema = { name: "swarm_plan", strict: true, schema: {
     type: "object", additionalProperties: false, required: ["sharedExample", "modules"],
@@ -152,7 +194,12 @@ export async function proposeSwarmPlan({ task, sharedExample = null, endpoint = 
       required: ["input", "operation", "expected"], properties: { input: string, operation: string, expected: string } }, modules: { type: "array", items: moduleSchema, minItems: 1, maxItems: 16 } },
   } };
   const messages = [
-    { role: "system", content: "Plan a small JavaScript ES module job. Use the fewest independently testable owners. Give each a unique lowercase identifier (letters, digits or hyphens, starting with a letter; release is reserved), exact exported function signatures, and one responsibility. Put the public API for callers in handoff. For shared state, name one owner for each required transition, including what happens on failure, retry, or out-of-order completion when the task specifies those cases. Give that owner the callback or return value it needs to do the work. dependsOn lists only module ids directly imported, with no cycles. Give one concrete input, sequence and expected output shared by every owner. Preserve all required behavior and keep independent acceptance tests outside the plan." },
+    { role: "system", content: [
+      "Plan a small JavaScript ES module job. Use the fewest independently testable owners; keep tightly coupled state together. Give each a unique lowercase identifier (letters, digits or hyphens, starting with a letter; release is reserved), one responsibility, and its exact exported JavaScript call signatures in handoff. Use the public specification for value types.",
+      "For shared state, name the owner of each required transition, including failure, retry and out-of-order completion where applicable. When work can outlive the current value for a key, carry the original request object or its completion callback through each interface. Specify separately who delivers the result to the original caller and who may change the currently stored value.",
+      "Write handoffExample as a short executable JavaScript test body. The api binding is this module’s actual ES module namespace; assert is node:assert/strict. Exercise the exports, await asynchronous results, and assert an observable value. Trace each callback argument to its input or captured value and check the callback payload in order. If instances must be independent, interleave two of them in the owning example.",
+      "Use real dependencies through exported methods. dependsOn lists only module ids directly imported, with no cycles. Give one concrete input, sequence and expected output shared by every owner. Preserve all required behavior and keep independent acceptance tests outside the plan.",
+    ].join(" ") },
     { role: "user", content: task + (sharedExample === null ? "" : "\nOperator example: " + sharedExample) },
   ];
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -177,10 +224,11 @@ function assembleProposal(task, proposal, sharedExample) {
     throw Error("the shared example contains an unpaired Unicode surrogate; use complete characters or a plain-text description");
   const plan = { schema: 1, requirements: task,
     sharedExample: sharedExample ?? [example.input, example.operation, "Expected: " + example.expected].join("\n"),
-    modules: proposal.modules.map(({ id, brief, handoff, dependsOn }) => {
+    modules: proposal.modules.map(({ id, brief, handoff, dependsOn, handoffExample }) => {
       if (!validText(brief) || !brief.trim() || !validText(handoff) || !handoff.trim() || !Array.isArray(dependsOn))
         throw Error("swarm planner omitted a public interface or dependency list");
-      return { id, brief: brief + "\nPublic interface: " + handoff, handoff, dependsOn, test: id + ".check.mjs" };
+      if (!validText(handoffExample)) throw Error("swarm planner omitted an executable handoffExample for " + id);
+      return { id, brief: brief + "\nPublic interface: " + handoff, handoff, handoffExample, dependsOn, test: id + ".check.mjs" };
     }), releaseTest: "release.check.mjs" };
   normalizePlan(plan, name => name);
   return plan;
@@ -205,7 +253,43 @@ function decode(reply) {
   return { source: object.source };
 }
 
-function diagnosis(detail) {
+const repairSchema = { name: "module_repair", strict: true, schema: {
+  type: "object", additionalProperties: false, required: ["diagnosis", "edits"],
+  properties: {
+    diagnosis: { type: "string" },
+    edits: { type: "array", minItems: 1, maxItems: 6, items: {
+      type: "object", additionalProperties: false, required: ["before", "after"],
+      properties: { before: { type: "string" }, after: { type: "string" } },
+    } },
+  },
+} };
+
+function applyRepairEdits(source, reply) {
+  if (reply.finish !== "stop") return { issue: "incomplete-repair" };
+  let patch;
+  try { patch = JSON.parse(reply.content); } catch { return { issue: "invalid-repair" }; }
+  if (!Array.isArray(patch?.edits) || !patch.edits.length || patch.edits.length > 6)
+    return { issue: "invalid-repair" };
+  const edits = [];
+  for (const edit of patch.edits) {
+    if (typeof edit?.before !== "string" || !edit.before || typeof edit.after !== "string")
+      return { issue: "invalid-repair" };
+    const start = source.indexOf(edit.before);
+    if (start < 0 || source.lastIndexOf(edit.before) !== start) return { issue: "unmatched-repair" };
+    edits.push({ start, end: start + edit.before.length, after: edit.after });
+  }
+  edits.sort((a, b) => b.start - a.start);
+  let end = source.length;
+  let revised = source;
+  for (const edit of edits) {
+    if (edit.end > end) return { issue: "overlapping-repair" };
+    revised = revised.slice(0, edit.start) + edit.after + revised.slice(edit.end);
+    end = edit.start;
+  }
+  return revised === source ? { issue: "unchanged-repair" } : { source: revised };
+}
+
+function diagnosis(detail, sources) {
   // Account for each named public failure before allocating space to one stack.
   // A later assertion can otherwise crowd earlier timeouts out of the retry.
   const failures = parseTestFailures(detail);
@@ -225,7 +309,19 @@ function diagnosis(detail) {
       .find((failure) => failure.diff?.length)
       ?.diff?.slice(0, 8)
       .join("\n");
-    return [summary + extra, excerpt].filter(Boolean).join("\n").slice(0, 2400);
+    const frames = new Set();
+    for (const match of detail.matchAll(/^[ \t]+.*\/work\/([a-z][a-z0-9-]*)\.mjs:(\d+):(\d+)/gm)) {
+      const [, id, line, column] = match;
+      const sourceLine = sources.get(id)?.split("\n")[Number(line) - 1];
+      if (sourceLine) frames.add(id + ".mjs:" + line + ":" + column + "  " + sourceLine.trim().slice(0, 180));
+      if (frames.size === 3) break;
+    }
+    const passing = [...detail.matchAll(/^ok \d+ - ([^\n]+)/gm)]
+      .map(match => match[1].trim())
+      .filter(name => !name.startsWith("/") && !/ # (?:SKIP|TODO)\b/i.test(name))
+      .slice(0, 6).map(name => name.slice(0, 140));
+    const retained = passing.length ? "Already passing on this candidate; preserve: " + passing.join(" | ") : "";
+    return [summary + extra, excerpt, ...frames, retained].filter(Boolean).join("\n").slice(0, 3200);
   }
   const lines = detail.split("\n");
   // Node often prints assertion details or custom checker output before its TAP
@@ -245,8 +341,13 @@ function promptFor(m, byId, feedback) {
   const parts = ["Assigned file: " + m.id + ".mjs", m.brief];
   if (m.requirements) parts.push("Original public requirements (implement the parts owned by this file):\n" + m.requirements);
   if (m.sharedExample) parts.push("Shared integration example (use the public requirements to resolve any discrepancy):\n" + m.sharedExample);
-  for (const id of m.deps)
-    parts.push("Approved sibling ./" + id + ".mjs\n" + (byId.get(id).handoff ?? byId.get(id).brief));
+  if (m.handoffExample) parts.push("Executable public example for your module (api is its exports):\n" + m.handoffExample);
+  for (const id of m.deps) {
+    const dependency = byId.get(id);
+    parts.push("Approved sibling ./" + id + ".mjs\n" + (dependency.handoff ?? dependency.brief));
+    if (dependency.handoffExample)
+      parts.push("Verified public example for " + id + " (api is that sibling’s exports):\n" + dependency.handoffExample);
+  }
   if (feedback?.issue === "changed-assignment")
     parts.push("Revise your earlier implementation against the current assignment and sibling interfaces. Return the complete file.",
       "Previous implementation of your file:\n" + feedback.source);
@@ -260,7 +361,9 @@ function promptFor(m, byId, feedback) {
     );
   if (feedback?.issue === "test-failed")
     parts.push(
-      "The module failed its public check:\n" + feedback.detail,
+      (feedback.handoff ? "Your executable handoff failed:\n" : "The module failed its public check:\n") + feedback.detail,
+      ...(feedback.publicCheck ? ["Public test source for this failure:\n" + feedback.publicCheck] : []),
+      "Trace the failing fixture through your previous source. Find where an observable value, identity, or callback is lost, and fix that implementation.",
       "Previous complete candidate:\n" + feedback.source,
     );
   return [
@@ -324,7 +427,7 @@ export async function runFactorySwarm({
   const store = new FactoryStore(root);
   if (store.list().includes(jobId)) throw Error("Factory job already exists: " + jobId);
   fs.mkdirSync(dir); // Exclusive reservation: simultaneous callers cannot share output files.
-  for (const sub of ["owners", "attempts"]) fs.mkdirSync(path.join(dir, sub));
+  for (const sub of ["owners", "attempts", "repairs"]) fs.mkdirSync(path.join(dir, sub));
   const revision = "tree:" + hash(JSON.stringify(plan)),
     routeRef = "route:swarm:sha256:" + hash(revision);
   const writer = store.create({ jobId, routeRef, initialProductRevision: revision });
@@ -422,7 +525,11 @@ export async function runFactorySwarm({
     // A handoff is the operator's summary for downstream readers. Editing it
     // changes the downstream request, while the owner's own assignment is identical.
     const { handoff: _handoff, ...assignment } = m;
-    const interfaces = m.deps.map((id) => byId.get(id).handoff ?? byId.get(id).brief);
+    const interfaces = m.deps.map(id => {
+      const dependency = byId.get(id);
+      const contract = dependency.handoff ?? dependency.brief;
+      return dependency.handoffExample ? { contract, example: dependency.handoffExample } : contract;
+    });
     const inputs = [version, assignment, [...sources].map(([id, src]) => [id, hash(src)])];
     if (interfaces.length) inputs.push(interfaces);
     const key = hash(JSON.stringify(inputs));
@@ -431,14 +538,23 @@ export async function runFactorySwarm({
     let previousImplementation = null;
     let reuseMode = null;
     if (reuseFrom) {
-      const p = path.join(home, reuseFrom, "owners", m.id + ".json");
+      const ownerPath = path.join(home, reuseFrom, "owners", m.id + ".json");
+      const hasReleasedOwner = fs.existsSync(ownerPath);
+      const p = hasReleasedOwner ? ownerPath : path.join(home, reuseFrom, "repairs", m.id + ".json");
       if (fs.existsSync(p)) {
         try {
           const old = load(p);
           const oldProduct = store.getEvidence(old.artifactRef);
           if (oldProduct?.file === m.id + ".mjs" && typeof oldProduct.source === "string"
               && hash(oldProduct.source) === old.sourceHash) {
-            if (old.key === key || old.assignmentKey === assignmentKey) {
+            if (!hasReleasedOwner) {
+              // A held candidate is only a starting point on the same inputs.
+              // Replay its current checks to produce fresh diagnostics before repair.
+              if (old.key === key) {
+                cached = oldProduct.source;
+                reuseMode = "failed-public-check";
+              }
+            } else if (old.key === key || old.assignmentKey === assignmentKey) {
               cached = oldProduct.source;
               reuseMode = old.key === key ? "same-inputs" : "changed-dependency-source";
             } else {
@@ -454,7 +570,9 @@ export async function runFactorySwarm({
       }
     }
     let feedback = previousImplementation === null ? null : { issue: "changed-assignment", source: previousImplementation };
-    for (let attemptNo = cached !== null ? 0 : 1; attemptNo <= 2; attemptNo++) {
+    for (let attemptNo = cached !== null ? 0 : 1; attemptNo <= 3; attemptNo++) {
+      const patchTurn = attemptNo === 3;
+      if (patchTurn && !(client.supportsRepairEdits && feedback?.issue === "test-failed")) break;
       const attempt = start(m.id, attemptNo);
       let source = cached;
       const usedCache = attemptNo === 0;
@@ -472,8 +590,13 @@ export async function runFactorySwarm({
           const limit =
             feedback?.issue === "output-limit" ? Math.min(65536, Math.max(2200, 2 * maxTokens)) : maxTokens;
           const messages = promptFor(m, byId, feedback);
+          if (patchTurn) {
+            messages[0] = { role: "system", content: "Repair the supplied JavaScript file using exact text edits. Trace the reported failure against the executed fixture. Identify the first incorrect observation and keep each already passing scenario working. Prefer the smallest change that fixes the failure. Return a diagnosis and up to six minimal, non-overlapping edits. Each before string must appear exactly once in the original file. Preserve working behavior." };
+            record.repairBaseHash = hash(feedback.source);
+          }
           const options = {
             messages,
+            ...(patchTurn ? { responseSchema: repairSchema } : {}),
             maxTokens: limit,
             thinking: Math.min(256, Math.floor(maxTokens / 4)),
             seed: parseInt(hash(m.id).slice(0, 7), 16) + attemptNo,
@@ -484,7 +607,7 @@ export async function runFactorySwarm({
           const reply = await client.generate({ ...options, signal });
           externalOperation = false;
           Object.assign(record, reply);
-          const decoded = decode(reply);
+          const decoded = patchTurn ? applyRepairEdits(feedback.source, reply) : decode(reply);
           if (decoded.issue) {
             feedback = decoded;
             record.issue = decoded.issue;
@@ -496,9 +619,13 @@ export async function runFactorySwarm({
         }
         sources.set(m.id, source);
         externalOperation = true;
-        const check = await checkSources(sources, m.check, verifier, scratch, signal);
-        externalOperation = false;
+        let check = await checkSources(sources, m.check, verifier, scratch, signal);
         record.check = check;
+        if (check.pass && m.handoffExample) {
+          check = await checkSources(sources, handoffTest(m.id, m.handoffExample), verifier, scratch, signal);
+          record.handoffCheck = check;
+        }
+        externalOperation = false;
         save(path.join(dir, "attempts", attempt + ".json"), record);
         if (!check.pass) {
           fail(attempt, record, check.status === "infrastructure" ? "infrastructure" : "fail");
@@ -506,7 +633,12 @@ export async function runFactorySwarm({
             held.set(m.id, check.status);
             return;
           }
-          feedback = { issue: "test-failed", source, detail: diagnosis(check.detail) };
+          const failedProduct = store.putEvidence({ file: m.id + ".mjs", source });
+          save(path.join(dir, "repairs", m.id + ".json"), { key, artifactRef: failedProduct, sourceHash: hash(source) });
+          const publicCheck = !record.handoffCheck && m.check !== plan.finalCheck && m.check.length <= 6000
+            ? m.check : null;
+          feedback = { issue: "test-failed", source, detail: diagnosis(check.detail, sources),
+            handoff: Boolean(record.handoffCheck), publicCheck };
           cached = null;
           continue;
         }

@@ -113,7 +113,20 @@ Review the proposed exports, dependency order, and who updates shared state
 after success and failure. Then supply the listed
 owner checks and the independent release check alongside the plan before
 running it. The optional top-level `sharedExample` travels to every owner.
-Use it for an input and expected output that crosses an interface, such as
+The planner also proposes a runnable `handoffExample` for each module. Review
+these examples with the public specification. Handwritten plans can add an
+example as a JavaScript test body with `api` bound to the owner's ES module
+and `assert` bound to Node's strict assertions. For example, a Unicode locator
+can use `assert.deepEqual(api.locate("a🦊z", "🦊"), {start: 1, end: 2})`.
+For an asynchronous callback, check the values the caller actually receives.
+For independent instances, make calls on both before awaiting their results.
+
+After the owner's public check passes, Bantam runs its example in a fresh
+Docker workspace with its actual dependencies. A failing example goes back to
+that owner. Dependent writers receive the passing example alongside the
+interface description. The attempt record contains both check results.
+
+Use the shared example for an input and expected output that crosses an interface, such as
 replacing the fox in `a🦊z` to produce `aQz`. Changing this example updates
 every assignment and invalidates their cached generations.
 
@@ -126,6 +139,11 @@ the command. This mode produces standalone ES modules.
 
 A confirmed generation cutoff gets one fresh attempt with more output space.
 A failed public test gets one repair using the previous source and the diagnostic.
+For public checks up to 6,000 characters the repair also receives the fixture
+when its contents differ from the independent release test. If the full-file
+repair still fails, Qwen4 gets one attempt to edit exact passages in that
+file. Bantam accepts unique, non-overlapping replacements and runs the public
+checks again before admitting the result.
 Inspect the per-attempt prompts, answers and checks under
 `$BANTAM_FACTORY_HOME/swarm/<job-id>/attempts/`. To continue from a previous
 run or revise a plan, choose a new job ID and name the earlier one.
@@ -137,7 +155,11 @@ run or revise a plan, choose a new job ID and name the earlier one.
 
 When an owner’s assignment changes during reuse, its next generation receives
 its own earlier implementation alongside the current requirements. It must pass
-the current owner and integration checks.
+the current owner and integration checks. A held worker can also resume
+from its last runnable source that failed a public check when all its inputs
+match. Bantam checks that source again in an isolated workspace and gives the
+writer the fresh failure. Earlier jobs without a retained failed candidate
+start that owner from its brief.
 
 Bantam checks saved source against its digest, reruns its public test, and runs
 the final integration test again. A changed brief, public check, or dependency

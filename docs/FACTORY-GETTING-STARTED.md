@@ -109,7 +109,8 @@ To have the local model propose the owners, run
 `./bin/bantamfactory factory swarm plan "Your JavaScript task" > plan.json`.
 The generated plan retains the original public task for every owner. Use
 `--shared-example "…"` to pin a worked example from your specification.
-Review the proposed exports and dependency order, then supply the listed
+Review the proposed exports, dependency order, and who updates shared state
+after success and failure. Then supply the listed
 owner checks and the independent release check alongside the plan before
 running it. The optional top-level `sharedExample` travels to every owner.
 Use it for an input and expected output that crosses an interface, such as

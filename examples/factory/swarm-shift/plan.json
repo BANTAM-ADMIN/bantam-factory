@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "modules": [
+    {
+      "id": "clock",
+      "brief": "Export clockMinutes(text). Accept only a string in exactly zero-padded 24-hour HH:MM form, from 00:00 to 23:59 inclusive. Return minutes since midnight or null for invalid input. No trimming.",
+      "test": "clock.test.mjs",
+      "handoff": "Export clockMinutes(text), returning minutes since midnight or null."
+    },
+    {
+      "id": "label",
+      "brief": "Export normalizeLabel(text). For a string, trim, collapse each whitespace run to one space, then uppercase. Return null for a non-string, an empty result or a result longer than 18 Unicode code points. Return the normalized label otherwise.",
+      "test": "label.test.mjs",
+      "handoff": "Export normalizeLabel(text), returning the normalized string or null."
+    },
+    {
+      "id": "shift",
+      "dependsOn": [
+        "clock",
+        "label"
+      ],
+      "brief": "Export summarizeShift(row). Read label, start, and end from a non-null non-array object. Import and use the two named sibling functions for validation and normalization. Return null on invalid input. Return exactly {label, minutes}, where minutes is the duration from start to end, wrapping once at midnight and yielding zero for equal times. Preserve the input.",
+      "test": "shift.test.mjs"
+    }
+  ],
+  "releaseTest": "release.test.mjs"
+}

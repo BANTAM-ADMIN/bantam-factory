@@ -66,7 +66,7 @@ export async function captureLocalModel(endpoint, { registry, readLaunch = readL
     && (entry.slots == null || entry.slots === slots) && (entry.ctx == null || entry.ctx === ctx));
   // Curated startup scripts remain authoritative; capture never rewrites them.
   if (known) { await (await import('./gpu-handoff.js')).ensureGpuHandoff(endpoint); return known; }
-  const families = [MODEL_PROFILES.inkling, MODEL_PROFILES.glimmer, MODEL_PROFILES.gemma, MODEL_PROFILES.qwen];
+  const families = [MODEL_PROFILES.inkling, MODEL_PROFILES.glimmer, MODEL_PROFILES.gemma, MODEL_PROFILES["qwen4-native"], MODEL_PROFILES.qwen];
   const profile = /mero/i.test(id) ? 'gemma' : families.find(family => family.match(id))?.name ?? 'generic';
   const entry = { name: `captured-${hash}`, label: id, endpoint: endpointKey(endpoint), script, match: id,
     slots, ctx, vision: Boolean(props.modalities?.vision), profile,

@@ -78,7 +78,7 @@ export async function onboardLocalWorker({
   });
 }
 
-function loopbackEndpoint(value) {
+export function loopbackEndpoint(value) {
   let url;
   try { url = new URL(requiredText(value, "local worker endpoint")); }
   catch { throw new Error("local worker endpoint must be a valid URL"); }

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, it } from "node:test";
@@ -348,6 +349,59 @@ describe("BANTAMFACTORY isolated coding cell", () => {
     ], { cwd: workspace, stdout: output, stderr: errors }), 0);
     assert.equal(fs.readFileSync(path.join(workspace, "value.txt"), "utf8"), "new\n");
     assert.match(output.text(), /APPLIED/);
+  });
+
+  it("uses the workspace's saved local worker for an unqualified build", async () => {
+    const { root, workspace, factoryRoot } = fixture();
+    const registry = path.join(root, "workers.json");
+    fs.writeFileSync(registry, JSON.stringify([{ name: "test-local", endpoint: "http://127.0.0.1:53217", profile: "qwen4-native" }]));
+    fs.mkdirSync(path.join(workspace, ".bantam"));
+    fs.writeFileSync(path.join(workspace, ".bantam", "model-preference.json"), JSON.stringify({ kind: "local", name: "test-local" }));
+    const previous = process.env.BANTAM_MODELS;
+    process.env.BANTAM_MODELS = registry;
+    try {
+      const worker = successfulAgent(), errors = sink();
+      const status = await runFactoryCommand(["factory", "build", "change old to new", "--verify", "node verify.js", "--factory-home", factoryRoot], {
+        cwd: workspace, env: {}, stdout: sink(), stderr: errors,
+        runAgentFn: async options => {
+          assert.equal(options.model.endpoint, "http://127.0.0.1:53217");
+          assert.equal(options.model.profileName, "qwen4-native");
+          return worker(options);
+        },
+        verifier: async () => ({ pass: true, status: "pass" }),
+      });
+      assert.equal(status, 0, errors.text());
+    } finally {
+      if (previous === undefined) delete process.env.BANTAM_MODELS;
+      else process.env.BANTAM_MODELS = previous;
+    }
+  });
+
+  it("uses the served model's native profile for an explicit local build endpoint", async () => {
+    const server = http.createServer((request, response) => {
+      assert.equal(request.url, "/v1/models");
+      response.setHeader("Content-Type", "application/json");
+      response.end(JSON.stringify({ data: [{ id: "Qwen4-35B-A3B" }] }));
+    });
+    await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+    try {
+      const { workspace, factoryRoot } = fixture();
+      const worker = successfulAgent();
+      const errors = sink();
+      const status = await runFactoryCommand(["factory", "build", "change old to new",
+        "--endpoint", `http://127.0.0.1:${server.address().port}`, "--verify", "node verify.js",
+        "--factory-home", factoryRoot], {
+        cwd: workspace, stdout: sink(), stderr: errors,
+        runAgentFn: async options => {
+          assert.equal(options.model.profileName, "qwen4-native");
+          return worker(options);
+        },
+        verifier: async () => ({ pass: true, status: "pass" }),
+      });
+      assert.equal(status, 0, errors.text());
+    } finally {
+      await new Promise(resolve => server.close(resolve));
+    }
   });
 
   it("forwards explicit CLI reasoning modes and rejects missing or invalid values", async () => {

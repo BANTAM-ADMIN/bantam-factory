@@ -4,8 +4,12 @@ import path from "node:path";
 import { parseArgs } from "./cli-args.js";
 import { resolveCodexModelAlias } from "./codex-models.js";
 import { ModelClient } from "./model.js";
+import { fetchModelId } from "./artifact.js";
+import { loadModelPreference } from "./model-preference.js";
+import { readModelRegistry } from "./model-launcher.js";
 import { normalizeThinkMode, THINK_MODES } from "./thinking.js";
 import { FactoryStore } from "./factory/store.js";
+import { runFactorySwarm } from "./factory/swarm-cell.js";
 import { auditFactoryTraveler, factoryFrameAt, projectFactorySupervisor } from "./factory/traveler.js";
 import { formatFactoryFloor, formatFactoryLiveness, projectFactoryLiveness } from "./factory/supervisor.js";
 import { collectFactoryReportEvidence, writeFactoryReport } from "./factory/html-report.js";
@@ -74,7 +78,7 @@ export async function runFactoryCommand(argv, {
     "station-ref", "task-family", "status", "evidence", "limits", "reason",
     "condition", "code", "ttl", "slots", "quota", "capabilities", "max-p95", "max-cost",
     "source-home", "catalog", "expected", "n-predict", "edge-id",
-    "ladder", "require",
+    "ladder", "require", "reuse-from",
   ]).has(key));
   if (unknown) {
     stderr.write(`factory: unknown option --${unknown}\n`);
@@ -86,6 +90,25 @@ export async function runFactoryCommand(argv, {
   }
   const root = resolveFactoryHome({ cwd, env, explicit: args["factory-home"] });
   const store = new FactoryStore(root);
+
+  if (subcommand === "swarm") {
+    if (args._[2] !== "run" || args._.length !== 4) {
+      stderr.write("factory swarm run requires a plan JSON file\n");
+      return 2;
+    }
+    try {
+      const result = await runFactorySwarm({
+        file: path.resolve(cwd, args._[3]), root, signal,
+        endpoint: args.endpoint, jobId: args["job-id"], reuseFrom: args["reuse-from"],
+        slots: args.slots === undefined ? undefined : Number(args.slots),
+        maxTokens: args["n-predict"] === undefined ? undefined : Number(args["n-predict"]),
+        verifier,
+      });
+      stdout.write(args.json ? JSON.stringify(result, null, 2) + "\n"
+        : result.jobId + " " + result.status + " · " + (result.candidate ?? result.reason) + "\n");
+      return result.status === "released" ? 0 : 1;
+    } catch (error) { stderr.write("factory swarm: " + error.message + "\n"); return 2; }
+  }
 
   if (subcommand === "engineer") {
     // Observe-only: proposes merges, never applies one.
@@ -514,6 +537,15 @@ export async function runFactoryCommand(argv, {
       }
       let selectedModel = model;
       let ownedModel = null;
+      const explicitWorker = args.codex || args.endpoint || args.profile || args.model
+        || env.BANTAM_ENDPOINT || env.BANTAM_PROFILE || env.BANTAM_MODEL || env.BANTAM_API_URL;
+      if (selectedModel === undefined && !explicitWorker) {
+        const preference = loadModelPreference(cwd);
+        if (preference?.kind === "local") {
+          const entry = readModelRegistry().find(worker => worker.name === preference.name);
+          if (entry?.endpoint) args = { ...args, endpoint: entry.endpoint, profile: entry.profile };
+        }
+      }
       if (selectedModel === undefined && (args.codex || typeof args.endpoint === "string" || typeof args.profile === "string" || typeof args.model === "string")) {
         ownedModel = new ModelClient(args.codex ? {
           codex: true,
@@ -522,6 +554,8 @@ export async function runFactoryCommand(argv, {
         } : {
           endpoint: typeof args.endpoint === "string" ? args.endpoint : undefined,
           ...(typeof args.endpoint === "string" ? { apiUrl: null, apiDialect: "llamacpp" } : {}),
+          modelId: typeof args.endpoint === "string" && !args.profile && !process.env.BANTAM_PROFILE
+            ? await fetchModelId(args.endpoint, 2500) : undefined,
           profile: typeof args.profile === "string" ? args.profile : undefined,
           model: typeof args.model === "string" ? args.model : undefined,
         });
@@ -830,6 +864,7 @@ export function factoryUsage() {
   return `bantam factory engineer <job-id> [--json]
 bantam factory claims [--verify] [--require C0..C6] [--ladder FILE] [--json]
 bantam factory build "<task>" --verify "<command>" [--cell general|keyed-lifecycle] [--think auto|always|off (general cell; default auto)] [--focused-verify "<command>"] [--public-verify "<command>"] [--codex --model sol|luna --effort LEVEL] [--workspace DIR] [--max-turns N] [--job-id ID] [--factory-home DIR] [--json]
+bantam factory swarm run <plan.json> [--slots N] [--endpoint URL] [--n-predict N] [--reuse-from JOB] [--job-id ID] [--factory-home DIR] [--json]
 bantam factory cohort run <fixture-dir> --yes [--id ID] [--model sol|luna] [--effort LEVEL] [--order native,bantam,factory] [--factory-home DIR] [--json]
 bantam factory cohort show <cohort-id> [--factory-home DIR] [--json]
 bantam factory workers list [--factory-home DIR] [--json]

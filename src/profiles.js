@@ -53,6 +53,17 @@ export const CHATML_THINK = Object.freeze({ open: "<think>\n", close: "</think>"
 export const GEMMA_THINK = Object.freeze({ open: "<|channel>thought\n", close: "<channel|>" });
 
 export const QWEN_ASSISTANT_PREFILL = `<|im_start|>assistant\n<think>\n</think>\n\n`;
+const QWEN4_DIRECT_PREFILL = "<|im_start|>assistant\n<think></think>";
+const QWEN4_TEMPLATE = Object.freeze({
+  ...CHATML_TEMPLATE,
+  open(role, thinkEnabled = false) {
+    const header = CHATML_TEMPLATE.open(role);
+    if (role !== "system") return header;
+    // The Qwen4 GGUF emits its effort setting in a separate leading system turn.
+    return header + `Reasoning effort is set to ${thinkEnabled ? "high" : "off"}.` + CHATML_TEMPLATE.close + header;
+  },
+  directAnswerPrefill: QWEN4_DIRECT_PREFILL,
+});
 export const GENERIC_ASSISTANT_PREFILL = `<|im_start|>assistant\n`;
 // The template's own no-think generation prompt: an empty CLOSED thought block,
 // with content following immediately (no trailing newline, per the template).
@@ -135,6 +146,17 @@ export function directAnswerPrefill(template, markers, separator = "\n\n") {
     ? open + markers.open + markers.close + separator : open;
 }
 
+const QWEN4_PROFILE = {
+  name: "qwen4",
+  match: (id = "") => /qwen[-_ ]?4(?=[^a-z0-9]|$)/i.test(id),
+  sampling: { temperature: 0.6, actTemperature: 0.4, topP: 0.95, topK: 20 },
+  nPredict: 8192,
+  stop: ["<|im_end|>"],
+  assistantPrefill: QWEN4_DIRECT_PREFILL,
+  template: QWEN4_TEMPLATE,
+  think: { open: "<think>", close: "</think>", separator: "" },
+};
+
 export const MODEL_PROFILES = {
   glimmer: {
     name: "glimmer",
@@ -178,6 +200,8 @@ export const MODEL_PROFILES = {
     template: INKLING_TEMPLATE,
     think: { open: inklingThinking, close: inklingEnd },
   },
+  "qwen4-native": { ...QWEN4_PROFILE, name: "qwen4-native", nativeTools: true },
+  qwen4: QWEN4_PROFILE,
   qwen: {
     name: "qwen",
     match: (modelId = "") => /qwen/i.test(modelId),

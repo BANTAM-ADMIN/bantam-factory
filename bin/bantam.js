@@ -238,13 +238,18 @@ if (args["allow-installs"] === true) process.env.BANTAM_ALLOW_INSTALLS = "1";
 if (typeof args["context-mode"] === "string") process.env.BANTAM_PROMPT_TRAJECTORY = args["context-mode"];
 
 if (cmd === "factory") {
-  if (new Set(["floor", "yard"]).has(String(cliArgs[1] ?? "").toLowerCase())) {
-    const floorAbort = new AbortController();
-    const stopFloor = () => floorAbort.abort();
-    process.once("SIGINT", stopFloor);
-    const code = await runFactoryCommand(process.argv.slice(2), { signal: floorAbort.signal });
-    process.off("SIGINT", stopFloor);
-    process.exit(code);
+  if (new Set(["floor", "yard", "swarm"]).has(String(cliArgs[1] ?? "").toLowerCase())) {
+    const controller = new AbortController();
+    const stop = () => controller.abort();
+    process.once("SIGINT", stop);
+    process.once("SIGTERM", stop);
+    try {
+      process.exitCode = await runFactoryCommand(process.argv.slice(2), { signal: controller.signal });
+    } finally {
+      process.off("SIGINT", stop);
+      process.off("SIGTERM", stop);
+    }
+    process.exit(process.exitCode);
   }
   process.exit(await runFactoryCommand(process.argv.slice(2)));
 }
@@ -6856,7 +6861,7 @@ bantam strut [idle|peck|flap|crow|walk|all] [--micro] [--loops N] [--fps N] [--l
 ledger). Interactive mode leaves them off so the harness just does what you ask.
 For autonomous runs, use --ground or BANTAM_GROUND=1 to enable the query socket.
 
-Common model flags: [--endpoint URL] [--profile qwen|gemma|inkling|glimmer|generic] [--think auto|off|always] [--temperature N] [--act-temperature N] [--top-p N] [--top-k N]
+Common model flags: [--endpoint URL] [--profile qwen|qwen4|qwen4-native|gemma|inkling|glimmer|generic] [--think auto|off|always] [--temperature N] [--act-temperature N] [--top-p N] [--top-k N]
 More run flags: [--tui] [--title "..."] [--plan] [--skills [path]] [--lang X] [--no-pregate] [--no-ground] [--no-edit] [--analysis] [--rea]
   --analysis: inspect and answer; disable file edits, shell and done; preserve complete source read ranges.
   --rea:      connect the REA reverse-engineering add-on (bantam addons install rea); BANTAM_REA_TOOLS narrows its tools.

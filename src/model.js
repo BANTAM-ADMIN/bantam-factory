@@ -21,6 +21,7 @@ import { formatLunaReserveNotice, lunaReserveModel, shouldOfferLunaReserve } fro
 import { buildChatBody, chatTransportFidelity, decomposeRenderedPrompt } from "./chat-transport.js";
 import { diffusionGemmaBudget, diffusionGemmaOutputTokens } from './diffusiongemma-budget.js';
 import { diffusionGemmaFinalText, diffusionGemmaActionSystem, completedDiffusionGemmaAction, completedDiffusionGemmaValue } from './diffusiongemma-output.js';
+import { qwen4ToolAction, qwen4ToolMessages, qwen4Tools } from "./qwen4-tools.js";
 import { diffusionGemmaToolTurn } from './diffusiongemma-tools.js';
 
 const FALLBACK_ENDPOINT = "http://localhost:8085";
@@ -790,6 +791,17 @@ export class ModelClient {
         adaptiveRebase: opts.codexAdaptiveRebase !== false,
         isolated: opts.isolated === true,
       };
+    } else if (opts.qwen4Native && this.profile.nativeTools && !this.apiMode) {
+      const { verbs, thinkMode } = opts.qwen4Native;
+      const thinking = thinkMode !== 'off';
+      url = `${this.endpoint}/v1/chat/completions`;
+      body = { messages: qwen4ToolMessages(prompt), tools: qwen4Tools(verbs), tool_choice: 'auto',
+        parallel_tool_calls: verbs.includes('inspect'), temperature, top_p: this.topP, top_k: this.topK,
+        max_tokens: nPredict, reasoning_effort: thinking ? 'high' : 'none', cache_prompt: this.cachePrompt,
+        chat_template_kwargs: { enable_thinking: thinking }, ...(seed !== undefined ? { seed } : {}),
+        ...(thinking ? { reasoning_budget_tokens: thinkMode === 'always' ? 4096 : 1536 } : {}),
+        ...(opts.presencePenalty ? { presence_penalty: opts.presencePenalty } : {}),
+      };
     } else if (this.apiMode) {
       const sampling = { temperature, topP: this.topP, topK: this.topK, nPredict, stop, seed,
         ...(opts.presencePenalty ? { presencePenalty: opts.presencePenalty } : {}) };
@@ -911,16 +923,17 @@ export class ModelClient {
       body: serializedBody,
       bodySha256: sha256(serializedBody),
       promptSha256: sha256(String(prompt)),
-      grammarSha256: typeof opts.grammar === "string" ? sha256(opts.grammar) : null,
-      jsonSchemaSha256: opts.jsonSchema ? sha256(JSON.stringify(opts.jsonSchema)) : null,
+      grammarSha256: !opts.qwen4Native && typeof opts.grammar === "string" ? sha256(opts.grammar) : null,
+      jsonSchemaSha256: !opts.qwen4Native && opts.jsonSchema ? sha256(JSON.stringify(opts.jsonSchema)) : null,
       seed: seed ?? null,
       temperature,
       topP: this.topP,
       topK: this.topK,
       nPredict,
-      stop: Array.isArray(stop) ? [...stop] : stop,
+      stop: opts.qwen4Native ? [] : Array.isArray(stop) ? [...stop] : stop,
       cachePrompt: Boolean(body.cache_prompt),
       stream: Boolean(body.stream),
+      ...(opts.qwen4Native && this.profile.nativeTools && !this.apiMode && !this.codex ? { qwen4Tools: opts.qwen4Native.verbs } : {}),
       ...(this.diffusionGemma && opts.agentAction ? { diffusionAction: true } : {}),
       ...(this.diffusionGemma && opts.diffusionValue ? { diffusionValue: true } : {}),
     };
@@ -1022,7 +1035,7 @@ export class ModelClient {
         if (res.status === 409 && /session_unavailable/.test(text)) err.code = "session_unavailable";
         throw err;
       }
-      if (onProgress || request.stream) {
+      if (!request.qwen4Tools && (onProgress || request.stream)) {
         const streamed = await this._readStream(res, onProgress ?? (() => {}), requestStartedAt,
           request.diffusionAction || request.diffusionValue ? { finishContent: request.diffusionValue ? completedDiffusionGemmaValue : completedDiffusionGemmaAction, signal: externalSignal } : {});
         if (request.chatSession) streamed.result.content = normalizeCodexStructuredContent(
@@ -1036,7 +1049,8 @@ export class ModelClient {
         // The chat endpoint continues a trailing assistant message and echoes it
         // back at the head of `content`; /completion never does. Strip it, or the
         // action parser sees BANTAM's own prefill prepended to the model's output.
-        content: stripChatPrefill(extractCompletionText(data), request.chatTransport ? request.chatPrefill : ""),
+        content: request.qwen4Tools ? qwen4ToolAction(data, request.qwen4Tools)
+          : stripChatPrefill(extractCompletionText(data), request.chatTransport ? request.chatPrefill : ""),
         tokens: data.tokens_predicted ?? data.usage?.completion_tokens ?? 0,
         stoppedEos: Boolean(data.stopped_eos),
         ...(data.stopping_word ? { stoppingWord: data.stopping_word } : {}),
@@ -1062,6 +1076,9 @@ export class ModelClient {
       // The action history omits nullable optional fields. A bridge must
       // acknowledge that same normalized action, just like direct Codex, or
       // every next turn looks rewritten and loses its held-open session.
+      if (request.qwen4Tools && !result.content && !result.stoppedLimit) {
+        result.toolCallIssue = "The native tool selection was invalid. Choose one available function or batch independent reads. Send file changes individually unless write_batch is available. None of the rejected calls were executed.";
+      }
       if (request.chatSession) result.content = normalizeCodexStructuredContent(
         result.content, request.actionSchema ?? JSON.parse(request.body).response_format?.json_schema?.schema);
       exchange.response = responseRecord(res, rawBody, result);
@@ -1465,7 +1482,7 @@ export class ModelClient {
   // existing Gemma dense and Qwen configurations retain their behavior.
   applyDetectedLocalProfile(modelId) {
     if (this.codex || this.apiMode) return false;
-    const native = [MODEL_PROFILES.inkling, MODEL_PROFILES.glimmer].find(profile => profile.match(modelId));
+    const native = [MODEL_PROFILES.inkling, MODEL_PROFILES.glimmer, MODEL_PROFILES["qwen4-native"]].find(profile => profile.match(modelId));
     if (native) {
       if (!this.profileExplicit && !this.localRegistryProfile) this._applyProfile(native);
       return this.profileName === native.name;

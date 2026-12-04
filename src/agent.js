@@ -1212,12 +1212,13 @@ async function runAgentCore({
   // Gemma 4 gates its reasoning channel with a `<|think|>` flag at the top of
   // the system turn. Think mode is fixed for the run, so resolving it once here
   // keeps the prompt prefix stable (and llama.cpp's cache reusable) turn to turn.
-  const thinkEnabled = thinkP.canThink && thinkMode !== "off";
+  const nativeActions = Boolean(useGrammar && model.profile?.nativeTools && !model.apiMode && !model.codex);
+  const thinkEnabled = !nativeActions && thinkP.canThink && thinkMode !== "off";
   const promptTemplate = model.template;
   // Some model/profile combinations immediately close an open <think> block.
   // Probe once, then stop paying for an empty reasoning request on every later
   // correction in the same run.
-  let thinkingAvailable = thinkP.canThink;
+  let thinkingAvailable = !nativeActions && thinkP.canThink;
   let thinkingProven = false;
   // A turn-zero think with literal source preloaded already crosses the same
   // boundary; do not pay for a duplicate post-read synthesis in that arm.
@@ -3571,13 +3572,14 @@ async function runAgentCore({
       onEvent({ type: "activity", label: "generating" });
       const out = await safeComplete(
         () => {
-          const built = gaugeExtensionPrefix(buildPrompt({ diffusionTools: model.diffusionGemma === true, compactRules, readObservationMaxChars, fullReadContext, refreshedReads, freezeNewest: preservePromptAttempts, pendingPromptPrelude: promptPrelude, pendingPromptAttempts: promptAttempts, onRenderedObservation: recordReadDelivery, task, env, maxTurns, profileText, sandboxedShell, turns: capTurns(historyForPrompt), assistantPrefill, historyPrefill: bareHistory ? bareTurnPrefill : model.historyPrefill, skillsText: extensionTrajectory ? extensionHeadSkillsText : skillsText, planText: extensionTrajectory ? extensionHeadPlanText : planText, contractText: taskContractText, extensionTrajectory, extensionWorkingSet, outputTokenCap: modelOutputTokenCap(model, { action: true }), reasoningEffort, reanchorText, finalReanchorText: finalDecisionReanchor, openFilesText, openPaths, readPaths: completeReadPaths, interactive, toolsText, actionFeatures: baseActionFeatures, unslimPaths: echoedPaths, repoContextTurn: repositoryTurnId, repoContextQuery: repositoryText ? repositoryState?.query : "", repositoryHeadText: extensionTrajectory ? (extensionHeadRepositoryText ?? "") : "", template: promptTemplate, thinkEnabled, slimSuccessfulShellActions: successfulShellReplaySlim, immutableHistory, everSlimmedPaths, preserveSlimmedControlAnnotations, renderCache: extensionTrajectory ? turnRenderCache : null }));
+          const built = gaugeExtensionPrefix(buildPrompt({ nativeTools: nativeActions && !pendingWrite, diffusionTools: model.diffusionGemma === true, compactRules, readObservationMaxChars, fullReadContext, refreshedReads, freezeNewest: preservePromptAttempts, pendingPromptPrelude: promptPrelude, pendingPromptAttempts: promptAttempts, onRenderedObservation: recordReadDelivery, task, env, maxTurns, profileText, sandboxedShell, turns: capTurns(historyForPrompt), assistantPrefill, historyPrefill: bareHistory ? bareTurnPrefill : model.historyPrefill, skillsText: extensionTrajectory ? extensionHeadSkillsText : skillsText, planText: extensionTrajectory ? extensionHeadPlanText : planText, contractText: taskContractText, extensionTrajectory, extensionWorkingSet, outputTokenCap: modelOutputTokenCap(model, { action: true }), reasoningEffort, reanchorText, finalReanchorText: finalDecisionReanchor, openFilesText, openPaths, readPaths: completeReadPaths, interactive, toolsText, actionFeatures: baseActionFeatures, unslimPaths: echoedPaths, repoContextTurn: repositoryTurnId, repoContextQuery: repositoryText ? repositoryState?.query : "", repositoryHeadText: extensionTrajectory ? (extensionHeadRepositoryText ?? "") : "", template: promptTemplate, thinkEnabled, slimSuccessfulShellActions: successfulShellReplaySlim, immutableHistory, everSlimmedPaths, preserveSlimmedControlAnnotations, renderCache: extensionTrajectory ? turnRenderCache : null }));
           lastDecisionPrompt = typeof built === "string" ? built : JSON.stringify(built);
           if (savePrompts) lastPromptForTurn = lastDecisionPrompt;
           return built;
         },
         {
           ...(useGrammar ? actionConstraints : {}),
+          ...(nativeActions && !pendingWrite ? { qwen4Native: { verbs: legalTurnVerbs, thinkMode } } : {}),
           ...(model.diffusionGemma ? { agentAction: true,
             diffusionTools: { checkpoint: activeOutputCheckpoint?.draftPath ? activeOutputCheckpoint : null, verbs: legalTurnVerbs, paths: [...new Set([...workspaceListing(workspace, { depth: workspaceTree ? 1 : 0 }).split('\n').filter(entry => entry && !entry.startsWith('[') && !entry.startsWith('(')), ...openPaths, ...taskNamedPaths, ...editedPathsThisRun,
               ...turns.flatMap(turn => turn.action?.a === 'read_file' ? [turn.action.p] : [])])],
@@ -3644,6 +3646,7 @@ async function runAgentCore({
 
       const candidateOutput = pendingWrite ? pendingWrite.prefix + out.content : out.content;
       let parsed = model.diffusionGemma ? parseDiffusionGemmaAction(candidateOutput) : parseAction(candidateOutput);
+      if (!parsed.ok && out.toolCallIssue) parsed = { ok: false, kind: "native_tool_call", error: out.toolCallIssue };
       const recipient = pendingWrite?.recipientDecision ?? recipientDecision;
       if (recipient && parsed.ok && (!legalTurnVerbs.includes(parsed.action.a)
           || (recipient.verb && parsed.action.a !== recipient.verb)
@@ -3679,7 +3682,7 @@ async function runAgentCore({
         const policyActions = normalizedAction.a === "inspect"
           ? [normalizedAction, ...(normalizedAction.ops ?? [])]
           : parsed.action.a === "confirm_edit" ? [parsed.action, normalizedAction] : [normalizedAction];
-        const maskedAction = codexStableSchema && useGrammar
+        const maskedAction = (codexStableSchema || nativeActions) && useGrammar
           ? policyActions.find(entry => !legalTurnVerbs.includes(entry.a)) : null;
         if (maskedAction) {
           metrics.invalid++;

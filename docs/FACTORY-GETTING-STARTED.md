@@ -8,7 +8,9 @@ You apply it after review.
 
 First [install BANTAM FACTORY](GETTING-STARTED.md) and your project's dependencies.
 Use a local llama.cpp endpoint for this example; `factory --help` also lists
-the Codex option. This command takes its own model options.
+the Codex option. An explicit model option selects the worker for this build.
+With no model override, a workspace with a saved local picker selection uses
+that registered endpoint and profile.
 
 ```bash
 cd /path/to/your/project
@@ -19,6 +21,19 @@ bantamfactory factory build "Fix the failing parser test" \
   --focused-verify "npm test" --verify "npm test" \
   --max-turns 30 --job-id first-repair
 ```
+
+For the local Qwen4-35B-A3B server on port 8080, use
+`--endpoint http://127.0.0.1:8080 --profile qwen4-native --think auto`.
+This adapter sends the tools allowed for the current turn to the native chat
+endpoint. Independent reads can share one turn. Bantam executes the tools,
+enforces workspace scope, and checks the result. Auto mode allows 1,536
+reasoning tokens per action. `--think always` allows 4,096, and `--think off`
+requests direct tool calls. The model returns the completed tool selection
+in one response.
+
+Use `--profile qwen4` to replay the separate reasoning and grammar-constrained
+action path. Both profiles support the model's native thought boundaries.
+The Qwen 27B launchers use `--profile qwen`.
 
 Use your project's test command. `--focused-verify` gives the worker feedback;
 `--verify` checks the final candidate. The factory copies existing project
@@ -58,6 +73,60 @@ Apply checks that your source still matches the baseline, re-verifies the
 candidate, installs it, and checks the installed result. Detected failures
 trigger rollback. If you edited the source since the build, start a new job
 from that version instead. Choose a new job ID for each attempt.
+
+## Build several JavaScript modules in parallel
+
+Use the swarm command when you can name the files, describe what each exports,
+and supply tests for the pieces and their integration. From the Bantam checkout,
+try the three-file shift calculator with a running local llama.cpp server and Docker.
+
+```bash
+./bin/bantamfactory factory swarm run examples/factory/swarm-shift/plan.json \
+  --endpoint http://127.0.0.1:8080 --slots 4 --job-id shift-first
+./bin/bantamfactory factory show shift-first
+```
+
+Bantam assigns one writer per file. Independent modules run together up to the
+smaller of the requested width and the slots on the server. The shift worker
+starts after the clock and label modules pass. The plan's optional `handoff`
+field gives dependent writers a short description of a module's public interface.
+The fallback is its full brief. Workers receive their assignment, their direct
+dependencies' descriptions and, after a failed public check, the relevant output.
+Keep project-wide requirements in the brief for the worker that integrates them.
+
+Write each public check and the final release check as a standalone Node test.
+Test paths in the plan are relative to the plan file. The verifier starts the
+test with the candidate directory as its working directory. It mounts the check
+read-only and uses Docker with networking disabled. Only a passing final check
+produces a `candidate` directory. Review those files at the path printed by
+the command. This mode produces standalone ES modules.
+
+A confirmed generation cutoff gets one fresh attempt with more output space.
+A failed public test gets one repair using the previous source and the diagnostic.
+Inspect the per-attempt prompts, answers and checks under
+`$BANTAM_FACTORY_HOME/swarm/<job-id>/attempts/`. To continue from a previous
+run or revise a plan, choose a new job ID and name the earlier one.
+
+```bash
+./bin/bantamfactory factory swarm run examples/factory/swarm-shift/plan.json \
+  --reuse-from shift-first --job-id shift-rechecked
+```
+
+Bantam checks saved source against its digest, reruns its public test, and runs
+the final integration test again. A changed brief, public check, or dependency
+interface calls the affected writer back. When only dependency source bytes
+change, Bantam tests the existing module against the new dependencies first.
+It calls the writer for repair if that check fails. Ctrl-C stops scheduling and preserves verified owners for a
+subsequent run.
+
+The [copy editor example](../examples/factory/swarm-copydesk/plan.json) exercises
+find-and-replace, undo and redo across four modules. Run it with the same swarm
+command and a fresh job ID. To try a controlled integration failure, copy the
+example directory and change only the locator brief from “Unicode code points”
+to “UTF-16 code units”. Leave every check in place. The owner tests cover ASCII
+lookups and the release checks also edit text containing emoji. The job reports
+the failing check names. Restore the original brief and use `--reuse-from`
+to regenerate the locator and retest the other three modules.
 
 ## Make acceptance meaningful
 

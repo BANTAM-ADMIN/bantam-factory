@@ -51,7 +51,7 @@ import { contractAuditMeasuredFacts } from "./contract-audit-measured-facts.js";
 import { contractAuditPhaseState, contractAuditDecisionContext } from "./contract-audit-phase.js";
 import { compoundAuditCleanupRefusal, filteredAuditCheckRefusal } from "./contract-audit-workflow.js";
 import { protectedAuditWitnessCleanupRefusal } from "./contract-audit-witness-retention.js";
-import { currentConfiguredFailure, verificationFailureContext } from "./verification-failure-context.js";
+import { latestConfiguredResult, verificationFailureContext } from "./verification-failure-context.js";
 import { collectObjectConstructionFacts, formatObjectConstructionFacts } from "./object-construction-facts.js";
 import { directNodeCheckScript, nodeCheckSelfSpawnRefusal } from "./node-check-self-spawn.js";
 import { runContractAssertionStation, formatContractAssertionStation } from "./contract-assertion-station.js";
@@ -708,6 +708,8 @@ async function runAgentCore({
   contractAssertionStation = process.env.BANTAM_CONTRACT_ASSERTION_STATION ?? "off",
   copyPreservationStation = process.env.BANTAM_COPY_PRESERVATION_STATION ?? "off",
   assertionGrounding = false,
+  factoryHandoffFile = null,
+  factoryHandoffProbe = null,
   // Two bounded objections prevent an immediate second-done bypass while the
   // global turn budget remains a hard escape from a heuristic audit.
   stateAuditMaxDeferrals = positiveInt(process.env.BANTAM_STATE_AUDIT_MAX_DEFERRALS, 2),
@@ -2563,12 +2565,17 @@ async function runAgentCore({
     .filter((update) => update?.kind === "edit-recovery")
     .flatMap((update) => (update.paths ?? []).map((entry) => `${entry.path}:${update.generation}`)));
   let terminalClosureAvailable = false;
+  let lastFactoryHandoffGeneration = -1;
+  let lastFactoryProbeGeneration = -1;
+  let factoryClosingAvailable = false;
   // The caller kills the run at the wall budget. Stop starting work turns once
   // the reserve for one final action is reached, so a granted DONE-only turn
   // can actually be spent instead of being cut off mid-turn.
   const wallDeadlineReached = () => wallClosureDue({
     startedAtMs: runStartedAtMs, nowMs: Date.now(), deadlineMs: wallDeadlineMs });
-  while (((turns.length < maxTurns && !wallDeadlineReached()) || terminalClosureAvailable) && !done && !interrupted) {
+  while (((turns.length < maxTurns && !wallDeadlineReached()) || terminalClosureAvailable || factoryClosingAvailable) && !done && !interrupted) {
+    const factoryClosingTurn = factoryClosingAvailable && !terminalClosureAvailable;
+    factoryClosingAvailable = false;
     const terminalClosureTurn = (turns.length >= maxTurns || wallDeadlineReached()) && terminalClosureAvailable;
     if (terminalClosureTurn) terminalClosureAvailable = false;
     let executionShadowPhaseForTurn = null;
@@ -2583,7 +2590,7 @@ async function runAgentCore({
     }
     // Live control: let the user stop, or steer, between turns.
     if (abortRequested()) { markInterrupted("between_turns"); break; }
-    if (inspectionBoundary && !terminalClosureTurn) {
+    if (inspectionBoundary && !terminalClosureTurn && !factoryClosingTurn) {
       const review = await inspectionBoundary({ turn: turns.length, reason: "periodic", signal,
         changedPaths: turns.slice(-40).flatMap(t => [...editPaths(t.action), ...(t.shellChangedPaths ?? [])]) });
       if (abortRequested()) { markInterrupted("self_review"); break; }
@@ -2613,7 +2620,7 @@ async function runAgentCore({
     detectExternalWorkspaceChanges("turn_start");
     // Schedule from unresolved controller state, not a retry's execution path:
     // duplicate guards may correctly suppress that path before review runs.
-    if(!terminalClosureTurn&&pendingAssertionCorrection&&++assertionRecoveryDecisions>=2
+    if(!terminalClosureTurn&&!factoryClosingTurn&&pendingAssertionCorrection&&++assertionRecoveryDecisions>=2
       &&!assertionCorrectionAttempts.has(pendingAssertionCorrection.key)){
       const {key,assertion,command,review}=pendingAssertionCorrection;
       assertionCorrectionAttempts.add(key);
@@ -2699,9 +2706,10 @@ async function runAgentCore({
     const auditWitness = collectionAuditEnabled && !auditRecovery
       ? currentFocusedAuditWitness(turns, { generation: workspaceEditGeneration,
         configuredCommand: verificationScript, verificationWorkspaceReadOnly, workspace: exec.realWorkspace }) : null;
-    const currentFailure = currentConfiguredFailure(turns, {
+    const configuredResult = latestConfiguredResult(turns, {
       generation: workspaceEditGeneration, configuredCommand: verificationScript, workspace: exec.realWorkspace,
     });
+    const currentFailure = configuredResult?.status === "fail" ? configuredResult : null;
     const lastAppliedAction = turns.findLast(turnEditApplied)?.action ?? turns.findLast(turnEditApplied)?.parsedAction;
     const batchRepairTurn = patchActionPolicy.mode === 'auto' && currentFailure?.counts?.failed > 1
       && lastAppliedAction && editPaths(lastAppliedAction).length > 0
@@ -2733,7 +2741,7 @@ async function runAgentCore({
           facts: [cliSourceNote, ...failureSourceFacts.map(formatObjectConstructionFacts)].filter(Boolean),
         }), sourceFacts: [...failureSourceFacts, ...(cliSourceFact ? [cliSourceFact] : [])] }
       : copyDecision ?? streamDecision ?? cliDecision ?? (collectionAuditEnabled ? contractAuditDecisionContext(auditRecovery, auditWitness,
-        collectionReviewScope(turns.findLast(turn => turn.contractStateAudit)?.contractStateAudit?.proposedNote)) : null);
+        collectionReviewScope(turns.findLast(turn => turn.contractStateAudit)?.contractStateAudit?.proposedNote), factoryHandoffFile) : null);
     if (cliDecision && verificationWorkflow === cliDecision && cliSourceNote
         && verificationWorkflow.text.length + cliSourceNote.length + 1 <= 2400) {
       verificationWorkflow = { ...verificationWorkflow, text: verificationWorkflow.text + "\n" + cliSourceNote,
@@ -3103,7 +3111,43 @@ async function runAgentCore({
       onEvent({ type: "execution_state_shadow", ...executionShadow });
     }
 
-    for (let attempt = 0; attempt <= (terminalClosureTurn ? 0 : maxInvalidPerTurn); attempt++) {
+    // A bounded Factory job nominates one implementation file for independent inspection.
+    // Submit through the normal DONE gates, once per verified revision. A rejected
+    // submission returns the actual gate's objection to the worker on its next turn.
+    const supervisorHandoff = Boolean(factoryHandoffFile && legalTurnVerbs.includes("done")
+      && configuredResult?.status === "pass" && !pendingExternalChanges.size
+      && !assertionRecoveryNote && (!verificationWorkflow || verificationWorkflow.phase === "ready")
+      && lastFactoryHandoffGeneration !== workspaceEditGeneration
+      && authoredReadPaths.has(factoryHandoffFile)
+      && fs.lstatSync(path.join(workspace, factoryHandoffFile), { throwIfNoEntry: false })?.isFile());
+    if (factoryClosingTurn && (!supervisorHandoff || wallDeadlineReached())) break;
+    if (supervisorHandoff) {
+      lastFactoryHandoffGeneration = workspaceEditGeneration;
+      action = { a: "done", summary: "Submitted " + factoryHandoffFile + " for independent final verification." };
+      onEvent({ type: "factory_handoff", generation: workspaceEditGeneration, file: factoryHandoffFile,
+        verifiedTurn: configuredResult.turn, command: configuredResult.command });
+    }
+    let supervisorProbe = false;
+    let operatorProbeSource = null;
+    if (!action && factoryHandoffProbe && auditRecovery?.needsFocused && legalTurnVerbs.includes("shell")
+        && !pendingExternalChanges.size && !currentFailure && !assertionRecoveryNote
+        && authoredReadPaths.has(factoryHandoffFile) && lastFactoryProbeGeneration !== workspaceEditGeneration) {
+      const file = path.join(workspace, factoryHandoffProbe.path);
+      lastFactoryProbeGeneration = workspaceEditGeneration;
+      try {
+        if (fs.realpathSync(file).startsWith(exec.realWorkspace + path.sep)) {
+          const bytes = fs.readFileSync(file);
+          supervisorProbe = crypto.createHash("sha256").update(bytes).digest("hex") === factoryHandoffProbe.sha256;
+          if (supervisorProbe) operatorProbeSource = bytes.toString("utf8");
+        }
+      } catch { /* Removed or edited operator checks cannot be submitted automatically. */ }
+      if (supervisorProbe) {
+        action = { a: "shell", c: "node --test ./" + factoryHandoffProbe.path };
+        onEvent({ type: "factory_handoff_probe", generation: workspaceEditGeneration, path: factoryHandoffProbe.path });
+      }
+    }
+    if (action) lastPromptForTurn = null; // the supervisor did not request a model action
+    for (let attempt = 0; !action && attempt <= (terminalClosureTurn ? 0 : maxInvalidPerTurn); attempt++) {
       const outputSlot = outputCheckpoints.begin({ turn: turns.length, attempt });
       let receivedOutput = '';
       let checkpointError = null;
@@ -3874,12 +3918,13 @@ async function runAgentCore({
     // Carry the turn's prompt on the event when capture is on, so the crash
     // CHECKPOINT (the artifact every killed run leaves behind) is replayable
     // too — not just cleanly-finished runs.
-    const modelCallIndex = Number.isInteger(model?.lastRequestRecord?.index)
+    const modelCallIndex = !supervisorHandoff && !supervisorProbe && Number.isInteger(model?.lastRequestRecord?.index)
       ? model.lastRequestRecord.index
       : null;
     const actionEvent = {
       type: "action",
       action,
+      ...(supervisorHandoff || supervisorProbe ? { actionSource: "factory-supervisor" } : {}),
       ...(nativeToolRecipient ? { nativeToolRecipient } : {}),
       ...(editConfirmation ? { editConfirmation } : {}),
       rawOutput,
@@ -5581,7 +5626,7 @@ async function runAgentCore({
     }
 
     if (stateAuditPending && !stateAuditJustEmitted && action.a !== "done") {
-      const auditEngaged = stateAuditEngagement(action, {
+      const auditEngaged = supervisorProbe || stateAuditEngagement(action, {
           duplicate: Boolean(duplicate),
           directEditSucceeded,
           observation: result.observation,
@@ -5595,6 +5640,7 @@ async function runAgentCore({
           configuredVerification: verificationScript,
           triggerCommand: stateAuditTriggerCommand,
           task,
+          operatorProbeSource: supervisorProbe && result.shellExecution?.exitCode === 0 ? operatorProbeSource : null,
         });
         if (probePassed) {
           const structuralRisks = stateAuditRiskPaths.length
@@ -6718,7 +6764,8 @@ async function runAgentCore({
         const focusedLabel = typeof focusedCommand === "string"
           ? ` Focused command${focusedCommand.length > 180 ? " (excerpt)" : ""}: ${JSON.stringify(focusedCommand.slice(0, 180))}.` : "";
         result.observation += `\n[auto-verify] The focused and configured project receipts are now complete on generation ${workspaceEditGeneration}.${focusedLabel}`
-          + " These receipts cover the executed checks, not all requested work. Continue the next unfinished milestone from the task, progress record or latest review, then verify that work. No optional cleanup remains. Keep the passing check as regression coverage; it is not disposable scratch. Only if every requested requirement is complete and verified, request DONE now on this unchanged tree. Any workspace edit or deletion invalidates these receipts.";
+          + (factoryHandoffFile ? " The Factory supervisor will evaluate this revision for independent inspection. Keep the verified files available."
+            : " These receipts cover the executed checks, not all requested work. Continue the next unfinished milestone from the task, progress record or latest review, then verify that work. No optional cleanup remains. Keep the passing check as regression coverage; it is not disposable scratch. Only if every requested requirement is complete and verified, request DONE now on this unchanged tree. Any workspace edit or deletion invalidates these receipts.");
       }
     }
     // All same-turn controller checks have now updated the sentinel. Do not
@@ -7495,6 +7542,7 @@ async function runAgentCore({
       ...(nativeToolRecipient ? { nativeToolRecipient } : {}),
       action,
       parsedAction: action,
+      ...(supervisorHandoff || supervisorProbe ? { actionSource: "factory-supervisor" } : {}),
       ...(action.a === "done" ? { doneAccepted: Boolean(result.done && !result.controllerStop) } : {}),
       ...(result.controllerStop ? { controllerStop: result.controllerStop } : {}),
       ...(savePrompts ? { prompt: lastPromptForTurn } : {}),
@@ -7568,6 +7616,12 @@ async function runAgentCore({
 
     metrics.turns++;
     const lastTurn = turns[turns.length - 1];
+    // A check on the final worker turn may still submit this exact revision.
+    // This grants no further model action, probe, or work turn.
+    factoryClosingAvailable = Boolean(factoryHandoffFile && turns.length === maxTurns
+      && !done && !interrupted && !wallDeadlineReached() && !result.controllerStop
+      && authoredReadPaths.has(factoryHandoffFile) && lastFactoryHandoffGeneration !== workspaceEditGeneration
+      && lastTurn.verificationEvidence?.status === "pass");
     if (runtimeAnalysisEnabled) {
       turnAnalyzer.recordTurn(lastTurn);
       const parsed = obsParser.parse(lastTurn.action, lastTurn.observation);

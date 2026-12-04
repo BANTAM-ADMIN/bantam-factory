@@ -162,3 +162,15 @@ test('ordered workspace-prefixed receipts preserve controller order and reject f
   const forged=make([failed]);forged.verificationEvidence={...forged.verificationEvidence,counts:{passed:99,failed:1,total:100}};
   assert.equal(currentConfiguredFailure([forged],options),null);
 });
+
+test('retry context carries separate failure messages with their own case names',()=>{
+  const cases=[{name:'original caller',message:'timed out waiting for old value'},
+    {name:'new caller',message:'replacement promise changed'}];
+  const failure=currentConfiguredFailure([row(proof('fail',{failureMessages:cases}))],options);
+  const context=verificationFailureContext(failure);
+  for(const item of cases){
+    assert.ok(context.text.includes(item.name));
+    assert.ok(context.text.includes(item.message));
+  }
+  assert.match(context.text,/1 passed, 3 failed/);
+});

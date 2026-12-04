@@ -1,5 +1,6 @@
 {
   "schema": 1,
+  "sharedExample": "For a🦊z, locate the fox at {start:1,end:2}. Replacing that range with Q yields aQz. Undo restores a🦊z.",
   "modules": [
     {
       "id": "locate",

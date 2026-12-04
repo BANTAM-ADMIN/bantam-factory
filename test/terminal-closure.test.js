@@ -157,3 +157,31 @@ test('wall reserve grants the real agent a closing action while ordinary turns r
   assert.equal(result.turns.at(-1).doneAccepted,true);
   assert.ok(events.some(e => e.type === 'terminal_closure' && e.phase === 'used'));
 });
+
+test('bounded Factory submission uses measured current evidence and runs the ordinary done checks', async t => {
+  const { result, events, requests } = await run(fixture(t), [WRITE, VERIFY], {
+    maxTurns: 3, factoryHandoffFile: 'src/value.js',
+  });
+  assert.equal(result.reachedDone, true);
+  assert.ok(requests.length <= 2);
+  assert.equal(events.filter(e => e.type === 'factory_handoff').length, 1);
+  assert.equal(result.turns.at(-1).actionSource, 'factory-supervisor');
+  assert.equal(result.turns.at(-1).doneAccepted, true);
+});
+
+test('a passing check on a different output cannot submit an unedited Factory deliverable', async t => {
+  const { result, events } = await run(fixture(t), [WRITE, VERIFY], {
+    factoryHandoffFile: 'test/value.test.js',
+  });
+  assert.equal(result.reachedDone, false);
+  assert.equal(events.some(e => e.type === 'factory_handoff'), false);
+});
+
+test("passing on the last worker turn can submit the same tree without another generation", async t => {
+  const { result, events, requests } = await run(fixture(t), [WRITE, VERIFY], {
+    maxTurns: 2, factoryHandoffFile: "src/value.js", autoVerify: false,
+  });
+  assert.equal(result.reachedDone, true);
+  assert.ok(requests.length <= 2);
+  assert.equal(events.filter(e => e.type === "factory_handoff").length, 1);
+});

@@ -19,14 +19,19 @@ const system =
   "Implement one assigned JavaScript ES module. Return a JSON object with one source string containing the complete runnable code. Start directly with code. Omit Markdown, introductions and explanatory comments.";
 
 function readPlan(file) {
-  const plan = load(file);
+  return normalizePlan(load(file), name => {
+    if (typeof name !== "string" || !name.trim()) throw Error("each module and the final release need a Node test file");
+    return fs.readFileSync(path.resolve(path.dirname(file), name), "utf8");
+  });
+}
+
+function normalizePlan(plan, readCheck) {
   if (plan?.schema !== 1 || !Array.isArray(plan.modules) || !plan.modules.length)
     throw Error("swarm plan requires schema 1 and a nonempty modules array");
-  function readCheck(name) {
-    if (typeof name !== "string" || !name.trim())
-      throw Error("each module and the final release need a Node test file");
-    return fs.readFileSync(path.resolve(path.dirname(file), name), "utf8");
-  }
+  if (plan.requirements !== undefined && (typeof plan.requirements !== "string" || !plan.requirements.trim()))
+    throw Error("requirements must contain the original public task");
+  if (plan.sharedExample !== undefined && (typeof plan.sharedExample !== "string" || !plan.sharedExample.trim()))
+    throw Error("sharedExample must describe an observable interaction across modules");
   const modules = plan.modules.map((m) => {
     if (
       !m ||
@@ -47,7 +52,9 @@ function readPlan(file) {
       new Set(deps).size !== deps.length
     )
       throw Error("invalid dependencies for " + m.id);
-    return { id: m.id, brief: m.brief, deps, check: readCheck(m.test), handoff };
+    return { id: m.id, brief: m.brief, deps, check: readCheck(m.test), handoff,
+      ...(plan.requirements ? { requirements: plan.requirements } : {}),
+      ...(plan.sharedExample ? { sharedExample: plan.sharedExample } : {}) };
   });
   const byId = new Map(modules.map((m) => [m.id, m]));
   if (byId.size !== modules.length) throw Error("duplicate module id");
@@ -92,7 +99,7 @@ export async function localSwarmWorker(endpoint, signal) {
     model,
     reasoningEffort: qwen4 ? "high" : "server-default",
     slots: slots.length,
-    async generate({ messages, maxTokens, thinking, seed, signal }) {
+    async generate({ messages, maxTokens, thinking, seed, signal, responseSchema }) {
       const response = await requestJson(base + "/v1/chat/completions", signal, {
         model,
         messages,
@@ -106,7 +113,7 @@ export async function localSwarmWorker(endpoint, signal) {
         seed,
         response_format: {
           type: "json_schema",
-          json_schema: {
+          json_schema: responseSchema ?? {
             name: "module_source",
             strict: true,
             schema: {
@@ -126,6 +133,57 @@ export async function localSwarmWorker(endpoint, signal) {
       };
     },
   };
+}
+
+// A proposal declares interfaces. Test files and release authority belong to the operator.
+export async function proposeSwarmPlan({ task, sharedExample = null, endpoint = "http://127.0.0.1:8080", signal, worker }) {
+  if (typeof task !== "string" || !task.trim()) throw Error("supply a task for the swarm planner");
+  if (sharedExample !== null && (typeof sharedExample !== "string" || !sharedExample.trim()))
+    throw Error("shared example must describe an observable result");
+  const client = worker ?? await localSwarmWorker(endpoint, signal);
+  const string = { type: "string" };
+  const moduleSchema = {
+    type: "object", additionalProperties: false, required: ["id", "brief", "handoff", "dependsOn"],
+    properties: { id: string, brief: string, handoff: string, dependsOn: { type: "array", items: string } },
+  };
+  const responseSchema = { name: "swarm_plan", strict: true, schema: {
+    type: "object", additionalProperties: false, required: ["sharedExample", "modules"],
+    properties: { sharedExample: { type: "object", additionalProperties: false,
+      required: ["input", "operation", "expected"], properties: { input: string, operation: string, expected: string } }, modules: { type: "array", items: moduleSchema, minItems: 1, maxItems: 16 } },
+  } };
+  const messages = [
+    { role: "system", content: "Plan a small JavaScript ES module job. Use the fewest independently testable owners. Give each a unique lowercase identifier (letters, digits or hyphens, starting with a letter; release is reserved), exact exported function signatures, and one responsibility. Put the public API for callers in handoff. dependsOn lists only module ids directly imported, with no cycles. Give one concrete input, sequence and expected output shared by every owner. Preserve all required behavior and keep independent acceptance tests outside the plan." },
+    { role: "user", content: task + (sharedExample === null ? "" : "\nOperator example: " + sharedExample) },
+  ];
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const reply = await client.generate({ messages, maxTokens: 4096, thinking: 1536, seed: 37 + attempt, signal, responseSchema });
+    try {
+      if (reply.finish !== "stop") throw Error("swarm planner returned an incomplete proposal");
+      return assembleProposal(task, JSON.parse(reply.content), sharedExample);
+    } catch (error) {
+      if (attempt === 1) throw error;
+      messages.push({ role: "user", content: "Regenerate the complete proposal. Validation failed: " + error.message.slice(0, 240) });
+    }
+  }
+}
+
+function assembleProposal(task, proposal, sharedExample) {
+  const example = proposal?.sharedExample;
+  if (!Array.isArray(proposal?.modules) || proposal.modules.length > 16
+      || ![example?.input, example?.operation, example?.expected].every(value => typeof value === "string" && value.trim()))
+    throw Error("swarm planner returned an invalid proposal");
+  const validText = value => typeof value === "string" && value.isWellFormed();
+  if (sharedExample === null && ![example.input, example.operation, example.expected].every(validText))
+    throw Error("the shared example contains an unpaired Unicode surrogate; use complete characters or a plain-text description");
+  const plan = { schema: 1, requirements: task,
+    sharedExample: sharedExample ?? [example.input, example.operation, "Expected: " + example.expected].join("\n"),
+    modules: proposal.modules.map(({ id, brief, handoff, dependsOn }) => {
+      if (!validText(brief) || !brief.trim() || !validText(handoff) || !handoff.trim() || !Array.isArray(dependsOn))
+        throw Error("swarm planner omitted a public interface or dependency list");
+      return { id, brief: brief + "\nPublic interface: " + handoff, handoff, dependsOn, test: id + ".check.mjs" };
+    }), releaseTest: "release.check.mjs" };
+  normalizePlan(plan, name => name);
+  return plan;
 }
 
 function decode(reply) {
@@ -185,6 +243,8 @@ function diagnosis(detail) {
 
 function promptFor(m, byId, feedback) {
   const parts = ["Assigned file: " + m.id + ".mjs", m.brief];
+  if (m.requirements) parts.push("Original public requirements (implement the parts owned by this file):\n" + m.requirements);
+  if (m.sharedExample) parts.push("Shared integration example (use the public requirements to resolve any discrepancy):\n" + m.sharedExample);
   for (const id of m.deps)
     parts.push("Approved sibling ./" + id + ".mjs\n" + (byId.get(id).handoff ?? byId.get(id).brief));
   if (feedback?.issue === "output-limit")

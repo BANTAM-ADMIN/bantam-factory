@@ -442,3 +442,13 @@ describe("BANTAMFACTORY isolated coding cell", () => {
     assert.match(help.text(), /--think auto\|always\|off \(general cell; default auto\)/);
   });
 });
+
+describe("bounded coding cell handoff", () => {
+  it("requires different focused and final checks and a probe inside the supplied workspace", async () => {
+    const { workspace, factoryRoot } = fixture();
+    const options = { workspace, root: factoryRoot, task: "edit value.txt", handoffFile: "value.txt",
+      verificationScript: "node verify.js", focusedVerificationScript: "node verify.js" };
+    await assert.rejects(runFactoryCodingCell(options), /separate final verifier/);
+    await assert.rejects(runFactoryCodingCell({ ...options, focusedVerificationScript: "node smoke.js", handoffProbe: "../check.mjs" }), /relative JavaScript/);
+  });
+});

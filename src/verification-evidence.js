@@ -72,6 +72,10 @@ export function verificationEvidence({ execution, command, configuredCommand = n
     counts: unavailable || ambiguousCounts ? null : parsedCounts,
     countsScope: ambiguousCounts ? "multiple-summaries" : finalConfiguredScope ? "compound-output-single-summary" : "single-execution",
     failingTests: failures.slice(0, 32).map((failure) => failure.name),
+    ...(failures.some(f => f.message && f.message !== "test failed") ? {
+      failureMessages: failures.filter(f => f.message && f.message !== "test failed").slice(0, 8)
+        .map(f => ({ name: f.name.slice(0, 160), message: f.message.slice(0, 180) })),
+    } : {}),
     failureSites: failures.filter(f => f.file && Number.isSafeInteger(f.assertionLine) && f.assertionLine > 0)
       .slice(0, 4).map(f => ({file: f.file, line: f.assertionLine})),
     failingTestsComplete: !unavailable && !ambiguousCounts && Boolean(parsedCounts)

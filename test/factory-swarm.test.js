@@ -5,7 +5,7 @@ import path from "node:path";
 import fs from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import { createServer } from "node:http";
-import { localSwarmWorker, runFactorySwarm } from "../src/factory/swarm-cell.js";
+import { localSwarmWorker, proposeSwarmPlan, runFactorySwarm } from "../src/factory/swarm-cell.js";
 import { FactoryStore } from "../src/factory/store.js";
 
 function fixture(t) {
@@ -311,4 +311,49 @@ test("uses Qwen4 effort only for its matching template and retains structured ou
     assert.equal(c.response_format.type, "json_schema");
     assert.equal(c.response_format.json_schema.strict, true);
   }
+});
+
+test("a shared integration example reaches every owner and changing it invalidates reuse", async t => {
+  const fx = fixture(t);
+  const seen = [];
+  const worker = client(async call => {
+    seen.push(call.messages[1].content);
+    return reply(owner(call));
+  });
+  for (const [index, example] of ["use offsets 1..2", "use offsets 2..4"].entries()) {
+    const plan = JSON.parse(fs.readFileSync(fx.file));
+    fs.writeFileSync(fx.file, JSON.stringify({ ...plan, sharedExample: example }));
+    const result = await runFactorySwarm({ ...fx, worker, verifier: async () => passed,
+      jobId: "shared-" + index, reuseFrom: index ? "shared-0" : undefined });
+    assert.equal(result.generatedCalls, 3);
+    assert.ok(seen.splice(0).every(prompt => prompt.includes(example)));
+  }
+});
+
+test("a planner proposal has usable test filenames and rejects an impossible owner graph", async () => {
+  const module = { id: "delivery", brief: "Deliver the result", handoff: "send(value)", dependsOn: [] };
+  const worker = client(async ({messages}) => {
+    assert.match(messages[1].content, /Deliver one result/);
+    return { finish: "stop", content: JSON.stringify({ sharedExample: {input: "3", operation: "send(3)", expected: "delivers 3"}, modules: [module] }) };
+  });
+  const plan = await proposeSwarmPlan({ task: "Deliver one result", worker });
+  assert.equal(plan.requirements, "Deliver one result");
+  assert.match(plan.modules[0].brief, /send\(value\)/);
+  assert.equal(plan.modules[0].test, "delivery.check.mjs");
+  assert.equal(plan.releaseTest, "release.check.mjs");
+  const pinned = await proposeSwarmPlan({ task: "Deliver one result", sharedExample: "send(7) delivers 7", worker });
+  assert.equal(pinned.sharedExample, "send(7) delivers 7");
+  module.dependsOn = ["delivery"];
+  await assert.rejects(proposeSwarmPlan({ task: "Deliver one result", worker }), /cycle/);
+});
+
+test("an unpaired Unicode surrogate in a generated example is rejected and retried", async () => {
+  let calls = 0;
+  const worker = client(async () => ({ finish: "stop", content: JSON.stringify({
+    sharedExample: {input: ++calls === 1 ? String.fromCharCode(0xde00) : "a🦊z", operation: "replace the fox", expected: "aQz"},
+    modules: [{id: "edit", brief: "Edit a string", handoff: "edit(text)", dependsOn: []}],
+  }) }));
+  const plan = await proposeSwarmPlan({ task: "Replace the fox with Q", worker });
+  assert.equal(calls, 2);
+  assert.match(plan.sharedExample, /a🦊z/);
 });

@@ -35,6 +35,17 @@ Use `--profile qwen4` to replay the separate reasoning and grammar-constrained
 action path. Both profiles support the model's native thought boundaries.
 The Qwen 27B launchers use `--profile qwen`.
 
+For a bounded coding job whose complete deliverable is one file, add
+`--handoff-file loader.mjs`, a public `--focused-verify` command, and a
+separate `--verify` command that checks the complete contract. Once the worker
+edits that file and the public check passes on the current tree, the supervisor
+can submit through the usual completion gates. Final inspection still runs
+independently before release. The traveler records who requested completion.
+For a known edge case, `--handoff-probe orders.mjs` nominates an existing public
+JavaScript check in the input workspace. When a focused assertion is required,
+the supervisor can execute that check with its original bytes through the
+ordinary shell and assertion checks. A failed check returns to the worker.
+
 Use your project's test command. `--focused-verify` gives the worker feedback;
 `--verify` checks the final candidate. The factory copies existing project
 inputs and a real `node_modules` directory; it does not install the project's
@@ -93,6 +104,17 @@ field gives dependent writers a short description of a module's public interface
 The fallback is its full brief. Workers receive their assignment, their direct
 dependencies' descriptions and, after a failed public check, the relevant output.
 Keep project-wide requirements in the brief for the worker that integrates them.
+
+To have the local model propose the owners, run
+`./bin/bantamfactory factory swarm plan "Your JavaScript task" > plan.json`.
+The generated plan retains the original public task for every owner. Use
+`--shared-example "…"` to pin a worked example from your specification.
+Review the proposed exports and dependency order, then supply the listed
+owner checks and the independent release check alongside the plan before
+running it. The optional top-level `sharedExample` travels to every owner.
+Use it for an input and expected output that crosses an interface, such as
+replacing the fox in `a🦊z` to produce `aQz`. Changing this example updates
+every assignment and invalidates their cached generations.
 
 Write each public check and the final release check as a standalone Node test.
 Test paths in the plan are relative to the plan file. The verifier starts the

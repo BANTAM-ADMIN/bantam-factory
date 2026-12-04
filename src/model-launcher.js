@@ -69,7 +69,7 @@ function loadRegistry() {
  * explicit `true` counts as asleep: vLLM and older llama.cpp builds have no
  * /props, and absence of evidence is not evidence of sleeping.
  */
-async function serverState(endpoint, timeoutMs = 1200) {
+export async function serverState(endpoint, timeoutMs = 1200) {
   let reachable = false;
   try {
     const r = await fetch(`${endpoint}/health`, { signal: AbortSignal.timeout(timeoutMs) });

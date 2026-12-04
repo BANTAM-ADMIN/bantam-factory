@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import test from 'node:test';
 import { switchToModel } from '../src/model-launcher.js';
+import { detectEndpoint } from '../src/model.js';
 
 test('selecting a sleeping llama.cpp model wakes and attaches instead of launching another server', async t => {
   let sleeping = true;
@@ -38,4 +39,35 @@ test('selecting a sleeping llama.cpp model wakes and attaches instead of launchi
   assert.equal(selected, endpoint);
   assert.equal(completions, 1);
   assert.match(messages.join(''), /Waking the sleeping model/);
+});
+
+test('startup prefers a resident model over a sleeping gateway without generating on either', async t => {
+  const sleeping = 'http://127.0.0.1:19001', other = 'http://127.0.0.1:19002';
+  const originalList = process.env.BANTAM_ENDPOINTS;
+  const originalEndpoint = process.env.BANTAM_ENDPOINT;
+  process.env.BANTAM_ENDPOINTS = [sleeping, other].join(',');
+  delete process.env.BANTAM_ENDPOINT;
+  t.after(() => {
+    if (originalList === undefined) delete process.env.BANTAM_ENDPOINTS;
+    else process.env.BANTAM_ENDPOINTS = originalList;
+    if (originalEndpoint !== undefined) process.env.BANTAM_ENDPOINT = originalEndpoint;
+  });
+  let state = 'awake';
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async address => {
+    calls.push(address);
+    const url = new URL(address);
+    if (url.pathname === '/health') return Response.json({status:'ok'});
+    assert.equal(url.pathname, '/props');
+    if (url.origin === other && state === 'legacy') return new Response('', {status:404});
+    return Response.json({is_sleeping:url.origin === sleeping || state === 'asleep'});
+  });
+  assert.equal(await detectEndpoint(), other);
+  state = 'legacy';
+  assert.equal(await detectEndpoint(), other);
+  state = 'asleep';
+  assert.equal(await detectEndpoint(), sleeping);
+  calls.length = 0;
+  assert.equal(await detectEndpoint({endpoint:sleeping}), sleeping);
+  assert.deepEqual(calls, []);
 });

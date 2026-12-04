@@ -1738,25 +1738,27 @@ function usageSource(meta) {
 
 // Auto-select the model endpoint from whatever llama.cpp server is actually running.
 // Candidates come from BANTAM_ENDPOINTS (comma-separated) or a default list; the first that
-// answers /health wins. An explicit endpoint (--endpoint / BANTAM_ENDPOINT) always short-circuits.
+// reports a resident model wins. A sleeping server remains a fallback. An explicit endpoint (--endpoint / BANTAM_ENDPOINT) always short-circuits.
 // This is how one BANTAM install switches between e.g. a 27B on :8085 and a 35B on :18086 with
 // nothing more than which server you have up.
 export async function detectEndpoint(opts = {}) {
   const explicit = opts.endpoint || process.env.BANTAM_ENDPOINT;
   if (explicit) return explicit.replace(/\/$/, "");
+  const { readModelRegistry, serverState } = await import("./model-launcher.js");
   const list = process.env.BANTAM_ENDPOINTS
     ? process.env.BANTAM_ENDPOINTS.split(",")
-    : ["http://localhost:8085", "http://localhost:18086", ...(await import('./model-launcher.js')).readModelRegistry().map(entry => entry.endpoint).filter(endpoint => {
+    : ["http://localhost:8085", "http://localhost:18086", ...readModelRegistry().map(entry => entry.endpoint).filter(endpoint => {
         try { return ['127.0.0.1', 'localhost', '[::1]'].includes(new URL(endpoint).hostname); } catch { return false; }
       })];
   const candidates = [...new Set(list.map((s) => s.trim().replace(/\/$/, "")).filter(Boolean))];
+  let firstSleeping = null;
   for (const ep of candidates) {
-    try {
-      const res = await fetch(`${ep}/health`, { method: "GET", signal: AbortSignal.timeout(1500) });
-      if (res.ok) return ep;
-    } catch { /* not this one */ }
+    const state = await serverState(ep, 1500);
+    if (!state.reachable) continue;
+    if (!state.sleeping) return ep;
+    firstSleeping ??= ep;
   }
-  return candidates[candidates.length - 1] || FALLBACK_ENDPOINT; // last resort; ModelClient errors clearly if dead
+  return firstSleeping ?? (candidates[candidates.length - 1] || FALLBACK_ENDPOINT); // last resort; ModelClient errors clearly if dead
 }
 
 function interruptedError() {

@@ -5,6 +5,7 @@ import path from "node:path";
 import fs from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import { createServer } from "node:http";
+import { spawnSync } from "node:child_process";
 import { localSwarmWorker, proposeSwarmPlan, runFactorySwarm } from "../src/factory/swarm-cell.js";
 import { FactoryStore } from "../src/factory/store.js";
 
@@ -383,6 +384,7 @@ test("a changed assignment supplies only that owner's verified source for fresh 
 test("an executable handoff holds its producer before dependent work, and a verified example reaches the consumer", async t => {
   const fx = fixture(t);
   const example = "assert.equal(api.deliver('q'), 'q');";
+  fx.modules[0].handoff = "deliver(value) -> same value";
   fx.modules[0].handoffExample = example;
   fx.savePlan();
   let broken = true;
@@ -397,6 +399,7 @@ test("an executable handoff holds its producer before dependent work, and a veri
   assert.deepEqual(first.waiting, ["join"]);
   const attempts = (id, name) => JSON.parse(fs.readFileSync(path.join(fx.root, "swarm", id, "attempts", name + ".json")));
   const firstAttempt = attempts("bad-handoff", "alpha-1");
+  assert.match(firstAttempt.messages[1].content, /Your exported interface in alpha.mjs:\ndeliver\(value\)/);
   assert.equal(firstAttempt.check.pass, true);
   assert.equal(firstAttempt.handoffCheck.pass, false);
   const retry = attempts("bad-handoff", "alpha-2").messages[1].content;
@@ -514,4 +517,36 @@ test("unmatched, ambiguous and overlapping repairs leave the retained failed sou
     assert.equal(new FactoryStore(fx.root).getEvidence(saved.artifactRef).source, "xxy");
     assert.equal(job.candidate, null);
   }
+});
+
+test("the planner corrects an example that observes a known-good module before its microtask", async t => {
+  const fx = fixture(t);
+  const referenceModule = path.join(fx.root, "queue.mjs");
+  fs.writeFileSync(referenceModule, "export function later(cb) { queueMicrotask(cb); } // private-reference-marker");
+  const examples = [
+    "let delivered = false; api.later(() => { delivered = true; }); assert.equal(delivered, true);",
+    "let delivered = false; api.later(() => { delivered = true; }); await Promise.resolve(); assert.equal(delivered, true);",
+  ];
+  let calls = 0;
+  const worker = client(async ({messages,responseSchema}) => {
+    assert.doesNotMatch(JSON.stringify(messages), /private-reference-marker/);
+    if (calls) {
+      assert.equal(responseSchema.name, "handoff_example");
+      assert.equal(JSON.parse(messages.at(-1).content).failedExample, examples[0]);
+      return {finish:"stop", content:JSON.stringify({handoffExample:examples[calls++]})};
+    }
+    const module = {id: "queue", brief:"Run the callback later", handoff:"later(cb)", dependsOn:[], handoffExample:examples[calls++]};
+    return { finish: "stop", content: JSON.stringify({modules:[module], sharedExample:{input:"callback",operation:"later(cb)",expected:"called"}}) };
+  });
+  // Run the two fixed, test-authored examples in real Node so this also checks the executable wrapper.
+  const verifier = async (dir, _cmd, _ms, options) => {
+    assert.deepEqual(fs.readdirSync(dir), ["queue.mjs"]);
+    assert.equal(options.shellSandbox, "docker");
+    assert.equal(options.shellNetwork, false);
+    const result = spawnSync(process.execPath, ["--test", options.readOnlyHostFiles[0]], { cwd:dir, encoding:"utf8" });
+    return {pass:result.status === 0, status:result.status === 0 ? "pass" : "fail", detail:result.stdout};
+  };
+  const plan = await proposeSwarmPlan({task:"Deliver asynchronously",referenceModule,worker,verifier});
+  assert.equal(calls,2);
+  assert.equal(plan.modules[0].handoffExample,examples[1]);
 });

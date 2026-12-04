@@ -121,6 +121,13 @@ can use `assert.deepEqual(api.locate("a🦊z", "🦊"), {start: 1, end: 2})`.
 For an asynchronous callback, check the values the caller actually receives.
 For independent instances, make calls on both before awaiting their results.
 
+If you already have a known-good standalone public module, pass its file to
+`swarm plan` with `--reference-module /path/to/loader.mjs`. Bantam runs the
+proposed example for that module against the reference in Docker. A failed
+example gets one focused correction and a second reference check. The rest
+of the proposed plan stays in place.
+Only the named file is mounted as the reference implementation.
+
 After the owner's public check passes, Bantam runs its example in a fresh
 Docker workspace with its actual dependencies. A failing example goes back to
 that owner. Dependent writers receive the passing example alongside the

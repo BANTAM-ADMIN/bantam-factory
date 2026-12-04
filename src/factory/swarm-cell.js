@@ -178,10 +178,17 @@ export async function localSwarmWorker(endpoint, signal) {
 }
 
 // A proposal declares interfaces. Test files and release authority belong to the operator.
-export async function proposeSwarmPlan({ task, sharedExample = null, endpoint = "http://127.0.0.1:8080", signal, worker }) {
+export async function proposeSwarmPlan({ task, sharedExample = null, referenceModule = null,
+  endpoint = "http://127.0.0.1:8080", signal, worker, verifier = runFactoryVerifier }) {
   if (typeof task !== "string" || !task.trim()) throw Error("supply a task for the swarm planner");
   if (sharedExample !== null && (typeof sharedExample !== "string" || !sharedExample.trim()))
     throw Error("shared example must describe an observable result");
+  let reference = null;
+  if (referenceModule !== null) {
+    if (typeof referenceModule !== "string" || !/^[a-z][a-z0-9-]*\.mjs$/.test(path.basename(referenceModule)))
+      throw Error("--reference-module must name a known-good standalone .mjs module");
+    reference = { id: path.basename(referenceModule, ".mjs"), source: fs.readFileSync(referenceModule, "utf8") };
+  }
   const client = worker ?? await localSwarmWorker(endpoint, signal);
   const string = { type: "string" };
   const moduleSchema = {
@@ -204,13 +211,51 @@ export async function proposeSwarmPlan({ task, sharedExample = null, endpoint = 
   ];
   for (let attempt = 0; attempt < 2; attempt++) {
     const reply = await client.generate({ messages, maxTokens: 4096, thinking: 1536, seed: 37 + attempt, signal, responseSchema });
+    let plan;
     try {
       if (reply.finish !== "stop") throw Error("swarm planner returned an incomplete proposal");
-      return assembleProposal(task, JSON.parse(reply.content), sharedExample);
+      plan = assembleProposal(task, JSON.parse(reply.content), sharedExample);
     } catch (error) {
       if (attempt === 1) throw error;
       messages.push({ role: "user", content: "Regenerate the complete proposal. Validation failed: " + error.message.slice(0, 240) });
+      continue;
     }
+    if (!reference) return plan;
+    const m = plan.modules.find(item => item.id === reference.id);
+    if (!m) {
+      const reason = "The plan must include the public reference module " + reference.id + ".mjs.";
+      if (attempt === 1) throw Error(reason);
+      messages.push({ role: "user", content: reason + " Regenerate the complete proposal." });
+      continue;
+    }
+    const checkExample = async example => {
+      const result = await checkSources(new Map([[m.id, reference.source]]), handoffTest(m.id, example),
+        verifier, os.tmpdir(), signal);
+      if (!result.pass && result.status !== "fail") throw Error("Reference example check could not complete: " + result.status);
+      return result;
+    };
+    const check = await checkExample(m.handoffExample);
+    if (check.pass) return plan;
+    const failure = parseTestFailures(check.detail ?? "")[0];
+    const observation = failure ? [failure.message, failure.expected && "expected: " + failure.expected,
+      failure.actual && "actual: " + failure.actual, ...(failure.diff ?? []).slice(0, 5)].filter(Boolean).join(" ").slice(0, 500) : "";
+    const repair = await client.generate({
+      messages: [
+        { role: "system", content: "Fix one JavaScript usage example that failed on an independently tested reference implementation. Return only a replacement handoffExample body. api is the module namespace and assert is node:assert/strict; both are already bound. Use api.exportName and assert a public result. Trace the operations in order; wait for queued work before observing it. Keep the existing public requirements and interface." },
+        { role: "user", content: JSON.stringify({ task, interface: m.handoff, sharedExample: plan.sharedExample,
+          failedExample: m.handoffExample, observedFailure: observation }) },
+      ],
+      maxTokens: 2048, thinking: 512, seed: 39, signal,
+      responseSchema: { name: "handoff_example", strict: true, schema: { type: "object", additionalProperties: false,
+        required: ["handoffExample"], properties: { handoffExample: string } } },
+    });
+    if (repair.finish !== "stop") throw Error("incomplete reference example repair for " + m.id);
+    const corrected = JSON.parse(repair.content)?.handoffExample;
+    validateHandoffExample(m.id, corrected);
+    if (!(await checkExample(corrected)).pass)
+      throw Error("The corrected public example for " + m.id + ".mjs still failed on the supplied reference.");
+    m.handoffExample = corrected;
+    return plan;
   }
 }
 
@@ -341,7 +386,11 @@ function promptFor(m, byId, feedback) {
   const parts = ["Assigned file: " + m.id + ".mjs", m.brief];
   if (m.requirements) parts.push("Original public requirements (implement the parts owned by this file):\n" + m.requirements);
   if (m.sharedExample) parts.push("Shared integration example (use the public requirements to resolve any discrepancy):\n" + m.sharedExample);
-  if (m.handoffExample) parts.push("Executable public example for your module (api is its exports):\n" + m.handoffExample);
+  if (m.handoffExample) {
+    if (m.handoff && !m.brief.includes(m.handoff))
+      parts.push("Your exported interface in " + m.id + ".mjs:\n" + m.handoff);
+    parts.push("Executable public example for your module (api is its exports):\n" + m.handoffExample);
+  }
   for (const id of m.deps) {
     const dependency = byId.get(id);
     parts.push("Approved sibling ./" + id + ".mjs\n" + (dependency.handoff ?? dependency.brief));
@@ -522,9 +571,10 @@ export async function runFactorySwarm({
   }
   async function runOwner(m) {
     const sources = dependencySources(m);
-    // A handoff is the operator's summary for downstream readers. Editing it
-    // changes the downstream request, while the owner's own assignment is identical.
-    const { handoff: _handoff, ...assignment } = m;
+    // Legacy plans use handoff as a downstream summary. Runnable examples
+    // bind the exporting worker to that same interface.
+    const { handoff, ...assignment } = m;
+    if (m.handoffExample && handoff && !m.brief.includes(handoff)) assignment.handoff = handoff;
     const interfaces = m.deps.map(id => {
       const dependency = byId.get(id);
       const contract = dependency.handoff ?? dependency.brief;

@@ -71,7 +71,7 @@ export async function runFactoryCommand(argv, {
   }
   const unknown = Object.keys(args).find((key) => !new Set([
     "_", "help", "json", "yes", "once", "codex", "factory-home", "at", "timeline", "output",
-    "workspace", "verify", "focused-verify", "handoff-file", "handoff-probe", "shared-example", "max-turns", "verify-timeout", "job-id", "think",
+    "workspace", "verify", "focused-verify", "handoff-file", "handoff-probe", "shared-example", "reference-module", "max-turns", "verify-timeout", "job-id", "think",
     "interval", "idle-after", "port",
     "cell", "public-verify", "editable", "diagnosis-turns", "mutation-turns", "rework-cycles",
     "model", "effort", "endpoint", "profile", "id", "order", "timeout",
@@ -94,7 +94,11 @@ export async function runFactoryCommand(argv, {
   if (subcommand === "swarm") {
     if (args._[2] === "plan" && args._.length === 4) {
       try {
-        const plan = await proposeSwarmPlan({ task: args._[3], sharedExample: args["shared-example"], endpoint: args.endpoint, signal });
+        const reference = args["reference-module"];
+        if (reference !== undefined && (typeof reference !== "string" || !reference.trim()))
+          throw Error("--reference-module requires a file path");
+        const plan = await proposeSwarmPlan({ task: args._[3], sharedExample: args["shared-example"],
+          referenceModule: reference ? path.resolve(cwd, reference) : null, endpoint: args.endpoint, signal, verifier });
         stdout.write(JSON.stringify(plan, null, 2) + "\n");
         return 0;
       } catch (error) { stderr.write("factory swarm plan: " + error.message + "\n"); return 2; }
@@ -877,7 +881,7 @@ export function factoryUsage() {
   return `bantam factory engineer <job-id> [--json]
 bantam factory claims [--verify] [--require C0..C6] [--ladder FILE] [--json]
 bantam factory build "<task>" --verify "<command>" [--cell general|keyed-lifecycle] [--think auto|always|off (general cell; default auto)] [--focused-verify "<command>"] [--handoff-file PATH [--handoff-probe CHECK.mjs]] [--public-verify "<command>"] [--codex --model sol|luna --effort LEVEL] [--workspace DIR] [--max-turns N] [--job-id ID] [--factory-home DIR] [--json]
-bantam factory swarm plan "<task>" [--shared-example TEXT] [--endpoint URL]
+bantam factory swarm plan "<task>" [--shared-example TEXT] [--reference-module FILE] [--endpoint URL]
 bantam factory swarm run <plan.json> [--slots N] [--endpoint URL] [--n-predict N] [--reuse-from JOB] [--job-id ID] [--factory-home DIR] [--json]
 bantam factory cohort run <fixture-dir> --yes [--id ID] [--model sol|luna] [--effort LEVEL] [--order native,bantam,factory] [--factory-home DIR] [--json]
 bantam factory cohort show <cohort-id> [--factory-home DIR] [--json]

@@ -17,6 +17,7 @@ export function renderReplHelp({ cols = 80, heading = (s) => s, command = (s) =>
       [':image [on|off]', 'Generate and edit images via Codex.'],
       [':eyes [auto|local|codex]', 'Choose which model reads images.'],
       [':usage [on|off|reset]', 'Show token and cost totals.'],
+      [':compact', 'Shorten chat history for the next request.'],
       [':max-turns [N]', 'Turns per request (this session).'],
       [':jev [on|off|status|ask]', 'Jev mode: live DiffusionGemma decisions + Jev API.'],
       [':rea [on|off|status]', 'REA add-on: reverse-engineering tools.'],

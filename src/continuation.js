@@ -49,22 +49,35 @@ export function extractNextStep(summary) {
   return step.slice(0, 240);
 }
 
+// Keep both ends of a long request (often the goal and the final constraints).
+function shortenField(value, limit) {
+  const text = String(value ?? "");
+  const half = Math.floor(limit / 2);
+  return text.length <= limit ? text : text.slice(0, half) + " … " + text.slice(-(limit - half - 3));
+}
+
 /**
  * Build every session request's task text. The thread is unconditional; only
  * the FRAMING differs: bare consent becomes an explicit continue instruction,
  * anything else is presented as the new request it is.
  */
-export function buildSessionTask({ request, sessionLog = [], maxHistoryChars = null }) {
+export function buildSessionTask({ request, sessionLog = [], maxHistoryChars = null, compactedThrough = 0 }) {
   const req = String(request ?? "").trim();
   if (!sessionLog.length) return req;
-  const recent = sessionLog.slice(-6)
-    .map((s) => `- you asked: "${s.request}" → I: ${s.summary}`).join("\n");
+  const start = Math.max(0, sessionLog.length - 6);
+  const recent = sessionLog.slice(start).map((s, i) => {
+    if (start + i < compactedThrough) return `- you asked: "${shortenField(s.request, 400)}" → I: ${shortenField(s.summary, 300)}`;
+    return `- you asked: "${s.request}" → I: ${s.summary}`;
+  }).join("\n");
   const last = sessionLog[sessionLog.length - 1];
   const lastReport = last.fullSummary ?? last.summary ?? "";
-  const lastTurns = Array.isArray(last.turns) ? last.turns.slice(-12) : [];
+  const lastCompacted = sessionLog.length <= compactedThrough;
+  const lastTurns = !lastCompacted && Array.isArray(last.turns) ? last.turns.slice(-12) : [];
+  const next = lastCompacted && extractNextStep(lastReport);
   const parts = [
     `Session so far (context only; the workspace already reflects this work):\n${recent}`,
-    lastReport ? `Your last report, in full:\n${lastReport}` : "",
+    !lastCompacted && lastReport ? `Your last report, in full:\n${lastReport}` : "",
+    next ? `Proposed next step: ${next}` : "",
   ];
   if (lastTurns.length) {
     const transcript = lastTurns

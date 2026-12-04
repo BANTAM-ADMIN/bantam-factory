@@ -43,7 +43,12 @@ const REASONING_EFFORT_TEXT = {
   low: "Reasoning effort is set to low. Keep your thinking brief and focused, moving directly to the conclusion without unnecessary elaboration.",
 };
 
-export function systemPrompt({ actionFeatures = [], maxTurns = null, sandboxedShell = true, outputTokenCap = null, reasoningEffort = null, compactRules, diffusionTools = false } = {}) {
+export function systemPrompt({ actionFeatures = [], maxTurns = null, sandboxedShell = true, outputTokenCap = null, reasoningEffort = null, compactRules, diffusionTools = false, nativeTools = false } = {}) {
+  if (nativeTools) {
+    return 'You are Bantam, a coding assistant. Inspect the workspace, make the requested changes, and verify them with the available functions. Group independent reads when useful. Submit one mutation at a time. Use done with a factual summary when the task is complete. Check the requirements beyond the visible examples. Distinguish stated behavior from assumptions.'
+      + (sandboxedShell ? ' Shell commands run in fresh offline sandboxes. Workspace files persist between calls.' : '')
+      + (Number.isSafeInteger(maxTurns) && maxTurns > 0 ? ` You have ${maxTurns} tool turns.` : '');
+  }
   if (diffusionTools) {
     // Jev receives the legal choices at selection time; the CPU owns JSON,
     // schema validation and tool dispatch. Do not teach that wire format twice.
@@ -459,7 +464,7 @@ export const FROZEN_STABLE_END = Symbol.for("bantam.frozenStableEnd");
 
 export function buildPrompt({
   compactRules,
-  diffusionTools = false,
+  diffusionTools = false, nativeTools = false,
   readObservationMaxChars = OBS_MAX,
   fullReadContext = false,
   maxTurns = null,
@@ -557,7 +562,7 @@ export function buildPrompt({
   // Extension mode intentionally drops volatile tail reanchors. The reasoning
   // scope is run-stable, so keep it in the system prefix on both rails.
   const decisionContext = thinkEnabled ? `\n\n${ACTION_DECISION_CONTEXT}` : "";
-  let p = `${template.open("system")}${systemFlag}${systemPrompt({ actionFeatures, maxTurns, sandboxedShell, outputTokenCap, reasoningEffort, compactRules, diffusionTools })}${decisionContext}${interactiveNote}${profileBlock}\n${template.systemClose?.(thinkEnabled) ?? template.close}`;
+  let p = `${template.open("system", thinkEnabled)}${systemFlag}${systemPrompt({ actionFeatures, maxTurns, sandboxedShell, outputTokenCap, reasoningEffort, compactRules, diffusionTools, nativeTools })}${decisionContext}${interactiveNote}${profileBlock}\n${template.systemClose?.(thinkEnabled) ?? template.close}`;
   const planBlock = planText ? `\n\n${scrub(planText)}` : "";
   const skillsBlock = skillsText ? `\n\n${scrub(skillsText)}` : "";
   const toolsBlock = toolsText && !diffusionTools ? `\n\n${scrub(toolsText)}` : "";

@@ -81,6 +81,8 @@ export async function runFactoryCodingCell({
   task,
   verificationScript,
   focusedVerificationScript = null,
+  handoffFile = null,
+  handoffProbe = null,
   copyPreservationStation = process.env.BANTAM_COPY_PRESERVATION_STATION ?? 'auto',
   probeEnabled = process.env.BANTAM_PROBE === undefined
     ? true : /^(?:1|true|yes|on)$/i.test(String(process.env.BANTAM_PROBE)),
@@ -103,6 +105,25 @@ export async function runFactoryCodingCell({
   const finalVerifier = requireString(verificationScript, "factory verification command");
   if (typeof runAgentFn !== "function") throw new TypeError("factory runAgentFn must be a function");
   if (typeof verifier !== "function") throw new TypeError("factory verifier must be a function");
+  if (handoffFile !== null) {
+    if (typeof handoffFile !== "string" || !handoffFile.trim() || path.isAbsolute(handoffFile)
+        || handoffFile.split(/[\\/]/).includes("..") || path.normalize(handoffFile) === ".")
+      throw new Error("--handoff-file must name a file relative to the workspace");
+    if (!optionalString(focusedVerificationScript) || focusedVerificationScript.trim() === finalVerifier)
+      throw new Error("--handoff-file requires a focused check and a separate final verifier");
+    handoffFile = path.normalize(handoffFile);
+  }
+  let operatorProbe = null;
+  if (handoffProbe !== null) {
+    if (!handoffFile || typeof handoffProbe !== "string" || !/^[a-zA-Z0-9_./-]+\.(?:[cm]?js)$/.test(handoffProbe)
+        || path.isAbsolute(handoffProbe) || handoffProbe.split("/").includes(".."))
+      throw new Error("--handoff-probe requires --handoff-file and a relative JavaScript check path");
+    if (path.normalize(handoffProbe) === handoffFile) throw new Error("handoff probe and deliverable must be different files");
+    const full = fs.realpathSync(path.join(source, handoffProbe));
+    if (!full.startsWith(fs.realpathSync(source) + path.sep) || !fs.statSync(full).isFile())
+      throw new Error("handoff probe must be a file in the supplied workspace");
+    operatorProbe = { path: path.normalize(handoffProbe), sha256: crypto.createHash("sha256").update(fs.readFileSync(full)).digest("hex") };
+  }
   const factoryRoot = path.resolve(root ?? path.join(source, ".bantam", "factory"));
   const id = jobId === null ? makeJobId() : requireId(jobId, "factory job id");
   const jobDirectory = path.join(factoryRoot, "jobs", id);
@@ -156,6 +177,8 @@ export async function runFactoryCodingCell({
           // the same old suite as evidence for an untested review finding.
           verificationScript: optionalString(focusedVerificationScript) ?? finalVerifier,
           assertionGrounding: true,
+          factoryHandoffFile: handoffFile,
+          factoryHandoffProbe: operatorProbe,
           copyPreservationStation,
           probeEnabled,
           verificationTimeoutMs,
@@ -220,6 +243,8 @@ export async function runFactoryCodingCell({
       storeRoot,
       routeRef: route.ref,
       task: request,
+      ...(handoffFile ? { handoffFile } : {}),
+      ...(operatorProbe ? { handoffProbe: operatorProbe } : {}),
       verification: { focused: optionalString(focusedVerificationScript), final: finalVerifier, timeoutMs: verificationTimeoutMs },
       baseline,
       candidate,
@@ -402,6 +427,8 @@ function compactAgentResult(result) {
   if (!result) return null;
   return {
     reachedDone: Boolean(result.reachedDone),
+    ...(result.turns?.at?.(-1)?.actionSource === "factory-supervisor" && result.turns.at(-1).doneAccepted
+      ? { submittedBy: "factory-supervisor" } : {}),
     interrupted: Boolean(result.interrupted),
     blocked: Boolean(result.blocked),
     modelFailure: result.modelFailure ?? null,

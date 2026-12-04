@@ -334,7 +334,7 @@ export function stateAuditEngagement(action, {
     // verification command in one shell action. The passing suite verdict
     // must not hide the probe from the state audit; stateAuditProbePassed
     // independently rejects failed, duplicate, and unchanged broad commands.
-    if (isInlineEvalProbe(action.c)) return true;
+    if (isInlineEvalProbe(action.c) || isFocusedTestCommand(action.c)) return true;
     return verificationVerdict({ action, observation }) === null;
   }
   return false;
@@ -355,6 +355,7 @@ export function stateAuditProbePassed(action, {
   configuredVerification = null,
   triggerCommand = null,
   task = "",
+  operatorProbeSource = null,
 } = {}) {
   if (action?.a !== "shell" || duplicate || blocked) return false;
   const command = normalizeCommand(action.c);
@@ -372,6 +373,9 @@ export function stateAuditProbePassed(action, {
     && exitMatches.every((match) => Number(match[1]) === 0);
   if (!exitedCleanly) return false;
 
+  if (typeof operatorProbeSource === "string") {
+    return hasSemanticAssertion(operatorProbeSource) && probeCoversTaskObligations(operatorProbeSource, task);
+  }
   if (isInlineEvalProbe(command)) {
     return hasSemanticAssertion(command) && probeCoversTaskObligations(command, task);
   }

@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
+import {createHash} from 'node:crypto';
 import path from 'node:path';
 import {runAgent} from '../src/agent.js';
 import {buildArtifact} from '../src/artifact.js';
@@ -156,4 +157,60 @@ test('wall reserve grants the real agent a closing action while ordinary turns r
   assert.equal(result.reachedDone,true,result.turns.at(-1).observation);
   assert.equal(result.turns.at(-1).doneAccepted,true);
   assert.ok(events.some(e => e.type === 'terminal_closure' && e.phase === 'used'));
+});
+
+test('bounded Factory submission uses measured current evidence and runs the ordinary done checks', async t => {
+  const { result, events, requests } = await run(fixture(t), [WRITE, VERIFY], {
+    maxTurns: 3, factoryHandoffFile: 'src/value.js',
+  });
+  assert.equal(result.reachedDone, true);
+  assert.ok(requests.length <= 2);
+  assert.equal(events.filter(e => e.type === 'factory_handoff').length, 1);
+  assert.equal(result.turns.at(-1).actionSource, 'factory-supervisor');
+  assert.equal(result.turns.at(-1).doneAccepted, true);
+});
+
+test('a passing check on a different output cannot submit an unedited Factory deliverable', async t => {
+  const { result, events } = await run(fixture(t), [WRITE, VERIFY], {
+    factoryHandoffFile: 'test/value.test.js',
+  });
+  assert.equal(result.reachedDone, false);
+  assert.equal(events.some(e => e.type === 'factory_handoff'), false);
+});
+
+test("passing on the last worker turn can submit the same tree without another generation", async t => {
+  const { result, events, requests } = await run(fixture(t), [WRITE, VERIFY], {
+    maxTurns: 2, factoryHandoffFile: "src/value.js", autoVerify: false,
+  });
+  assert.equal(result.reachedDone, true);
+  assert.ok(requests.length <= 2);
+  assert.equal(events.filter(e => e.type === "factory_handoff").length, 1);
+});
+
+test('an outstanding state audit receives the operator probe before supervisor submission', async t => {
+  const workspace = fixture(t);
+  const source = "import assert from 'node:assert/strict'; import {value} from './src/value.js'; assert.equal(value(), 7);";
+  fs.writeFileSync(path.join(workspace, 'orders.mjs'), source);
+  const { events, result } = await run(workspace, [WRITE, VERIFY], {
+    maxTurns: 6, factoryHandoffFile: 'src/value.js',
+    factoryHandoffProbe: {path: 'orders.mjs', sha256: createHash('sha256').update(source).digest('hex')},
+    completionAudit: true, stateAudit: 'on', planAudit: 'off', contractStateAudit: 'off',
+  });
+  const ordered = events.filter(event => ['factory_handoff_probe','factory_handoff'].includes(event.type));
+  assert.deepEqual(ordered.map(event => event.type), ['factory_handoff_probe','factory_handoff']);
+  assert.equal(result.reachedDone, true);
+});
+
+test('a compound green command and a focused probe still need a standalone project check', async t => {
+  const workspace = fixture(t);
+  const source = "import assert from 'node:assert/strict'; import {value} from './src/value.js'; assert.equal(value(), 7);";
+  fs.writeFileSync(path.join(workspace, 'orders.mjs'), source);
+  const { events, result } = await run(workspace, [WRITE, {a: 'shell', c: 'npm test && echo complete'}], {
+    maxTurns: 12, factoryHandoffFile: 'src/value.js', factoryHandoffProbe: {
+      path: 'orders.mjs', sha256: createHash('sha256').update(source).digest('hex'),
+    }, completionAudit: true, stateAudit: 'on', planAudit: 'off', contractStateAudit: 'off',
+  });
+  const actions = events.filter(e => e.type.startsWith('factory_handoff')).map(e => e.type);
+  assert.deepEqual(actions, ['factory_handoff_probe','factory_handoff_verification','factory_handoff']);
+  assert.equal(result.reachedDone, true);
 });

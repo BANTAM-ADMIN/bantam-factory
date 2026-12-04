@@ -65,24 +65,32 @@ function measured(entry,{generation,configuredCommand,workspace}){
     failureSites:(Array.isArray(p.failureSites)?p.failureSites:[]).filter(v=>record(v)
       && typeof v.file==='string' && v.file.length<=2048 && !/[\x00-\x1f\x7f]/.test(v.file)
       && integer(v.line) && v.line>0).slice(0,4),
+    failureMessages:(Array.isArray(p.failureMessages)?p.failureMessages:[]).slice(0,8)
+      .filter(v=>record(v)&&typeof v.name==='string'&&typeof v.message==='string'),
     failingTests:(Array.isArray(p.failingTests)?p.failingTests:[]).filter(v=>typeof v==='string').slice(0,4)
       .map(v=>v.replace(/[\x00-\x1f\x7f]/g,' ').slice(0,160))};
 }
 
 // Advisory current state only. A different green program does not retire this
 // failure; a changed generation requires new evidence, not a claim of success.
-export function currentConfiguredFailure(turns=[],{generation,configuredCommand,workspace}={}){
+export function latestConfiguredResult(turns=[],{generation,configuredCommand,workspace}={}){
   if(!Array.isArray(turns)||!integer(generation)||!command(configuredCommand)
     ||typeof workspace!=='string'||!workspace.startsWith('/')||/[\0\r\n]/.test(workspace))return null;
   const settings={generation,configuredCommand:configuredCommand.trim(),workspace};
-  let failure=null;
+  let result=null;
   for(let index=Math.max(0,turns.length-128);index<turns.length;index++){
     for(const entry of verificationExecutionEntries(turns[index],index)){
       const p=measured(entry,settings);if(!p)continue;
-      if(p.status==='pass')failure=null;
-      else{const {status,...fields}=p;failure={...fields,turn:index};}
+      result={...p,turn:index};
     }
   }
+  return result;
+}
+
+export function currentConfiguredFailure(turns, options){
+  const result=latestConfiguredResult(turns, options);
+  if(result?.status!=='fail')return null;
+  const {status,...failure}=result;
   return failure;
 }
 
@@ -108,6 +116,13 @@ export function verificationFailureContext(failure,{facts=[],readSource,workspac
     ? ` The check entrypoint ${quoted(pendingEntrypoint,320).text} was absent from the supplied starter and is still missing. Build the current milestone and its meaningful checks from the requirements. Repeating this command before its entrypoint exists cannot validate the implementation. The failed receipt remains recorded; completion still requires the configured verifier to pass.`
     : ' A new working hypothesis is not execution evidence. Inspect the actual failing API call and operand in the current source; a retyped helper or print-only probe is not the failing program. Repair a demonstrated source or fixture defect, then run the configured verifier directly. Unrelated green checks cannot settle this failure. This is observed execution state, not an oracle or permission to finish.';
   let remaining=2400-text.length-instruction.length;
+  const messages=(Array.isArray(failure.failureMessages)?failure.failureMessages:[]).slice(0,8)
+    .filter(item=>record(item)&&typeof item.name==="string"&&typeof item.message==="string");
+  for(const item of messages){
+    const line='\nFailed check '+quoted(item.name,100).text+' — '+quoted(item.message,120).text+'.';
+    if(line.length>remaining)break;
+    text+=line;remaining-=line.length;
+  }
   // Bind the current failure to the actual stack location before adding
   // hypotheses. A nearby passing assertion is not a reproduction of this one.
   for(const site of (Array.isArray(failure.failureSites)?failure.failureSites:[]).slice(0,2)){
@@ -142,6 +157,7 @@ export function verificationFailureContext(failure,{facts=[],readSource,workspac
   const names=(Array.isArray(failure.failingTests)?failure.failingTests:[]).filter(v=>typeof v==='string').slice(0,3)
     .map(v=>quoted(v,180).text);
   for(const name of names){
+    if (messages.some(item=>quoted(item.name,180).text===name))continue;
     const rendered=` Failing case: ${name}.`;
     if(rendered.length>remaining)break;text+=rendered;remaining-=rendered.length;
   }

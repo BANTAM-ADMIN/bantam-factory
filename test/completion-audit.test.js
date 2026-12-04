@@ -10,6 +10,7 @@ import {
   completionAuditReanchor,
   extractMissingEnvironmentVariables,
   stateAuditEngagement,
+  stateAuditProbePassed,
   taskExplicitSpecDocumentPaths,
 } from "../src/completion-audit.js";
 
@@ -264,4 +265,14 @@ describe("completion audit", () => {
       { observation: "# pass 1\n# fail 0\nexit 0" },
     ), false);
   });
+});
+
+it("a pinned operator check must exercise the required behavior and finish successfully", () => {
+  const action = { a: "shell", c: "node --test ./orders.mjs" };
+  const options = { task: "invalidate a key while an older completion is pending", observation: "exit 0",
+    configuredVerification: "node --test public.test.mjs", operatorProbeSource: "cache.invalidate(key); assert.equal(await first, expected);" };
+  assert.equal(stateAuditProbePassed(action, options), true);
+  assert.equal(stateAuditProbePassed(action, { ...options, observation: "exit 1" }), false);
+  assert.equal(stateAuditProbePassed(action, { ...options, operatorProbeSource: "assert.equal(1, 1)" }), false);
+  assert.equal(stateAuditProbePassed(action, { ...options, configuredVerification: action.c }), false);
 });

@@ -543,7 +543,9 @@ test("the planner corrects an example that observes a known-good module before i
     assert.deepEqual(fs.readdirSync(dir), ["queue.mjs"]);
     assert.equal(options.shellSandbox, "docker");
     assert.equal(options.shellNetwork, false);
-    const result = spawnSync(process.execPath, ["--test", options.readOnlyHostFiles[0]], { cwd:dir, encoding:"utf8" });
+    const env = { ...process.env };
+    delete env.NODE_TEST_CONTEXT;
+    const result = spawnSync(process.execPath, ["--test", options.readOnlyHostFiles[0]], { cwd:dir, encoding:"utf8", env });
     return {pass:result.status === 0, status:result.status === 0 ? "pass" : "fail", detail:result.stdout};
   };
   const plan = await proposeSwarmPlan({task:"Deliver asynchronously",referenceModule,worker,verifier});

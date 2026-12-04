@@ -3147,6 +3147,21 @@ async function runAgentCore({
         onEvent({ type: "factory_handoff_probe", generation: workspaceEditGeneration, path: factoryHandoffProbe.path });
       }
     }
+    // A compound worker command is not a standalone project receipt. When a
+    // pinned probe passes first, run the configured check before judging coverage.
+    const previousTurn = turns.at(-1);
+    const previousEvidence = previousTurn?.verificationEvidence;
+    if (!action && !factoryClosingTurn && factoryHandoffProbe && !configuredResult && !assertionRecoveryNote
+        && !pendingExternalChanges.size && legalTurnVerbs.includes("shell")
+        && previousTurn?.actionSource === "factory-supervisor" && previousTurn.action?.a === "shell"
+        && previousTurn.action.c === "node --test ./" + factoryHandoffProbe.path
+        && previousEvidence?.generation === workspaceEditGeneration && previousEvidence.status === "pass"
+        && previousTurn.shellExecution?.exitCode === 0 && !previousTurn.shellExecution.invalidated
+        && !auditRecovery?.needsFocused) {
+      action = { a: "shell", c: verificationScript };
+      onEvent({ type: "factory_handoff_verification", generation: workspaceEditGeneration, command: verificationScript });
+    }
+    const supervisorAction = action !== null;
     if (action) lastPromptForTurn = null; // the supervisor did not request a model action
     for (let attempt = 0; !action && attempt <= (terminalClosureTurn ? 0 : maxInvalidPerTurn); attempt++) {
       const outputSlot = outputCheckpoints.begin({ turn: turns.length, attempt });
@@ -3919,13 +3934,13 @@ async function runAgentCore({
     // Carry the turn's prompt on the event when capture is on, so the crash
     // CHECKPOINT (the artifact every killed run leaves behind) is replayable
     // too — not just cleanly-finished runs.
-    const modelCallIndex = !supervisorHandoff && !supervisorProbe && Number.isInteger(model?.lastRequestRecord?.index)
+    const modelCallIndex = !supervisorAction && Number.isInteger(model?.lastRequestRecord?.index)
       ? model.lastRequestRecord.index
       : null;
     const actionEvent = {
       type: "action",
       action,
-      ...(supervisorHandoff || supervisorProbe ? { actionSource: "factory-supervisor" } : {}),
+      ...(supervisorAction ? { actionSource: "factory-supervisor" } : {}),
       ...(nativeToolRecipient ? { nativeToolRecipient } : {}),
       ...(editConfirmation ? { editConfirmation } : {}),
       rawOutput,
@@ -7543,7 +7558,7 @@ async function runAgentCore({
       ...(nativeToolRecipient ? { nativeToolRecipient } : {}),
       action,
       parsedAction: action,
-      ...(supervisorHandoff || supervisorProbe ? { actionSource: "factory-supervisor" } : {}),
+      ...(supervisorAction ? { actionSource: "factory-supervisor" } : {}),
       ...(action.a === "done" ? { doneAccepted: Boolean(result.done && !result.controllerStop) } : {}),
       ...(result.controllerStop ? { controllerStop: result.controllerStop } : {}),
       ...(savePrompts ? { prompt: lastPromptForTurn } : {}),

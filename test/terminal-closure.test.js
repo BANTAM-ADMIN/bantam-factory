@@ -200,3 +200,17 @@ test('an outstanding state audit receives the operator probe before supervisor s
   assert.deepEqual(ordered.map(event => event.type), ['factory_handoff_probe','factory_handoff']);
   assert.equal(result.reachedDone, true);
 });
+
+test('a compound green command and a focused probe still need a standalone project check', async t => {
+  const workspace = fixture(t);
+  const source = "import assert from 'node:assert/strict'; import {value} from './src/value.js'; assert.equal(value(), 7);";
+  fs.writeFileSync(path.join(workspace, 'orders.mjs'), source);
+  const { events, result } = await run(workspace, [WRITE, {a: 'shell', c: 'npm test && echo complete'}], {
+    maxTurns: 12, factoryHandoffFile: 'src/value.js', factoryHandoffProbe: {
+      path: 'orders.mjs', sha256: createHash('sha256').update(source).digest('hex'),
+    }, completionAudit: true, stateAudit: 'on', planAudit: 'off', contractStateAudit: 'off',
+  });
+  const actions = events.filter(e => e.type.startsWith('factory_handoff')).map(e => e.type);
+  assert.deepEqual(actions, ['factory_handoff_probe','factory_handoff_verification','factory_handoff']);
+  assert.equal(result.reachedDone, true);
+});

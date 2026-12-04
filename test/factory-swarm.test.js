@@ -107,6 +107,39 @@ test("cutoff starts a larger fresh attempt while failed public assertions carry 
   assert.equal(prompts.beta[1].maxTokens, 990);
 });
 
+test("a public repair prompt names independent failures even when only the last prints an assertion stack", async (t) => {
+  const fx = fixture(t);
+  const calls = [];
+  const worker = client(async (call) => {
+    calls.push(call);
+    return reply(owner(call));
+  });
+  const detail = [
+    "not ok 1 - settle the waiting caller",
+    "  error: 'original promise timed out'",
+    "not ok 2 - keep old callers after invalidation",
+    "  error: 'old generation timed out'",
+    "not ok 3 - preserve batch order",
+    "  error: 'unexpected key order'",
+    "  name: 'AssertionError'",
+  ].join("\n");
+  let rejected = false;
+  const verifier = async (_dir, _cmd, _ms, opts) => {
+    if (checkName(opts) === "alpha" && !rejected) {
+      rejected = true;
+      return { ...failed, detail };
+    }
+    return passed;
+  };
+  const job = await runFactorySwarm({ ...fx, worker, verifier, jobId: "multi-failure" });
+  assert.equal(job.status, "released");
+  const repair = calls.filter((call) => owner(call) === "alpha")[1].messages[1].content;
+  for (const fact of ["original promise timed out", "old generation timed out", "preserve batch order"]) {
+    assert.ok(repair.includes(fact), fact);
+  }
+  assert.doesNotMatch(repair, /hidden final sentinel/);
+});
+
 test("a held run keeps passing owners and reuses them in a new traveler", async (t) => {
   const fx = fixture(t);
   const verifier = async () => passed;

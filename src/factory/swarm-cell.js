@@ -148,6 +148,27 @@ function decode(reply) {
 }
 
 function diagnosis(detail) {
+  // Account for each named public failure before allocating space to one stack.
+  // A later assertion can otherwise crowd earlier timeouts out of the retry.
+  const failures = parseTestFailures(detail);
+  const named = failures.filter((failure) => !failure.name.startsWith("/"));
+  if (named.length) {
+    const visible = named.slice(0, 8);
+    const summary = visible
+      .map((failure) => {
+        const message =
+          failure.message && failure.message !== "test failed" ? " — " + failure.message.slice(0, 140) : "";
+        return "- " + failure.name.slice(0, 140) + message;
+      })
+      .join("\n");
+    const extra =
+      named.length > visible.length ? "\nAdditional failed checks: " + (named.length - visible.length) : "";
+    const excerpt = named
+      .find((failure) => failure.diff?.length)
+      ?.diff?.slice(0, 8)
+      .join("\n");
+    return [summary + extra, excerpt].filter(Boolean).join("\n").slice(0, 2400);
+  }
   const lines = detail.split("\n");
   // Node often prints assertion details or custom checker output before its TAP
   // "not ok" line. Keep the preceding diagnostic when assembling a repair prompt.
@@ -494,7 +515,7 @@ export async function runFactorySwarm({
     result.finalVerification = check;
     if (!check.pass) {
       fail(attempt, check);
-      const failures = parseTestFailures(check.detail ?? "").map(test => test.name);
+      const failures = parseTestFailures(check.detail ?? "").map((test) => test.name);
       result.failedReleaseChecks = failures;
       const summary = failures.slice(0, 4).join(" / ");
       const rest = failures.length > 4 ? " (+" + (failures.length - 4) + " more)" : "";

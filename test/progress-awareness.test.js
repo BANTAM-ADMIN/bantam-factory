@@ -1,7 +1,38 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { classifyProgress, progressGateRejection } from "../src/progress-awareness.js";
+import { limitedVerificationCheck, vacuousRecoveryAssertion, classifyProgress, outputOnlyRecoveryCheck, progressGateRejection } from "../src/progress-awareness.js";
+
+it("distinguishes a file check and a circular recovery check from independent validation", () => {
+  const task = "Recover observations from samples.bin and create result.csv";
+  const check = limitedVerificationCheck("test -s result.csv", task, ["result.csv"]);
+  assert.deepEqual(check.sources, ["samples.bin"]);
+  assert.match(check.message, /checks only whether result.csv is nonempty/);
+  assert.equal(outputOnlyRecoveryCheck("test -s result.csv", check), true);
+  assert.equal(outputOnlyRecoveryCheck("test -s result.csv && python verify_refs.py", check), false);
+  assert.equal(outputOnlyRecoveryCheck("assert list(csv.reader(open('result.csv'))) == guessed", check), true);
+  assert.equal(outputOnlyRecoveryCheck("assert list(csv.reader(open('result.csv'))) == reference('samples.bin')", check), false);
+  assert.equal(outputOnlyRecoveryCheck("python /tmp/test_reference.py", check), false);
+  assert.equal(limitedVerificationCheck("test -s result.csv && python check_rows.py", task, ["result.csv"]), null);
+  assert.deepEqual(limitedVerificationCheck("test -f report.json", "Generate report.json", ["report.json"]).sources, []);
+  assert.match(limitedVerificationCheck('python -B -c "from mymodule import run"', "", []).message, /checks only that/);
+  assert.equal(limitedVerificationCheck('python -B -c "from mymodule import run; assert run()"', "", []), null);
+});
+
+it("allows a direct focused Python check after the progress threshold", () => {
+  const stalled = { progresslessTurns: 12, hasAuthoredWork: true };
+  for (const c of ["PYTHONPATH=$PWD python -B /tmp/test_run.py",
+    'python -B -c "from example import f; assert f(1) == 2"']) {
+    const action = { a: "shell", c };
+    assert.equal(progressGateRejection(action, stalled), null);
+    assert.equal(classifyProgress(action, "", { workspaceChangedSinceVerification: false }).progress, false);
+  }
+  const probe = { a: "shell", c: "python -B - <<'PY'\nprint(1)\nPY" };
+  assert.equal(progressGateRejection(probe, stalled), null);
+  assert.equal(classifyProgress(probe, "").progress, false);
+  assert.equal(classifyProgress({ a: "shell", c: 'python -B -c "from example import f"' }, "").progress, false);
+  assert.ok(progressGateRejection({ a: "shell", c: 'echo "python -B /tmp/test_run.py"' }, stalled));
+});
 
 // Recorded specimen: keyed-task-pool, local 27B, 2026-07-30, round-03.
 // The public suite went green at turn 7. The model tried done at turn 13, was
@@ -84,4 +115,14 @@ describe("anti-spiral reachability in a read/test loop", () => {
     assert.ok(gateFiredAt !== null, "the gate must become reachable");
     assert.ok(gateFiredAt < 12, `should fire early in the spin, fired at turn ${gateFiredAt}`);
   });
+});
+
+it("a recovery check cannot certify a branch with an unconditional Python assertion", () => {
+  const check = { sources: ["archive.dat"] };
+  const script = body => "python3 -B - <<'PY'\n" + body + "\nPY";
+  assert.match(vacuousRecoveryAssertion(script("raw = b''\nassert raw == b'x' or True"), check), /line 2 always succeeds/);
+  assert.equal(vacuousRecoveryAssertion(script("raw = b''\nassert raw or True == False"), check), null);
+  assert.equal(vacuousRecoveryAssertion(script("assert 'or True' in 'or True'"), check), null);
+  assert.equal(vacuousRecoveryAssertion(script("# assert False or True\nassert 1 == 1"), check), null);
+  assert.equal(vacuousRecoveryAssertion(script("assert False or True"), {sources: []}), null);
 });

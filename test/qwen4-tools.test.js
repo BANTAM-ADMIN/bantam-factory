@@ -8,6 +8,16 @@ const verbs = ['list_dir','read_file','write_file','shell','inspect','done'];
 const prompt = '<|im_start|>system\nReasoning effort is set to off.<|im_end|>\n<|im_start|>system\nHonor local instructions.<|im_end|>\n<|im_start|>user\nTask: read x<|im_end|>\n<|im_start|>assistant\n<think></think>{"a":"read_file","p":"x"}<|im_end|>\n<|im_start|>user\n<observation>\nx contains data\n</observation><|im_end|>\n<|im_start|>user\nNew user instruction.<|im_end|>\n<|im_start|>assistant\n<think></think>';
 const reply = (...calls) => ({choices:[{message:{tool_calls:calls.map(([name,args])=>({function:{name,arguments:JSON.stringify(args)}}))},finish_reason:'tool_calls'}]});
 
+test('directory listings accept the native empty-root spelling while file paths stay required', () => {
+  const tools = qwen4Tools(verbs);
+  assert.equal(tools[0].function.parameters.properties.path.minLength, 1);
+  assert.match(tools[0].function.parameters.properties.path.description, /workspace root/);
+  assert.deepEqual(parseAction(qwen4ToolAction(reply(['list_dir', { path: '' }]), verbs)).action, { a: 'list_dir', p: '.' });
+  const nested = reply(['inspect', { ops: [{ action: 'list_dir', path: '' }, { action: 'read_file', path: 'a' }] }]);
+  assert.equal(parseAction(qwen4ToolAction(nested, verbs)).action.ops[0].p, '.');
+  assert.equal(parseAction(qwen4ToolAction(reply(['read_file', { path: '' }]), verbs)).ok, false);
+});
+
 test('native messages preserve user steering and bind an observation to its actual function call', () => {
   const m=qwen4ToolMessages(prompt);
   assert.deepEqual(m.map(x=>x.role),['system','user','assistant','tool','user']);

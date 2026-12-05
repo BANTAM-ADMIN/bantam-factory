@@ -53,6 +53,14 @@ test("a submodule import reports its top-level package", async (t) => {
   assert.match(out, /pip install scipy/, "scipy.optimize -> scipy");
 });
 
+test("an import error for a workspace module points the scratch test back to the project", async (t) => {
+  const exec = mkExec(t);
+  fs.writeFileSync(path.join(exec.workspace, "worker.py"), "");
+  const { observation } = await exec.execute({ a: "shell", c: `echo "ModuleNotFoundError: No module named 'worker'"` });
+  assert.match(observation, /worker\.py.*PYTHONPATH/s);
+  assert.doesNotMatch(observation, /pip install/);
+});
+
 test("no steer when imports succeed", async (t) => {
   const out = await shell(t, "fine");
   assert.doesNotMatch(out, /\[module-missing\]/);

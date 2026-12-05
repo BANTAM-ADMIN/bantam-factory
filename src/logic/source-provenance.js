@@ -182,7 +182,7 @@ function observedScalar(line) {
   return value;
 }
 
-function extractNamedDataPaths(text) {
+export function extractNamedDataPaths(text) {
   const out = [];
   for (const match of String(text ?? "").matchAll(DATA_FILE_RE)) {
     const candidate = cleanPath(match[1]);

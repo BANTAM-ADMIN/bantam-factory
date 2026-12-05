@@ -24,7 +24,9 @@ function parameters(fields, verb, allowed) {
     } else if (field.type === 'recordArray') {
       schema = { type: 'array', minItems: field.minItems, maxItems: field.maxItems, items: parameters(field.fields, verb, allowed) };
     } else {
-      schema = field.type === 'positiveInteger' ? { type: 'integer', minimum: 1 } : { type: 'string' };
+      schema = field.type === 'positiveInteger' ? { type: 'integer', minimum: 1 }
+        : { type: 'string', ...(field.allowEmpty ? {} : { minLength: 1 }) };
+      if (verb === 'list_dir' && field.key === 'p') schema.description = 'Use "." to list the workspace root.';
     }
     properties[name] = schema;
     if (!field.optional) required.push(name);
@@ -38,7 +40,7 @@ function translateFields(fields, source, verb, toNative) {
     const name = fieldName(field.key, verb);
     const value = source[toNative ? field.key : name];
     if (value === undefined) continue;
-    let result = value;
+    let result = !toNative && verb === 'list_dir' && field.key === 'p' && value === '' ? '.' : value;
     if (Array.isArray(value) && field.type === 'recordArray') {
       result = value.map(record => translateFields(field.fields, record, verb, toNative));
     } else if (Array.isArray(value) && field.type === 'actionArray') {

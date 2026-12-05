@@ -32,3 +32,9 @@ test("pluralises so the message reads correctly for several files", () => {
   assert.match(n.text, /x\.csv, y\.csv do not exist yet/);
   assert.deepEqual(n.paths, ["x.csv", "y.csv"]);
 });
+
+test("source recovery notices ask for supported records even before a draft exists", () => {
+  const notice = deliverableNotice({ missing: ["output.csv"], evidenceSources: ["records.bin"], turnsUsed: 8 });
+  assert.match(notice.text, /observed values from records\.bin/);
+  assert.doesNotMatch(notice.text, /rough|scores zero/);
+});

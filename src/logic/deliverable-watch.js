@@ -27,7 +27,7 @@ const MAX_NOTICES = 3;
  * module stays pure and the filesystem check lives in one place.
  */
 export function deliverableNotice({
-  missing = [], turnsUsed = 0, noticesSoFar = 0,
+  missing = [], turnsUsed = 0, noticesSoFar = 0, evidenceSources = [],
   // Overridable so the WIRING can be exercised end-to-end without a 30-turn
   // run. A gauge that has never been seen to fire on the real path is not a
   // gauge, and the unit test covers only this function, not its call site.
@@ -43,6 +43,9 @@ export function deliverableNotice({
 
   const names = absent.join(", ");
   const one = absent.length === 1;
+  if (evidenceSources.length) {
+    return { paths: absent, text: `[deliverable] ${names} ${one ? "is" : "are"} still missing. Use the observed values from ${evidenceSources.join(", ")}. Write the values you can support and check them against the original input. Continue investigating values that are still uncertain.` };
+  }
   return {
     paths: absent,
     text: `[deliverable] ${names} ${one ? "does" : "do"} not exist yet.`

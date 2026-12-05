@@ -1513,8 +1513,14 @@ export class Executor {
     {
       const combined = `${res.stdout}\n${stderr ?? ""}`;
       const mod = /(?:ModuleNotFoundError|ImportError):\s*No module named ['"]?([A-Za-z_][\w.]*)/.exec(combined);
-      if (mod) {
-        const imported = mod[1].split(".")[0];
+      const imported = mod?.[1].split(".")[0];
+      const localModule = imported && [`${imported}.py`, path.join(imported, "__init__.py")].find(relative => {
+        try { return fs.statSync(this.resolveExisting(relative)).isFile(); }
+        catch { return false; }
+      });
+      if (localModule) {
+        out += `\n\n[module-missing] The workspace provides \`${imported}\` in \`${localModule}\`. When running a Python script outside the workspace, set PYTHONPATH="$PWD" so it can import the project.`;
+      } else if (imported) {
         // Import name and install name differ often enough to be a real stall.
         const PIP_NAME = {
           cv2: "opencv-python-headless", PIL: "pillow", sklearn: "scikit-learn", yaml: "pyyaml",
@@ -1523,7 +1529,7 @@ export class Executor {
           skimage: "scikit-image", git: "GitPython", docx: "python-docx", pptx: "python-pptx",
         };
         const pkg = PIP_NAME[imported] ?? imported;
-        out += `\n\n[module-missing] \`${imported}\` is not installed — but this environment HAS network access, so install it and carry on: \`pip install ${pkg}\``
+        out += `\n\n[module-missing] Python could not import \`${imported}\`. If the project requires this external package, its install command is \`pip install ${pkg}\``
           + `${pkg === imported ? "" : ` (the import is \`${imported}\`, the package is \`${pkg}\`)`}.`
           + ` Do NOT hand-roll a replacement for a standard library. A substitute you write under time pressure — your own curve fit, solver, parser, or decoder — will be subtly wrong in a way that still produces plausible, well-formed output, and a numeric grader will fail it while everything looks like it worked. Install the real one, then continue.`;
       }
@@ -2126,15 +2132,25 @@ function dockerShellRunner(workspace, image, command, {
   llmBridge = null,
 } = {}) {
   const name = `bantam-shell-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`;
-  const rust = rustSandboxExtras();
+  const imageTools = process.env.BANTAM_SHELL_IMAGE_TOOLS === "1";
+  const rust = imageTools ? { mounts: [], env: [] } : rustSandboxExtras();
   const containerWorkspace = fixtureScratch ? "/probe" : workspace;
   const scratch = fixtureScratch ? ["-v", `${fixtureScratch}:/tmp:rw`]
     : scratchMountArgs(workspace, workspaceReadOnly ? { BANTAM_SCRATCH_TMPFS: "1" } : process.env);
   const mounts = [
-    ...dockerMountArgs(workspace, [...rust.mounts, ...operatorReadOnlyMounts()], readOnlyWorkspacePaths, workspaceReadOnly, containerWorkspace),
+    ...dockerMountArgs(workspace, [...rust.mounts, ...operatorReadOnlyMounts()], readOnlyWorkspacePaths, workspaceReadOnly, containerWorkspace, imageTools),
     ...readOnlyHostFileMounts(readOnlyHostFiles),
   ];
   if (fixtureScratch) prepareFixtureMountpoints(fixtureScratch, mounts);
+  let shell = ["/bin/sh", "-c", command];
+  if (pipefail) {
+    // Images that provide their own tools can use BusyBox ash in place of Bash.
+    // Keep the submitted command as a single argument in either interpreter.
+    const selectShell = 'if [ -x /bin/bash ]; then exec /bin/bash -o pipefail -c "$1"; fi; '
+      + 'if (set -o pipefail) 2>/dev/null; then exec /bin/sh -o pipefail -c "$1"; fi; '
+      + 'case "$1" in *"|"*) echo "This image needs a shell with pipefail for this command." >&2; exit 125;; esac; exec /bin/sh -c "$1"';
+    shell = imageTools ? ["/bin/sh", "-c", selectShell, "bantam-shell", command] : ["/bin/bash", "-o", "pipefail", "-c", command];
+  }
   return {
     file: "docker",
     args: [
@@ -2163,7 +2179,7 @@ function dockerShellRunner(workspace, image, command, {
       // Ephemeral scratch avoids that leak and keeps private factory workspaces
       // removable after verification.
       ...scratch,
-      "-e", `PATH=${process.env.PATH ?? "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"}`,
+      ...(imageTools ? [] : ["-e", `PATH=${process.env.PATH ?? "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"}`]),
       "-e", "HOME=/tmp",
       "-e", "TMPDIR=/tmp",
       "-e", "GOCACHE=/tmp/go-cache",
@@ -2176,9 +2192,7 @@ function dockerShellRunner(workspace, image, command, {
       ] : []),
       "-w", containerWorkspace,
       image,
-      ...(pipefail
-        ? ["/bin/bash", "-o", "pipefail", "-c", command]
-        : ["/bin/sh", "-c", command]),
+      ...shell,
     ],
     env: process.env,
     sandbox: `docker:${image}${network ? ":network" : ""}`,
@@ -2328,6 +2342,7 @@ function dockerMountArgs(
   readOnlyWorkspacePaths = [],
   workspaceReadOnly = false,
   containerWorkspace = workspace,
+  imageTools = false,
 ) {
   const mounts = [...extraMounts];
   const addRo = (p, dest = p) => {
@@ -2344,8 +2359,10 @@ function dockerMountArgs(
   // /etc/alternatives is Debian's symlink farm for cc/ld/editor defaults — /usr/bin/cc points through
   // it, so without this mount the compiler "exists" but dangles inside the container ("linker `cc`
   // not found" from rustc). It holds only dpkg-managed symlinks, no secrets; skipped where absent.
-  for (const p of ["/usr", "/bin", "/lib", "/lib64", "/usr/local", "/etc/alternatives"]) addRo(p, p);
-  for (const root of hostToolRoots()) addRo(root);
+  if (!imageTools) {
+    for (const p of ["/usr", "/bin", "/lib", "/lib64", "/usr/local", "/etc/alternatives"]) addRo(p, p);
+    for (const root of hostToolRoots()) addRo(root);
+  }
   if (workspaceReadOnly) addRo(workspace, containerWorkspace);
   else addRw(workspace, containerWorkspace);
   for (const relative of readOnlyWorkspacePaths) {

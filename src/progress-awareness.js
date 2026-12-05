@@ -6,12 +6,15 @@
 // bounded nudge when several consecutive turns have been pure reconnaissance.
 
 import fs from "node:fs";
+import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { REPOSITORY_DOCUMENT_CONTRACT_CHECK } from "./plan-audit-policy.js";
 import { queryBudgetGateRejection } from "./query-budget.js";
 import { editPaths, editSucceeded } from "./edit-actions.js";
 import { isTestCommand } from "./logic/deliverable-signals.js";
-import { shellSegments } from "./shell-lex.js";
+import { isFocusedAuditCommand } from "./contract-audit-recovery.js";
+import { hasShellControlOutsideQuotes, shellSegments, splitShellWords } from "./shell-lex.js";
+import { extractNamedDataPaths } from "./logic/source-provenance.js";
 const PROGRESS_TAG = "[progress-awareness]";
 // Actions that AUTHOR the deliverable or a test/harness. The artifact-verification
 // gate lets these through: writing and editing are productive work, not avoidance
@@ -98,12 +101,13 @@ export function shouldNudgeProgress(progresslessTurns, lastNudgeAt, nudges, {
   return progresslessTurns - lastNudgeAt >= cooldown;
 }
 
-export function formatProgressNudge(progresslessTurns, { sourceProvenance = null, hasAuthoredWork = false } = {}) {
+export function formatProgressNudge(progresslessTurns, { sourceProvenance = null, recoverySources = [], hasAuthoredWork = false } = {}) {
   if (sourceProvenance) {
     const outputs = (sourceProvenance.outputs ?? []).map((value) => `\`${value}\``).join(", ");
     const sources = (sourceProvenance.sources ?? []).map((value) => `\`${value}\``).join(" -> ");
     return `\n${PROGRESS_TAG} You are ${progresslessTurns} turns into source derivation without a witnessed output value. This is an exact transcription task, not an approximation task: do NOT write a rough draft, filename-derived word, task noun, or best guess to ${outputs}. Keep computing against ${sources}. Use a real extractor, decoder, parser, solver, or bundled tool; make the recovered value visible in command output or a source-file read; only then copy those exact observed bytes to the output. A failed tool attempt is a reason to change derivation method, not a reason to invent the value. After a bounded search times out or finds no candidate, change a real search axis (mode/domain/wordlist/mask/algorithm); changing only timeout, forks, or threads repeats the same hypothesis. Enumerate supported modes and automate a bounded portfolio of untried axes.`;
   }
+  if (recoverySources.length) return `\n${PROGRESS_TAG} Inspect a representative record in ${recoverySources.join(", ")} by a second method. Compare its observed value with the draft, or use that evidence to begin the output. Preserve uncertainty where the source is incomplete.`;
   if (hasAuthoredWork) return `\n${PROGRESS_TAG} Work has already been authored; ${progresslessTurns} recent turns produced no new progress. Do not restart implementation or make an unrelated edit to satisfy this notice. Check the CURRENT artifact against the public contract. For an inconclusive shell check, run one direct executable witness without output filters, echoed exit codes, or status-masking suffixes. For an expected error, assert the expected exit/stdout/stderr in a small test whose own exit reports whether the assertion passed. Keep new tests in a new permitted file. Repair only a demonstrated defect, run project verification, and finish with the measured result.`;
   return `\n${PROGRESS_TAG} You are ${progresslessTurns} consecutive turns into reconnaissance without a successful edit, useful substrate query, produced artifact, or verification command. Stop expanding analysis now. Commit to a rough deliverable: create the required output file or first implementation, or for repair/sanitization/formatting tasks patch the implicated existing file. Run the shortest useful check, then iterate from concrete results. If details are still uncertain, make the best current assumption and ship a draft edit instead of continuing pure inspection.`;
 }
@@ -167,8 +171,12 @@ export function artifactVerificationGateRejection(action, {
   threshold = 2,
   knownArtifacts = [],
   pendingDocumentArtifacts = [],
+  limitedCheck = null,
 } = {}) {
   if (!needsVerification) return null;
+  if (action?.a === "done" && limitedCheck?.sources.length) {
+    return `${PROGRESS_TAG} Source comparison pending. ${limitedCheck.message}`;
+  }
   const pendingDocuments = normalizeKnownArtifacts(pendingDocumentArtifacts).filter(isDocumentArtifactPath);
   if (pendingDocuments.length) {
     if (isDocumentArtifactReviewAction(action, { knownArtifacts: pendingDocuments })) return null;
@@ -301,7 +309,7 @@ export function isProductiveShellCommand(command, { knownArtifacts = [] } = {}) 
 const COMPUTE_EXEC_RE = new RegExp(
   "(?:^|[;&|\\n\\r]|\\bsudo\\s+|\\benv\\s+\\S+=\\S+\\s+|\\btime\\s+|\\bnice\\s+)\\s*" +
   "(?:" +
-    "python[0-9.]*\\s+(?:-[cm]\\b|-?\\s*<<|[^-\\s]\\S*\\.py\\b)" + // python -c / -m / foo.py / heredoc
+    "python[0-9.]*\\s+(?:-[BEIsSu]\\s+)*(?:-[cm]\\b|-?\\s*<<|[^-\\s]\\S*\\.py\\b)" +
     "|node\\s+(?:-[ep]\\b|-?\\s*<<|[^-\\s]\\S*\\.(?:js|mjs|cjs)\\b)" + // node -e / -p / foo.js / heredoc
     "|(?:Rscript|ruby|perl|php|lua)\\s+(?:-e\\b|[^-\\s]\\S*)" +
     "|\\./\\S+" +                                             // ./a.out, ./solver
@@ -405,7 +413,7 @@ export function runsArtifact(command, knownArtifacts = []) {
 export function isVerificationShellCommand(command, { knownArtifacts = [] } = {}) {
   const c = String(command ?? "");
   if (!c.trim()) return false;
-  if (isTestCommand(c)) return true;
+  if (isTestCommand(c) || isFocusedAuditCommand(c)) return true;
   // Executing the deliverable IS checking it, whatever diagnostic vocabulary the
   // command happens to use. This runs BEFORE the artifact-path gate because the
   // most common form — `./cmain 42`, the compiled deliverable — names no source
@@ -571,7 +579,7 @@ function isFullDocumentRead(action) {
     && !Number.isInteger(action.limit);
 }
 
-function sameArtifactPath(left, right) {
+export function sameArtifactPath(left, right) {
   const normalize = (value) => {
     let normalized = cleanPath(value).replace(/\\/g, "/");
     normalized = normalized.replace(/^\.\/+/, "");
@@ -638,7 +646,73 @@ function artifactStemLooksOutput(value) {
   return ARTIFACT_STEM_RE.test(stem);
 }
 
-export function formatArtifactVerificationNudge({ document = false } = {}) {
+// A successful smoke check is a valid receipt for the property it exercises.
+export function limitedVerificationCheck(command, task, outputPaths) {
+  if (!hasShellControlOutsideQuotes(command)) {
+    const [program, ...args] = splitShellWords(command);
+    if (args[0] === "-B") args.shift();
+    const surfaceOnly = (program === "node" && args.length === 2 && (args[0] === "--check"
+      || (["-e", "--eval"].includes(args[0]) && /^require\((['"])[\w./-]+\1\);?$/.test(args[1]))))
+      || (/^python(?:3(?:\.\d+)?)?$/.test(program) && args.length === 3 && args[0] === "-m" && args[1] === "py_compile");
+    if (surfaceOnly) return { sources: [], message: "The configured command checks whether the file loads or parses. Exercise the requested public behavior with an input and compare its observable outcome against the request." };
+    if (/^python(?:3(?:\.\d+)?)?$/.test(program) && args.length === 2 && args[0] === "-c"
+        && /^(?:from [\w.]+ import \w+|import [\w.]+)$/.test(args[1])) {
+      return { sources: [], message: `The configured command checks only that ${args[1]} loads. Exercise the public interface with a real input. Combine interacting requirements in a single example, trigger the event through its specified interface, and check the final observable outcome. Accept behavior the request leaves unspecified.` };
+    }
+  }
+  const match = /^\s*test\s+-(s|f|e)\s+(?:'([^']+)'|"([^"$`]+)"|([\w./-]+))\s*$/.exec(command ?? "");
+  if (!match) return null;
+  const target = match[2] ?? match[3] ?? match[4];
+  const property = { s: "is nonempty", f: "is a regular file", e: "exists" }[match[1]];
+  const scope = `The configured command checks only whether ${target} ${property}.`;
+  const recovery = /\b(?:recover|restore|reconstruct|decode|extract)\b/i.test(task)
+    && outputPaths.some(p => sameArtifactPath(p, target)) && /\.(?:json|csv|tsv)$/i.test(target);
+  const sources = recovery ? extractNamedDataPaths(task).filter(p =>
+    !outputPaths.some(output => sameArtifactPath(p, output))) : [];
+  const guidance = sources.length
+    ? `Compare representative values in ${target} with an independent reading of ${sources.join(", ")}. Select source records first and derive their expected values independently of the draft. Prefer an independent format reader when available. Rewriting the same decoder repeats its assumptions. When using a custom decoder for a standard format, calibrate it on known values written by a separate implementation, covering the representations actually found in the input. Compare every record in small inputs and cover each distinct field representation. For binary records, check field lengths and record boundaries against the original bytes.`
+    : "Check the contents or behavior required by the task separately.";
+  return { target, sources, message: `${scope} ${guidance}` };
+}
+
+// Parse only an inline Python check. Never execute its body on the host.
+// An always-true branch can silently leave a whole representation unchecked.
+export function vacuousRecoveryAssertion(command, check) {
+  if (!check?.sources.length || typeof command !== "string" || command.length > 64000
+      || !/\bassert\b/.test(command) || !/\b(?:assert|or)\s+True\b/.test(command)) return null;
+  const input = command.trim().match(/^python(?:3(?:\.\d+)?)?(?:\s+-[Bu])*\s+-\s*<<\s*(['"]?)(\w+)\1\s*\n([\s\S]*)\n\2$/);
+  if (!input) return null;
+  const parser = [
+    "import ast, sys",
+    "for node in ast.walk(ast.parse(sys.stdin.read())):",
+    "    if isinstance(node, ast.Assert):",
+    "        expr = node.test",
+    "        cases = expr.values if isinstance(expr, ast.BoolOp) and isinstance(expr.op, ast.Or) else [expr]",
+    "        if any(isinstance(item, ast.Constant) and item.value is True for item in cases):",
+    "            print(node.lineno); break",
+  ].join("\n");
+  const result = spawnSync("python3", ["-I", "-S", "-c", parser], { input: input[3], encoding: "utf8", timeout: 1000, maxBuffer: 2048 });
+  const line = Number(result.stdout);
+  return result.status === 0 && line > 0
+    ? `Python assertion on line ${line} always succeeds. Check that branch against an expectation derived independently from the source, including the field's type. A failed value must be able to fail the assertion.` : null;
+}
+
+export function outputOnlyRecoveryCheck(command, check) {
+  if (!check?.sources.length) return false;
+  const text = String(command ?? "");
+  // Only identify visible, inline checks of the output. A standalone test or
+  // external comparator can obtain its reference through a separate script.
+  if (!text.includes(check.target) || check.sources.some(p => text.includes(p))) return false;
+  const segments = shellSegments(text);
+  if (/^\s*test\s+-[sfe]\s+/.test(text)) {
+    return segments.slice(1).every(segment => /^\s*(?:echo|printf)\b/.test(segment));
+  }
+  if (segments.length === 1 && /^\s*(?:cat|head|tail|wc|file)\s/.test(text)) return true;
+  return /\b(?:json\.load|JSON\.parse|csv\.reader|csv\.DictReader)\s*\(/.test(text);
+}
+
+export function formatArtifactVerificationNudge({ document = false, limitedCheck = null } = {}) {
+  if (limitedCheck?.sources.length) return `\n${PROGRESS_TAG} ${limitedCheck.message}`;
   if (document) {
     return `\n${PROGRESS_TAG} Draft document produced. Before finishing, use read_file to reread the complete document and audit it instruction-by-instruction beside the exact assignment. Check every explicitly requested section, behavior, named file or symbol, edge case, risk, compatibility or rollout condition, test, and item of evidence. ${REPOSITORY_DOCUMENT_CONTRACT_CHECK} A green code suite may prove only that the file exists; it is not semantic validation of the document. Fix omissions supported by the assignment or inspected repository evidence, then reread the revised document before done.`;
   }

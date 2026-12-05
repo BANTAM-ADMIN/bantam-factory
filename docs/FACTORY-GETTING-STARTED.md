@@ -35,6 +35,11 @@ Use `--profile qwen4` to replay the separate reasoning and grammar-constrained
 action path. Both profiles support the model's native thought boundaries.
 The Qwen 27B launchers use `--profile qwen`.
 
+To use a task container's own interpreters, libraries, and PATH for worker
+commands and final verification, set `BANTAM_DOCKER_IMAGE` to the installed
+image and `BANTAM_SHELL_IMAGE_TOOLS=1`. Worker commands share a private
+`/tmp` across turns by default.
+
 For a bounded coding job whose complete deliverable is one file, add
 `--handoff-file loader.mjs`, a public `--focused-verify` command, and a
 separate `--verify` command that checks the complete contract. Once the worker
@@ -73,6 +78,21 @@ git --git-dir "$BANTAM_FACTORY_HOME/workspace-store/store.git" \
 
 These inspection commands do not call a model. Use `factory watch first-repair`
 for terminal progress or `factory floor first-repair` for the local browser view.
+
+When an independent grader rejects a candidate, replay its failing case against
+the recorded candidate tree. In the job journal, find the first turn where the
+observed result diverged from the worker's claim. Inspect the task text, tool
+output, and controller feedback the worker had at that turn. Check what the
+configured verifier actually exercised. For a harness defect, reproduce that
+decision in a regression test, fix the feedback or control, and rerun a fresh
+worker against the original task and independent grader. Keep the original
+failure and the rerun as separate measurements.
+
+Keep benchmark-specific inputs, expected answers, and reproductions in the
+evaluation fixtures. In Factory, fix the shared behavior that produced the
+failure, such as how a worker sees tool errors, imports its own code, or
+verifies a source-derived value. Exercise the same change on an unrelated
+task before drawing a conclusion about the harness.
 
 ## Apply it
 

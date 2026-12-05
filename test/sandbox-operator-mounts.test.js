@@ -10,6 +10,25 @@ import os from "node:os";
 import path from "node:path";
 import { runShellProcess, operatorReadOnlyMounts } from "../src/executor.js";
 
+test("using the image's tools preserves its PATH and system libraries in worker and verifier shells", async t => {
+  const workspace = tmp(t, "bantam-image-tools-");
+  const previous = process.env.BANTAM_SHELL_IMAGE_TOOLS;
+  process.env.BANTAM_SHELL_IMAGE_TOOLS = "1";
+  t.after(() => {
+    if (previous === undefined) delete process.env.BANTAM_SHELL_IMAGE_TOOLS;
+    else process.env.BANTAM_SHELL_IMAGE_TOOLS = previous;
+  });
+  for (const workspaceReadOnly of [false, true]) {
+    let args;
+    await runShellProcess(workspace, "python -V", {
+      shellSandbox: "docker", workspaceReadOnly,
+      processRunner: async (_file, argv) => { args = argv; return { code: 0, stdout: "", stderr: "" }; },
+    });
+    assert.ok(!args.some(value => value.startsWith("PATH=") || /^.*:(?:\/usr(?:\/local)?|\/bin|\/lib64?):ro$/.test(value)));
+    assert.ok(args.includes(`${workspace}:${workspace}:${workspaceReadOnly ? "ro" : "rw"}`));
+  }
+});
+
 function tmp(t, prefix) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));

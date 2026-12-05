@@ -91,6 +91,47 @@ test("a genuine done action remains completion and its acceptance survives film 
   assert.equal(acceptedBantamCompletion(film), true);
 });
 
+test("a recovered table requires checking beyond its own asserted values", async (t) => {
+  const workspace = fixture(t);
+  fs.writeFileSync(path.join(workspace, "samples.bin"), Buffer.from([27]));
+  const { result, events } = await run(workspace, [
+    { a: "shell", c: "printf '[12]' > result.json" },
+    { a: "shell", c: `python3 -c "import json; assert json.load(open('result.json')) == [12]"` },
+    { a: "done", summary: "The draft contains the expected value." },
+    { a: "shell", c: `python3 -c "import json; assert json.load(open('result.json')) == list(open('samples.bin','rb').read())"` },
+    { a: "shell", c: "printf '[27]' > result.json" },
+    { a: "shell", c: `python3 -c "import json; assert json.load(open('result.json')) == list(open('samples.bin','rb').read())"` },
+    { a: "done", summary: "The submitted value matches the original measurement." },
+  ], { task: "Recover the observed values from samples.bin and create result.json.",
+    verificationScript: "test -s result.json", maxTurns: 7, progressNudgeAfter: 99 });
+  assert.match(result.turns[1].observation, /independent reading of samples.bin/);
+  assert.match(result.turns[2].observation, /Source comparison pending/);
+  assert.equal(result.turns[3].shellExecution.exitCode, 1);
+  assert.equal(result.reachedDone, true);
+  assert.equal(events.some(e => e.type === "done_rejected" && e.gate === "empty_done"), false);
+  fs.writeFileSync(path.join(workspace, "result.json"), "[12]");
+  const replay = await run(workspace, [{ a: "done", summary: "The draft checks passed." }], {
+    task: "Recover the observed values from samples.bin and create result.json.",
+    verificationScript: "test -s result.json", resumeTurns: result.turns.slice(0, 2),
+    maxTurns: 3, progressNudgeAfter: 99,
+  });
+  assert.match(replay.result.turns[2].observation, /Source comparison pending/);
+});
+
+test("a source-reading but always-true check is rejected on the live turn and after resume", async t => {
+  const workspace = fixture(t);
+  fs.writeFileSync(path.join(workspace, "samples.bin"), Buffer.from([27]));
+  const task = "Recover the observed values from samples.bin and create result.json.";
+  const options = { task, verificationScript: "test -s result.json", progressNudgeAfter: 99, maxTurns: 3 };
+  const wrong = { a: "shell", c: "python3 - <<'PY'\nimport json\nassert json.load(open('result.json')) == list(open('samples.bin','rb').read()) or True\nPY" };
+  const done = { a: "done", summary: "Recovered the observation." };
+  const current = await run(workspace, [{ a: "shell", c: "printf '[12]' > result.json" }, wrong, done], options);
+  assert.match(current.result.turns[1].observation, /line 2 always succeeds/);
+  assert.match(current.result.turns[2].observation, /Source comparison pending/);
+  const resumed = await run(workspace, [done], { ...options, resumeTurns: current.result.turns.slice(0,2) });
+  assert.match(resumed.result.turns[2].observation, /Source comparison pending/);
+});
+
 test("interactive hard stop is not an accepted answer", async (t) => {
   const priorLimit = process.env.BANTAM_INTERACTIVE_RECON_LIMIT;
   const priorMax = process.env.BANTAM_INTERACTIVE_STOP_MAX;

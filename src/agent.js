@@ -12,6 +12,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
+import { designBehaviorCheck, executeBehaviorCheck, formatBehaviorCheck } from "./behavior-check.js";
 import { runWorkspaceProbe } from "./workspace-probe.js";
 import { formatEdgeSmoke } from "./edge-smoke.js";
 import { formatSpecExamples } from "./spec-examples.js";
@@ -258,6 +259,7 @@ import { workspaceListing } from "./workspace-listing.js";
 import { panelRedirectReadTargets } from "./panel-read-redirect.js";
 import {
   artifactVerificationGateRejection,
+  limitedVerificationCheck,
   classifyProgress,
   documentArtifactReviewGaps,
   documentArtifactReviewHasGaps,
@@ -269,9 +271,13 @@ import {
   formatProgressNudge,
   isArtifactPath,
   isDocumentArtifactPath,
+  isVerificationShellCommand,
   isVerificationQueryAction,
   normalizeDocumentArtifactReviewAction,
+  outputOnlyRecoveryCheck,
+  vacuousRecoveryAssertion,
   progressGateFor,
+  sameArtifactPath,
   shouldForceDraftEdit,
   shouldNudgeProgress,
   snapshotWorkspaceFiles,
@@ -1143,8 +1149,12 @@ async function runAgentCore({
   const numericWitness = numericContractWitness(task);
   const numericWitnessText = formatNumericContractWitness(numericWitness);
   if (numericWitness) onEvent({ type: "numeric_contract_witness", witness: numericWitness });
+  const taskOutputPaths = extractTaskOutputPaths(task);
+  const limitedCheck = limitedVerificationCheck(verificationScript, task, taskOutputPaths);
+  const recoverySources = limitedCheck?.sources ?? [];
   const withVerificationNote = (text) => (verificationScript
     ? `${text}\n\nVerification for this task — run it yourself with shell after an edit, do not wait to be told:\n  ${verificationScript}`
+      + (limitedCheck ? `\n${limitedCheck.message}` : "")
       + (verificationWorkspaceReadOnly ? "\nConfigured acceptance verification runs in Docker with the entire source workspace READ-ONLY and a fresh writable /tmp. Tests must create temporary fixtures with the platform temp directory (for Node: os.tmpdir() + fs.mkdtempSync), not inside the source workspace, and must not depend on scratch files from earlier shell actions. Ordinary edits and manual shell commands remain writable; their green results do not substitute for this read-only configured check. The harness runs the configured check before accepting done." : "")
     : text) + (numericWitnessText ? `\n\n${numericWitnessText}` : "");
   let env = withVerificationNote(map ? `${map}\n\n${safeListing(workspace, workspaceTree)}` : safeListing(workspace, workspaceTree));
@@ -1159,7 +1169,6 @@ async function runAgentCore({
   // The paging guard teaches symbol lookup in code. An explicitly supplied
   // specification has to be read to discover the requirements themselves.
   const suppliedSpecPaths = new Set(taskExplicitSpecDocumentPaths(task).map(normalizeWorkspaceRel));
-  const taskOutputPaths = extractTaskOutputPaths(task);
   // These additional model-designed cases are useful for local workers, but
   // duplicate Codex's own investigation by default. Explicit configured
   // verification and all ordinary completion gates still apply to Codex.
@@ -1982,6 +1991,15 @@ async function runAgentCore({
       workspaceChangedDuringRun = true;
       hasAuthoredWork = true;
     }
+    if (limitedCheck?.sources.length) {
+      if (changedPaths.some(p => sameArtifactPath(p, limitedCheck.target))) {
+        nonDocumentArtifactNeedsVerification = true;
+      } else if (prior?.a === "shell" && turn.shellExecution?.exitCode === 0
+          && isVerificationShellCommand(prior.c, { knownArtifacts: taskOutputPaths })
+          && !outputOnlyRecoveryCheck(prior.c, limitedCheck) && !vacuousRecoveryAssertion(prior.c, limitedCheck)) {
+        nonDocumentArtifactNeedsVerification = false;
+      }
+    }
     const changedDocuments = changedPaths
       .filter((candidate) => knownArtifacts.has(candidate) && isDocumentArtifactPath(candidate));
     for (const document of changedPaths.filter(isDocumentArtifactPath)) authoredDocumentArtifacts.add(document);
@@ -2216,6 +2234,12 @@ async function runAgentCore({
   // Obtain a fresh isolated receipt on the current invocation/tree.
   let cliVerification = null;
   let streamVerification = null;
+  let behaviorPlan;
+  let behaviorObservation;
+  let challengedBehaviorGeneration = -1;
+  let behaviorSetupRetried = false;
+  let behaviorReviewPlan;
+  let behaviorReviewObservation;
   const streamStationGenerations = new Set(), streamProposalCache = new Map();
   let copyVerification = null;
   const copyStationGenerations = new Set(), copyProposalCache = new Map();
@@ -2668,7 +2692,7 @@ async function runAgentCore({
       progressAwareness,
       autoForceEditAfter,
       progresslessTurns,
-      sourceProvenanceRequired: Boolean(sourceProvenance),
+      sourceProvenanceRequired: Boolean(sourceProvenance) || recoverySources.length > 0,
       hasAuthoredWork,
     });
     // A hard duplicate spiral (the SAME action deduped 3+ times in a row) engages the wrap-up mask
@@ -3436,6 +3460,7 @@ async function runAgentCore({
         } catch { absent = []; }
         const notice = deliverableNotice({
           missing: absent,
+          evidenceSources: sourceProvenance?.sources ?? recoverySources,
           turnsUsed: turns.length,
           noticesSoFar: deliverableNotices,
           firstTurn: positiveInt(process.env.BANTAM_DELIVERABLE_FIRST_TURN, 8),
@@ -4034,6 +4059,7 @@ async function runAgentCore({
           threshold: artifactVerifyAfter,
           knownArtifacts: [...knownArtifacts],
           pendingDocumentArtifacts: [...pendingDocumentArtifacts],
+          limitedCheck,
         })
       : null;
     let artifactGateTermination = null;
@@ -4053,7 +4079,7 @@ async function runAgentCore({
     // repetition/search-strategy stations bound loops, and the normal artifact
     // verification gate re-arms after a real output exists, so leave evidence
     // acquisition executable while continuing to emit source-specific nudges.
-    let progressGate = progressAwareness && !sourceProvenance
+    let progressGate = progressAwareness && !sourceProvenance && !(recoverySources.length && !hasAuthoredWork)
       ? progressGateFor(action, {
           progresslessTurns,
           hasAuthoredWork,
@@ -5939,7 +5965,9 @@ async function runAgentCore({
         // trailing it after ~2,000 chars of ok-lines buried it — tb33 received
         // it at char 2,436 of 2,469, twice, and made nine more edits to the
         // cap. Red keeps the failures first for the same reason.
-        result.observation += r.code === 0
+        result.observation += limitedCheck
+          ? `\n[auto-verify] ${verificationScript} — ${verdict}. ${limitedCheck.message}`
+          : r.code === 0
           ? `\n[auto-verify] ${reason}, so I ran them for you — ${verdict}: ${digest.trim()} ${close}\n${clip(rawOut)}`
           : `\n[auto-verify] ${reason}, so I ran them for you — ${verdict}:\n${out}\n${close}`;
         if (result.verificationEvidence?.status !== "unverified") result.scopedVerify = { verdict: result.verificationEvidence.status, command: verificationScript, tests: [] };
@@ -6595,6 +6623,55 @@ async function runAgentCore({
     // an incomplete initial edit must not spend the zero-work boundary review.
     const postEditGreen = result.verificationEvidence?.status === "pass"
       && result.verificationEvidence.generation === workspaceEditGeneration;
+    if (limitedCheck && sandboxedShell && !interactive && !advisoryMode && extraModelStationsEnabled(model)
+        && hasAuthoredWork && !interrupted && !result.controllerStop
+        && (postEditGreen || (action.a === "done" && result.done) || (directEditSucceeded
+          && (!limitedCheck.target || directEditPaths.some(p => sameArtifactPath(p, limitedCheck.target)))))) {
+      if (behaviorPlan === undefined) {
+        behaviorPlan = await designBehaviorCheck({ model, task, verificationScript, documents: suppliedTaskDocuments, signal });
+        onEvent({ type: "behavior_check_plan", ...behaviorPlan });
+      }
+      if (behaviorPlan.command && behaviorObservation?.generation !== workspaceEditGeneration) {
+        const executionOptions = { signal, dockerImage, processRunner: shellProcessRunner };
+        let measured = await executeBehaviorCheck(behaviorPlan, workspace, executionOptions);
+        if (measured.needsDiagnostic && !behaviorSetupRetried) {
+          behaviorSetupRetried = true;
+          onEvent({ type: "behavior_check_unverified", generation: workspaceEditGeneration, ...measured });
+          const revised = await designBehaviorCheck({ model, task, verificationScript, documents: suppliedTaskDocuments, signal,
+            repair: { command: behaviorPlan.command, output: measured.output } });
+          onEvent({ type: "behavior_check_plan", revision: 2, ...revised });
+          if (revised.command) {
+            behaviorPlan = revised;
+            measured = await executeBehaviorCheck(behaviorPlan, workspace, executionOptions);
+          }
+        }
+        behaviorObservation = { ...measured, generation: workspaceEditGeneration };
+        onEvent({ type: "behavior_check", ...behaviorObservation });
+        result.observation += "\n" + formatBehaviorCheck(behaviorPlan, behaviorObservation);
+      }
+      if (result.done && behaviorReviewPlan === undefined) {
+        const { sources } = collectContractAuditSources([...taskNamedPaths, ...editedPathsThisRun, ...openList],
+          p => exec.safeReadText(exec.resolveExisting(p)), { maxFiles: 3, maxChars: 9000 });
+        behaviorReviewPlan = sources.length ? await designBehaviorCheck({ model, task, verificationScript,
+          documents: suppliedTaskDocuments, signal, review: { sources, previousProcedure: behaviorPlan.command,
+            previousObservation: behaviorObservation?.output } }) : null;
+        if (behaviorReviewPlan) onEvent({ type: "behavior_check_review_plan", ...behaviorReviewPlan });
+      }
+      if (behaviorReviewPlan?.command && behaviorReviewPlan.command !== behaviorPlan.command
+          && behaviorReviewObservation?.generation !== workspaceEditGeneration) {
+        const measured = await executeBehaviorCheck(behaviorReviewPlan, workspace, { signal, dockerImage, processRunner: shellProcessRunner });
+        behaviorReviewObservation = { ...measured, generation: workspaceEditGeneration };
+        onEvent({ type: "behavior_check_review", ...behaviorReviewObservation });
+        result.observation += "\n" + formatBehaviorCheck(behaviorReviewPlan, behaviorReviewObservation);
+      }
+      if (result.done && (behaviorObservation?.status === "failed" || behaviorReviewObservation?.status === "failed")
+          && challengedBehaviorGeneration !== workspaceEditGeneration) {
+        challengedBehaviorGeneration = workspaceEditGeneration;
+        result.done = false;
+        result.summary = undefined;
+        result.observation += "\nReview this measured failure against the original request. Repair a demonstrated defect or explain and demonstrate the check's unsupported assumption.";
+      }
+    }
     // Explicit copy contracts need measured shape/aliasing witnesses, not a
     // broad source-review opinion. The station owns isolated diagnostic cases;
     // its receipts do not enter ordinary assertion coverage or certify the task.
@@ -7444,7 +7521,7 @@ async function runAgentCore({
         threshold: progressNudgeAfter,
         cooldown: progressNudgeCooldown,
       })) {
-        const nudge = formatProgressNudge(progresslessTurns, { sourceProvenance, hasAuthoredWork });
+        const nudge = formatProgressNudge(progresslessTurns, { sourceProvenance, recoverySources, hasAuthoredWork });
         result.observation += nudge;
         lastProgressNudgeAt = progresslessTurns;
         metrics.progressNudges++;
@@ -7488,15 +7565,23 @@ async function runAgentCore({
       for (const document of producedDocumentArtifacts) pendingDocumentArtifacts.add(document);
       artifactNeedsVerification = nonDocumentArtifactNeedsVerification || pendingDocumentArtifacts.size > 0;
       if (!result.done && progressAwareness) {
-        const nudge = formatArtifactVerificationNudge({ document: producedDocumentArtifacts.length > 0 });
+        const nudge = formatArtifactVerificationNudge({ document: producedDocumentArtifacts.length > 0, limitedCheck });
         result.observation += nudge;
         metrics.artifactVerificationNudges++;
         onEvent({ type: "artifact_verification_nudge", turnsSinceArtifact, nudge });
       }
     } else if (artifactNeedsVerification) {
       for (const document of reviewedDocumentArtifacts) pendingDocumentArtifacts.delete(document);
-      if (progress.reason === "verification" && reviewedDocumentArtifacts.length === 0) {
-        nonDocumentArtifactNeedsVerification = false;
+      const recoveryRecheck = limitedCheck?.sources.length && progress.reason === "verification_unchanged";
+      if ((progress.reason === "verification" || recoveryRecheck) && reviewedDocumentArtifacts.length === 0) {
+        const unchecked = action.a === "shell" ? vacuousRecoveryAssertion(action.c, limitedCheck) : null;
+        if (unchecked) {
+          result.observation += `\n[progress-awareness] ${unchecked} ${limitedCheck.message}`;
+        } else if (action.a === "shell" && outputOnlyRecoveryCheck(action.c, limitedCheck)) {
+          result.observation += `\n[progress-awareness] This check reads the draft. ${limitedCheck.message}`;
+        } else if (!limitedCheck?.sources.length || verifyingArtifact || (action.a === "shell" && result.shellExecution?.exitCode === 0)) {
+          nonDocumentArtifactNeedsVerification = false;
+        }
       }
       artifactNeedsVerification = nonDocumentArtifactNeedsVerification || pendingDocumentArtifacts.size > 0;
       if (artifactNeedsVerification) {

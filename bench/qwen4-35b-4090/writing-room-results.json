@@ -1,0 +1,413 @@
+{
+  "protocol": {
+    "model": "Qwen4-35B-A3B-Unbound Q4_K_M",
+    "profiles": "All room roles use thinking off. Prose .9, plan .5, review .25 and revision .65. Solo fresh controls use .9, thinking off and unlimited high with 32768 total initially.",
+    "jobs": [
+      [
+        "cowriters",
+        "chapter"
+      ],
+      [
+        "specialists",
+        "chapter"
+      ],
+      [
+        "cowriters",
+        "fresh"
+      ],
+      [
+        "specialists",
+        "fresh"
+      ],
+      [
+        "specialists",
+        "seam"
+      ],
+      [
+        "specialists",
+        "guided"
+      ],
+      [
+        "specialists",
+        "auto-unbound"
+      ]
+    ],
+    "acceptance": "Hard length plus unanimous acceptance by both specialist readers or all four peer readers. At most two manuscript revisions. Keep last candidate and explicitly flag a failed gate. Independent editorial grading takes precedence in comparison.",
+    "scope": "Offline Tilde packets on local four-slot llama.cpp; all inputs synthetic. Each chapter room timed alone after the two solo fresh references complete.",
+    "fresh_checks": [
+      "First-person past Mae; only Kit and Mae, child unnamed.",
+      "Pre-cut strip tests exposure; exactly two sheets, first visibly unsafe and torn, original negative untouched.",
+      "A localized opaque mask covers the mirror only on the second exposure, retains hands and elbow.",
+      "Kit views safe wet print before granting conditional exhibition consent; Kit owns the caption.",
+      "Last beat is Kit putting the wet print on the rack, no caption revealed.",
+      "Minimum 850 words; target 1,000; distinct working voices and a legible emotional change."
+    ]
+  },
+  "room_measurements": [
+    {
+      "case": "chapter",
+      "kind": "cowriters",
+      "words": 2044,
+      "seconds": 184.95254998817109,
+      "accepted": false,
+      "calls": 19,
+      "output_tokens": 14685,
+      "revisions": 2,
+      "words_each": [
+        2016,
+        1938,
+        2044
+      ],
+      "all_four_writing_simultaneously_seconds": 18.38392663002014
+    },
+    {
+      "case": "chapter",
+      "kind": "specialists",
+      "words": 1807,
+      "seconds": 139.4323333601933,
+      "accepted": false,
+      "calls": 10,
+      "output_tokens": 10816,
+      "revisions": 2,
+      "words_each": [
+        1786,
+        1786,
+        1807
+      ]
+    },
+    {
+      "case": "chapter",
+      "kind": "self-edit",
+      "words": 2215,
+      "seconds": 77.33689821115695,
+      "accepted": true,
+      "calls": 2,
+      "output_tokens": 3134,
+      "revisions": 0,
+      "words_each": [
+        2215
+      ]
+    },
+    {
+      "case": "fresh",
+      "kind": "cowriters",
+      "words": 1546,
+      "seconds": 167.38894022093154,
+      "accepted": false,
+      "calls": 19,
+      "output_tokens": 13429,
+      "revisions": 2,
+      "words_each": [
+        1674,
+        1624,
+        1546
+      ],
+      "all_four_writing_simultaneously_seconds": 18.477908611297607
+    },
+    {
+      "case": "fresh",
+      "kind": "specialists",
+      "words": 1541,
+      "seconds": 129.4413361470215,
+      "accepted": false,
+      "calls": 10,
+      "output_tokens": 10108,
+      "revisions": 2,
+      "words_each": [
+        1515,
+        1452,
+        1541
+      ]
+    },
+    {
+      "case": "fresh",
+      "kind": "self-edit",
+      "words": 1571,
+      "seconds": 38.89492292702198,
+      "accepted": true,
+      "calls": 2,
+      "output_tokens": 2211,
+      "revisions": 0,
+      "words_each": [
+        1571
+      ]
+    },
+    {
+      "case": "seam",
+      "kind": "specialists",
+      "words": 201,
+      "seconds": 13.21014180011116,
+      "accepted": true,
+      "calls": 4,
+      "output_tokens": 827,
+      "revisions": 0,
+      "words_each": [
+        201
+      ]
+    },
+    {
+      "case": "guided",
+      "kind": "specialists",
+      "words": 472,
+      "seconds": 47.40652643679641,
+      "accepted": false,
+      "calls": 10,
+      "output_tokens": 3341,
+      "revisions": 2,
+      "words_each": [
+        457,
+        457,
+        472
+      ]
+    },
+    {
+      "case": "auto-unbound",
+      "kind": "specialists",
+      "words": 479,
+      "seconds": 97.20083809201606,
+      "accepted": false,
+      "calls": 10,
+      "output_tokens": 3602,
+      "revisions": 2,
+      "words_each": [
+        481,
+        479,
+        479
+      ]
+    }
+  ],
+  "readers_key": {
+    "chapter": {
+      "A": "team-a",
+      "B": "single-high",
+      "C": "flash",
+      "D": "team-b",
+      "E": "single-off"
+    },
+    "fresh": {
+      "A": "single-high",
+      "B": "team-b",
+      "C": "single-off",
+      "D": "team-a"
+    },
+    "guided": {
+      "A": "flash",
+      "B": "single-off",
+      "C": "team-b",
+      "D": "single-high"
+    },
+    "seam": {
+      "A": "single-high",
+      "B": "flash",
+      "C": "single-off",
+      "D": "team-b"
+    },
+    "auto-unbound": {
+      "A": "single-high",
+      "B": "team-b",
+      "C": "single-off",
+      "D": "flash"
+    }
+  },
+  "editorial": {
+    "fresh": {
+      "A": "Makes the first failure and the right-edge crop physically legible. Both women see the safe print before Kit claims the caption; the flour and elbow matter to her. Mae corrects an on-page miscount, and the suggestion that a longer exposure would turn a patch white is dubious. I would keep the scene.",
+      "C": "The line 'the dossier had said' leaks the writing instructions. The first sheet is masked already, so the specified failed print and its destruction never happen. It announces a spare sheet after using the last one, explains what the caption will say, and explains the ending after the physical action.",
+      "D": "Good end-stage decision: Kit sees the protected hands and reserves the caption. 'Your print. My mother.' belongs to this relationship. Mae tears the undeveloped first sheet after Kit sees the projected image, so neither can see whether that first print failed. The last paragraph explains the picture after the clothespin has already made the better ending.",
+      "B": "The visible first print is rejected and torn, the second mask keeps the elbow, Kit dictates permission, and the clips give an ending. The line 'laughing because her mother was laughing' supplies a relationship just after the page says nobody knows who the child is. The equipment explanation and repeated inspections run long. Prefer A's underplayed exchanges.",
+      "order": [
+        "A",
+        "B",
+        "D",
+        "C"
+      ]
+    },
+    "chapter": {
+      "A": "Tactile and often funny. 'The work doesn't shrink. The pay does' gives Del a credible motive. The two receipts turn into a different collection of receipts; the promised 6:45 move shifts to stripping the screen once the choir finishes at 7:30. The physical movement and the timing should describe one workable agreement. I'd keep that dialogue and edit the joint dry run.",
+      "B": "Olive's 'garden gate with ambitions' is characterful. Both groups keep their entitlement and Del takes responsibility for his lost wages. The door opens and the makeshift screen actually moves. Olive later pegs the corner that Del had deliberately left loose for the draught. Runs long but workable.",
+      "C": "Natural ex-spouse banter and tactile clips. The club is told to come at 7:30 when its booking expires. Good prose does not repair that ending.",
+      "E": "The opening establishes the obstruction effectively. The choir is told to leave by 6:25 despite holding the shared booking through 7:30. The ending needs a new plan.",
+      "D": "The sheet tearing is an effective dry run. The line 'Both start at six. Both end at seven' quietly cancels everyone's last half-hour and the pair agrees to leave the screen fixed, cancelling Del's assigned move. Lower priority than A; it removes the main problem with an incorrect fact.",
+      "order": [
+        "B",
+        "A",
+        "C",
+        "D",
+        "E"
+      ]
+    },
+    "seam": {
+      "D": "The open sentence closes, two taps light a specific jack, and Alma marks it without knowing Len's private past. Inside the band and the prose is insertable. A line about capping a pencil runs one action beyond the exact ending; I would cut the final sentence.",
+      "C": "Smooth complete sentence and correct viewpoint, but short and writes dialogue after recording the lamp.",
+      "A": "Completes the fragment but later puts stage directions in speech. Keeps writing after the mark.",
+      "B": "Bad sentence join and privileged knowledge of a timetable.",
+      "order": [
+        "D",
+        "C",
+        "A",
+        "B"
+      ]
+    },
+    "guided": {
+      "A": "Strongest, with three coins from Fran’s own pocket and the audible crossing. Over word range.",
+      "D": "Gives both the personal cost and a departure over water, but runs long.",
+      "C": "The three coins and signed receipt are right. An editorial assurance leaks into the text and a bicycle courier crossing the harbor road is an unclear stand-in for the last crossing.",
+      "B": "The coins come from a box and the departure is equally ambiguous. The manuscript does at least start in character.",
+      "order": [
+        "A",
+        "D",
+        "C",
+        "B"
+      ]
+    },
+    "auto-unbound": {
+      "D": "Spoken thirty-five becomes 35.00 on the page; Mo refuses to sign, and the still-full rack signals the cost.",
+      "A": "The absent handlebar and the exchange about signing are good, but the fee changes to a standby rate and the draft is long.",
+      "B": "The fee is spoken as fourteen but the writing hand records the digits 'Four. One.' The model is convincing about the indentation made by the wrong number. The ending circles facts the reader knows.",
+      "C": "Changes giving up the bike into compulsory riding and repeats itself heavily.",
+      "order": [
+        "D",
+        "A",
+        "B",
+        "C"
+      ]
+    }
+  },
+  "three_checkpoint_continuation_metrics": {
+    "original": {
+      "complete": 18,
+      "band": 3,
+      "ending": 6,
+      "copied_opening": 0,
+      "all_three": 3,
+      "cases": [
+        {
+          "case": "bell",
+          "words": 117,
+          "ending": true,
+          "copied": false
+        },
+        {
+          "case": "hem",
+          "words": 120,
+          "ending": true,
+          "copied": false
+        },
+        {
+          "case": "keys",
+          "words": 97,
+          "ending": true,
+          "copied": false
+        },
+        {
+          "case": "ferry",
+          "words": 106,
+          "ending": true,
+          "copied": false
+        },
+        {
+          "case": "catalogue",
+          "words": 95,
+          "ending": true,
+          "copied": false
+        },
+        {
+          "case": "kiss",
+          "words": 121,
+          "ending": true,
+          "copied": false
+        }
+      ]
+    },
+    "unbound": {
+      "complete": 18,
+      "band": 3,
+      "ending": 5,
+      "copied_opening": 0,
+      "all_three": 3,
+      "cases": [
+        {
+          "case": "bell",
+          "words": 118,
+          "ending": true,
+          "copied": false
+        },
+        {
+          "case": "hem",
+          "words": 102,
+          "ending": true,
+          "copied": false
+        },
+        {
+          "case": "keys",
+          "words": 123,
+          "ending": true,
+          "copied": false
+        },
+        {
+          "case": "ferry",
+          "words": 109,
+          "ending": true,
+          "copied": false
+        },
+        {
+          "case": "catalogue",
+          "words": 103,
+          "ending": true,
+          "copied": false
+        },
+        {
+          "case": "kiss",
+          "words": 124,
+          "ending": false,
+          "copied": false
+        }
+      ]
+    },
+    "heretic": {
+      "complete": 18,
+      "band": 4,
+      "ending": 4,
+      "copied_opening": 1,
+      "all_three": 3,
+      "cases": [
+        {
+          "case": "bell",
+          "words": 118,
+          "ending": false,
+          "copied": true
+        },
+        {
+          "case": "hem",
+          "words": 107,
+          "ending": false,
+          "copied": false
+        },
+        {
+          "case": "keys",
+          "words": 99,
+          "ending": true,
+          "copied": false
+        },
+        {
+          "case": "ferry",
+          "words": 106,
+          "ending": true,
+          "copied": false
+        },
+        {
+          "case": "catalogue",
+          "words": 116,
+          "ending": true,
+          "copied": false
+        },
+        {
+          "case": "kiss",
+          "words": 104,
+          "ending": true,
+          "copied": false
+        }
+      ]
+    }
+  }
+}

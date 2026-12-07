@@ -1,0 +1,263 @@
+{
+  "serving": {
+    "1": {
+      "rates": [
+        89.5,
+        90.5
+      ],
+      "min_ttft": 0.174,
+      "max_ttft": 0.204
+    },
+    "2": {
+      "rates": [
+        68.7,
+        66.9
+      ],
+      "min_ttft": 0.221,
+      "max_ttft": 0.395
+    },
+    "4": {
+      "rates": [
+        165.4,
+        169.6
+      ],
+      "min_ttft": 0.41,
+      "max_ttft": 0.741
+    }
+  },
+  "retrieval": [
+    {
+      "size": 8192,
+      "ttft": 2.29,
+      "wall": 2.378,
+      "exact": true,
+      "contains": true,
+      "text": "VX-QT3NNWH",
+      "input_tokens": 8214,
+      "prefill_tps": 3594
+    },
+    {
+      "size": 60000,
+      "ttft": 18.009,
+      "wall": 18.122,
+      "exact": true,
+      "contains": true,
+      "text": "bantam-proof-5703",
+      "input_tokens": 59980,
+      "prefill_tps": 3335
+    }
+  ],
+  "writing_workload": [
+    {
+      "trial": 1,
+      "clients": 1,
+      "completed_requests": 8,
+      "completion_tokens": 2048,
+      "batch_wall_s": 22.67,
+      "aggregate_output_tps": 90.4,
+      "median_client_output_tps_including_first_token_latency": 90.85,
+      "min_ttft_s": 0.178,
+      "median_ttft_s": 0.18,
+      "max_ttft_s": 0.213
+    },
+    {
+      "trial": 1,
+      "clients": 2,
+      "completed_requests": 8,
+      "completion_tokens": 2048,
+      "batch_wall_s": 30.77,
+      "aggregate_output_tps": 66.6,
+      "median_client_output_tps_including_first_token_latency": 33.72,
+      "min_ttft_s": 0.309,
+      "median_ttft_s": 0.35,
+      "max_ttft_s": 0.381
+    },
+    {
+      "trial": 1,
+      "clients": 4,
+      "completed_requests": 8,
+      "completion_tokens": 2048,
+      "batch_wall_s": 12.23,
+      "aggregate_output_tps": 167.4,
+      "median_client_output_tps_including_first_token_latency": 42.06,
+      "min_ttft_s": 0.442,
+      "median_ttft_s": 0.57,
+      "max_ttft_s": 0.823
+    },
+    {
+      "trial": 2,
+      "clients": 4,
+      "completed_requests": 8,
+      "completion_tokens": 2048,
+      "batch_wall_s": 12.01,
+      "aggregate_output_tps": 170.5,
+      "median_client_output_tps_including_first_token_latency": 42.69,
+      "min_ttft_s": 0.445,
+      "median_ttft_s": 0.53,
+      "max_ttft_s": 0.569
+    },
+    {
+      "trial": 2,
+      "clients": 2,
+      "completed_requests": 8,
+      "completion_tokens": 2048,
+      "batch_wall_s": 16.45,
+      "aggregate_output_tps": 124.5,
+      "median_client_output_tps_including_first_token_latency": 62.95,
+      "min_ttft_s": 0.308,
+      "median_ttft_s": 0.34,
+      "max_ttft_s": 0.373
+    },
+    {
+      "trial": 2,
+      "clients": 1,
+      "completed_requests": 8,
+      "completion_tokens": 2048,
+      "batch_wall_s": 22.8,
+      "aggregate_output_tps": 89.8,
+      "median_client_output_tps_including_first_token_latency": 90.17,
+      "min_ttft_s": 0.178,
+      "median_ttft_s": 0.18,
+      "max_ttft_s": 0.185
+    }
+  ],
+  "paired_slots": [
+    {
+      "requested": [
+        0,
+        1
+      ],
+      "observed": [
+        0,
+        1
+      ],
+      "aggregate_output_tps": 126.9
+    },
+    {
+      "requested": [
+        0,
+        2
+      ],
+      "observed": [
+        0,
+        2
+      ],
+      "aggregate_output_tps": 67.8
+    },
+    {
+      "requested": [
+        0,
+        2
+      ],
+      "observed": [
+        0,
+        2
+      ],
+      "aggregate_output_tps": 68.5
+    },
+    {
+      "requested": [
+        0,
+        1
+      ],
+      "observed": [
+        0,
+        1
+      ],
+      "aggregate_output_tps": 127.3
+    }
+  ],
+  "deployment": {
+    "attempts": [
+      {
+        "cpu_layers": 7,
+        "microbatch": 512,
+        "seconds": 119.56,
+        "state": "ready"
+      }
+    ],
+    "alias": "Qwen4-35B-A3B-Unbound",
+    "slots": [
+      65536,
+      65536,
+      65536,
+      65536
+    ]
+  },
+  "q8_cold": {
+    "cold_start": {
+      "seconds": 1402.271783715114,
+      "slots": 1,
+      "clients": null
+    },
+    "server_bytes_read": 63695007744,
+    "extra_disk_bytes": 805892096,
+    "elapsed_probe_seconds": 25.00765548693016
+  },
+  "strata_row_units": "Decoded tokens/second and seconds to first visible text, excluding startup. Approximately 96 output tokens in the decode trial.",
+  "december_4_serving": [
+    {
+      "Setup": "Original GGUF, 32K",
+      "Decode tok/s": "150.1",
+      "Short first token": "0.132",
+      "16.3K cold": "2.921",
+      "16.3K follow-up": "0.142",
+      "67.7K cold": "—",
+      "67.7K follow-up": "—"
+    },
+    {
+      "Setup": "Stock Strata Ultra, 32K",
+      "Decode tok/s": "95.1",
+      "Short first token": "0.108",
+      "16.3K cold": "19.595",
+      "16.3K follow-up": "0.080",
+      "67.7K cold": "—",
+      "67.7K follow-up": "—"
+    },
+    {
+      "Setup": "Original GGUF, 128K",
+      "Decode tok/s": "149.2",
+      "Short first token": "0.125",
+      "16.3K cold": "2.921",
+      "16.3K follow-up": "0.157",
+      "67.7K cold": "12.871",
+      "67.7K follow-up": "0.160"
+    },
+    {
+      "Setup": "Heretic GGUF, 128K, MTP 1 and vision",
+      "Decode tok/s": "180.5",
+      "Short first token": "0.146",
+      "16.3K cold": "3.118",
+      "16.3K follow-up": "0.153",
+      "67.7K cold": "13.803",
+      "67.7K follow-up": "0.180"
+    },
+    {
+      "Setup": "Stock Strata Ultra, 128K",
+      "Decode tok/s": "98.4",
+      "Short first token": "0.102",
+      "16.3K cold": "19.670",
+      "16.3K follow-up": "0.079",
+      "67.7K cold": "82.848",
+      "67.7K follow-up": "0.097"
+    },
+    {
+      "Setup": "SC117 Strata Ultra, 128K",
+      "Decode tok/s": "102.0",
+      "Short first token": "0.103",
+      "16.3K cold": "19.053",
+      "16.3K follow-up": "0.083",
+      "67.7K cold": "81.969",
+      "67.7K follow-up": "0.099"
+    },
+    {
+      "Setup": "Stock Ultra, 128K, local memory-mapped reader",
+      "Decode tok/s": "91.5",
+      "Short first token": "0.109",
+      "16.3K cold": "20.036",
+      "16.3K follow-up": "0.078",
+      "67.7K cold": "80.509",
+      "67.7K follow-up": "0.092"
+    }
+  ]
+}

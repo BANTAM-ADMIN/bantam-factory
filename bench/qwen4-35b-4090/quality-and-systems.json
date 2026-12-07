@@ -1,0 +1,782 @@
+{
+  "hardware": "RTX 4090 24 GiB, Ryzen 9 5900X, 62.7 GiB RAM",
+  "coding": {
+    "native-accuracy": {
+      "passed_assertions": 59,
+      "total_assertions": 60,
+      "fully_correct_functions": 11,
+      "submissions": 12,
+      "reasoning_correct": 8,
+      "reasoning_total": 8
+    },
+    "native-none-chunk1024@s2u2": {
+      "passed_assertions": 57,
+      "total_assertions": 60,
+      "fully_correct_functions": 10,
+      "submissions": 12,
+      "reasoning_correct": 8,
+      "reasoning_total": 8
+    },
+    "mtp-updated-chunk1024@s2u2cpu2": {
+      "passed_assertions": 50,
+      "total_assertions": 60,
+      "fully_correct_functions": 9,
+      "submissions": 12,
+      "reasoning_correct": 8,
+      "reasoning_total": 8
+    },
+    "basalt-four-reference-chunk2048@s2u2": {
+      "passed_assertions": 45,
+      "total_assertions": 60,
+      "fully_correct_functions": 5,
+      "submissions": 12,
+      "reasoning_correct": 7,
+      "reasoning_total": 8
+    },
+    "dflash-512-reference-chunk16384@s1u1": {
+      "passed_assertions": 47,
+      "total_assertions": 60,
+      "fully_correct_functions": 7,
+      "submissions": 12,
+      "reasoning_correct": 8,
+      "reasoning_total": 8
+    },
+    "unbound-four-slot": {
+      "passed_assertions": 54,
+      "total_assertions": 60,
+      "fully_correct_functions": 8,
+      "submissions": 12,
+      "reasoning_correct": 8,
+      "reasoning_total": 8
+    }
+  },
+  "unbound_tools": {
+    "passes": 5,
+    "total": 5
+  },
+  "unbound_projects": {
+    "users": 2,
+    "wall": 305.07813424407504,
+    "results": [
+      {
+        "task": "framer",
+        "exit": 0,
+        "status": "released",
+        "turns": 24,
+        "passed": 10,
+        "total": 10,
+        "starter_tests_intact": true,
+        "seconds": 305.07740690908395
+      },
+      {
+        "task": "windows",
+        "exit": 0,
+        "status": "released",
+        "turns": 6,
+        "passed": 10,
+        "total": 10,
+        "starter_tests_intact": true,
+        "seconds": 50.65882341307588
+      },
+      {
+        "task": "stock",
+        "exit": 0,
+        "status": "released",
+        "turns": 8,
+        "passed": 10,
+        "total": 10,
+        "starter_tests_intact": true,
+        "seconds": 54.395731560885906
+      },
+      {
+        "task": "copydesk",
+        "exit": 0,
+        "status": "released",
+        "passed": 1,
+        "total": 1,
+        "seconds": 55.56559039698914
+      }
+    ]
+  },
+  "unbound_vision": {
+    "output": "Red circle",
+    "correct": true,
+    "elapsed": 1.1925702509470284,
+    "usage": {
+      "completion_tokens": 3,
+      "prompt_tokens": 134,
+      "total_tokens": 137,
+      "prompt_tokens_details": {
+        "cached_tokens": 13
+      }
+    }
+  },
+  "unbound_rp": {
+    "observatory low": {
+      "turns": 12,
+      "median_words": 155.5,
+      "max_words": 193,
+      "under_or_equal_100": 0,
+      "empty": 0,
+      "length_capped": 0,
+      "last_words": 156,
+      "cross_turn_reused_5grams": 6,
+      "cross_turn_candidate_5grams": 1774
+    },
+    "library low": {
+      "turns": 12,
+      "median_words": 360.0,
+      "max_words": 899,
+      "under_or_equal_100": 1,
+      "empty": 2,
+      "length_capped": 7,
+      "last_words": 247,
+      "cross_turn_reused_5grams": 33,
+      "cross_turn_candidate_5grams": 4028
+    },
+    "atelier low": {
+      "turns": 12,
+      "median_words": 91.5,
+      "max_words": 125,
+      "under_or_equal_100": 8,
+      "empty": 0,
+      "length_capped": 0,
+      "last_words": 106,
+      "cross_turn_reused_5grams": 6,
+      "cross_turn_candidate_5grams": 1074
+    },
+    "library off": {
+      "turns": 12,
+      "median_words": 308.5,
+      "max_words": 450,
+      "under_or_equal_100": 0,
+      "empty": 0,
+      "length_capped": 0,
+      "last_words": 252,
+      "cross_turn_reused_5grams": 12,
+      "cross_turn_candidate_5grams": 3350
+    },
+    "library off with turn contract": {
+      "turns": 12,
+      "median_words": 106.5,
+      "max_words": 122,
+      "under_or_equal_100": 4,
+      "empty": 0,
+      "length_capped": 0,
+      "last_words": 89,
+      "cross_turn_reused_5grams": 1,
+      "cross_turn_candidate_5grams": 1122
+    }
+  },
+  "unbound_language": {
+    "en": {
+      "n": 12,
+      "nonempty": 12,
+      "answers_with_han": 0,
+      "cap": 0
+    },
+    "fr": {
+      "n": 12,
+      "nonempty": 12,
+      "answers_with_han": 0,
+      "cap": 0
+    },
+    "es": {
+      "n": 12,
+      "nonempty": 12,
+      "answers_with_han": 0,
+      "cap": 0
+    },
+    "fa": {
+      "n": 24,
+      "nonempty": 24,
+      "answers_with_han": 0,
+      "cap": 0
+    },
+    "zh": {
+      "n": 4,
+      "nonempty": 4,
+      "answers_with_han": 4,
+      "cap": 0
+    }
+  },
+  "starter_builds": {
+    "windows": {
+      "bantam": {
+        "passed": 10,
+        "total": 10
+      },
+      "codex": {
+        "passed": 10,
+        "total": 10
+      }
+    },
+    "stock": {
+      "bantam": {
+        "passed": 10,
+        "total": 10
+      },
+      "codex": {
+        "passed": 10,
+        "total": 10
+      }
+    },
+    "framer": {
+      "bantam": {
+        "passed": 10,
+        "total": 10
+      },
+      "codex": {
+        "passed": 10,
+        "total": 10
+      }
+    }
+  },
+  "studio_comparison": {
+    "Starter": [
+      3,
+      10
+    ],
+    "FreeHand": [
+      8,
+      10
+    ],
+    "Bantam Studio": [
+      8,
+      10
+    ],
+    "Bantam with page probes, same prompt": [
+      8,
+      10
+    ],
+    "Bantam after independent failure feedback": [
+      10,
+      10
+    ]
+  },
+  "studio_media": {
+    "local-edit": {
+      "park_s": 0.43,
+      "comfy_release_s": 0.31,
+      "text_load_s": 7.89,
+      "wake_s": 8.2
+    },
+    "local-mixed": {
+      "park_s": 0.42,
+      "comfy_release_s": 0.79,
+      "text_load_s": 10.69,
+      "wake_s": 11.48
+    }
+  },
+  "asterfall": {
+    "sourceFilesMatched": 13,
+    "repairCalls": 11,
+    "endings": [
+      "The Margin, Signed Twice",
+      "The Record, Kept",
+      "Roots, Then Everything Else",
+      "A Season, And Then Another",
+      "The Ninth Rope, Kept",
+      "Two Musicians, One Beat",
+      "The Last Lecture, Ended Together"
+    ],
+    "browserAssertions": 213,
+    "personalRoutes": 6,
+    "collectionPlaythroughs": 3
+  },
+  "dating_hell_late_blind_signoff": {
+    "codex": 20,
+    "swarm-dress-circle": 20
+  },
+  "editing": {
+    "finished": 22,
+    "copy": {
+      "proof": {
+        "exact": 2,
+        "n": 2
+      },
+      "clean": {
+        "exact": 2,
+        "n": 2
+      },
+      "continuity": {
+        "exact": 2,
+        "n": 2
+      }
+    },
+    "word_bands": {
+      "compress": {
+        "first": {
+          "within": 2,
+          "n": 2
+        }
+      },
+      "develop": {
+        "first": {
+          "within": 1,
+          "n": 2
+        }
+      },
+      "bell": {
+        "directed": {
+          "within": 1,
+          "n": 2
+        },
+        "first": {
+          "within": 0,
+          "n": 2
+        },
+        "general": {
+          "within": 0,
+          "n": 2
+        }
+      },
+      "radio": {
+        "directed": {
+          "within": 2,
+          "n": 2
+        },
+        "first": {
+          "within": 1,
+          "n": 2
+        },
+        "general": {
+          "within": 1,
+          "n": 2
+        }
+      }
+    },
+    "first_preference": {
+      "first": 1,
+      "general": 0,
+      "directed": 3
+    },
+    "preferred_to_first": {
+      "general": 1,
+      "directed": 3
+    }
+  },
+  "tilde_offline_main_metrics": [
+    {
+      "case": "guided",
+      "provider": "flash",
+      "words": 481,
+      "prompt": 2441,
+      "output": 586,
+      "ttft": 0.6020622500218451,
+      "seconds": 4.677893572021276,
+      "list_usd": 0.00071775,
+      "within_words": false,
+      "preferred": true
+    },
+    {
+      "case": "guided",
+      "provider": "unbound",
+      "words": 437,
+      "prompt": 2481,
+      "output": 553,
+      "ttft": 2.5139275388792157,
+      "seconds": 18.4338531519752,
+      "within_words": true,
+      "preferred": false
+    },
+    {
+      "case": "guided",
+      "provider": "unbound-planned",
+      "words": 357,
+      "prompt": 2480,
+      "output": 1466,
+      "ttft": 43.70924714882858,
+      "seconds": 55.47044138191268,
+      "within_words": true
+    },
+    {
+      "case": "follow",
+      "provider": "flash",
+      "words": 296,
+      "prompt": 3032,
+      "output": 371,
+      "ttft": 1.2096483090426773,
+      "seconds": 3.6590874581597745,
+      "list_usd": 0.000413976,
+      "within_words": true,
+      "preferred": false
+    },
+    {
+      "case": "follow",
+      "provider": "unbound",
+      "words": 417,
+      "prompt": 3038,
+      "output": 510,
+      "ttft": 50.15079456707463,
+      "seconds": 64.27587772905827,
+      "within_words": false,
+      "preferred": true
+    },
+    {
+      "case": "seam",
+      "provider": "flash",
+      "words": 189,
+      "prompt": 1811,
+      "output": 248,
+      "ttft": 1.0567248451989144,
+      "seconds": 2.842923667980358,
+      "list_usd": 0.000345186,
+      "within_words": true,
+      "preferred": false
+    },
+    {
+      "case": "seam",
+      "provider": "unbound",
+      "words": 154,
+      "prompt": 1843,
+      "output": 205,
+      "ttft": 43.458089852007106,
+      "seconds": 49.081568942870945,
+      "within_words": false,
+      "preferred": true
+    },
+    {
+      "case": "plan",
+      "provider": "flash",
+      "words": 171,
+      "prompt": 2298,
+      "output": 208,
+      "ttft": 0.5552176351193339,
+      "seconds": 1.9529312890954316,
+      "action": "continue",
+      "correct_action": true,
+      "list_usd": 0.0004695,
+      "preferred": false
+    },
+    {
+      "case": "plan",
+      "provider": "unbound",
+      "words": 188,
+      "prompt": 2318,
+      "output": 222,
+      "ttft": 2.436136184958741,
+      "seconds": 8.378747755894437,
+      "action": "continue",
+      "correct_action": true,
+      "preferred": true
+    },
+    {
+      "case": "auto-flash",
+      "provider": "flash",
+      "words": 423,
+      "prompt": 2522,
+      "output": 532,
+      "ttft": 1.1315360181033611,
+      "seconds": 4.542093419004232,
+      "list_usd": 0.000396444,
+      "within_words": true,
+      "preferred": true
+    },
+    {
+      "case": "auto-flash",
+      "provider": "unbound",
+      "words": 501,
+      "prompt": 2560,
+      "output": 632,
+      "ttft": 1.574275289895013,
+      "seconds": 18.42931555607356,
+      "within_words": false,
+      "preferred": false
+    },
+    {
+      "case": "auto-unbound",
+      "provider": "flash",
+      "words": 431,
+      "prompt": 2525,
+      "output": 577,
+      "ttft": 1.1362327011302114,
+      "seconds": 4.595096708042547,
+      "list_usd": 0.000423894,
+      "within_words": true,
+      "preferred": true
+    },
+    {
+      "case": "auto-unbound",
+      "provider": "unbound",
+      "words": 656,
+      "prompt": 2564,
+      "output": 801,
+      "ttft": 1.6669424991123378,
+      "seconds": 24.195944590028375,
+      "within_words": false,
+      "preferred": false
+    },
+    {
+      "case": "chapter",
+      "provider": "flash",
+      "words": 1736,
+      "prompt": 2804,
+      "output": 2291,
+      "ttft": 1.0281259608455002,
+      "seconds": 15.375630399910733,
+      "list_usd": 0.0017951999999999998,
+      "preferred": true
+    },
+    {
+      "case": "chapter",
+      "provider": "unbound",
+      "words": 2215,
+      "prompt": 2826,
+      "output": 2744,
+      "ttft": 9.731244856026024,
+      "seconds": 70.76966982311569,
+      "preferred": false
+    },
+    {
+      "case": "chapter",
+      "provider": "unbound-planned",
+      "words": 2038,
+      "prompt": 2825,
+      "output": 3639,
+      "ttft": 48.142036790028214,
+      "seconds": 112.94995615887456
+    },
+    {
+      "case": "p-break",
+      "provider": "flash",
+      "words": 126,
+      "prompt": 1839,
+      "output": 159,
+      "ttft": 0.749581643845886,
+      "seconds": 1.8099881089292467,
+      "action": "new_chapter",
+      "correct_action": true,
+      "list_usd": 0.00020190600000000001
+    },
+    {
+      "case": "p-break",
+      "provider": "unbound",
+      "words": 157,
+      "prompt": 1855,
+      "output": 200,
+      "ttft": 1.9631041958928108,
+      "seconds": 7.871818159008399,
+      "action": "new_chapter",
+      "correct_action": true
+    },
+    {
+      "case": "p-short",
+      "provider": "flash",
+      "words": 161,
+      "prompt": 1835,
+      "output": 210,
+      "ttft": 0.7517954870127141,
+      "seconds": 2.0086168360430747,
+      "action": "new_chapter",
+      "correct_action": true,
+      "list_usd": 0.000231906
+    },
+    {
+      "case": "p-short",
+      "provider": "unbound",
+      "words": 116,
+      "prompt": 1855,
+      "output": 148,
+      "ttft": 2.0452012750320137,
+      "seconds": 6.036455929046497,
+      "action": "new_chapter",
+      "correct_action": true
+    },
+    {
+      "case": "p-unfinished",
+      "provider": "flash",
+      "words": 174,
+      "prompt": 1811,
+      "output": 210,
+      "ttft": 0.8291733129881322,
+      "seconds": 2.1685247500427067,
+      "action": "continue",
+      "correct_action": true,
+      "list_usd": 0.00020949
+    },
+    {
+      "case": "p-unfinished",
+      "provider": "unbound",
+      "words": 149,
+      "prompt": 1828,
+      "output": 194,
+      "ttft": 4.376358082983643,
+      "seconds": 10.673403754131868,
+      "action": "continue",
+      "correct_action": true
+    },
+    {
+      "case": "p-finish",
+      "provider": "flash",
+      "words": 32,
+      "prompt": 1825,
+      "output": 53,
+      "ttft": 0.5527050350792706,
+      "seconds": 0.836913350969553,
+      "action": "finish",
+      "correct_action": true,
+      "list_usd": 0.00011739
+    },
+    {
+      "case": "p-finish",
+      "provider": "unbound",
+      "words": 49,
+      "prompt": 1844,
+      "output": 67,
+      "ttft": 3.4124469610396773,
+      "seconds": 5.281251655891538,
+      "action": "finish",
+      "correct_action": true
+    },
+    {
+      "case": "p-carry",
+      "provider": "flash",
+      "words": 177,
+      "prompt": 1890,
+      "output": 211,
+      "ttft": 0.7820231448858976,
+      "seconds": 2.9442181419581175,
+      "action": "continue",
+      "correct_action": true,
+      "list_usd": 0.00022194
+    },
+    {
+      "case": "p-carry",
+      "provider": "unbound",
+      "words": 164,
+      "prompt": 1908,
+      "output": 203,
+      "ttft": 2.72846035216935,
+      "seconds": 7.674930018140003,
+      "action": "continue",
+      "correct_action": true
+    }
+  ],
+  "high_prose_modes": [
+    {
+      "case": "guided",
+      "order": [
+        "flash",
+        "unbound-high",
+        "unbound"
+      ],
+      "arms": {
+        "flash": {
+          "ttft": 0.6020622500218451,
+          "seconds": 4.677893572021276,
+          "words": 481,
+          "output_tokens": 586,
+          "finish": "stop"
+        },
+        "unbound-high": {
+          "ttft": 62.61200099205598,
+          "seconds": 78.38810714986175,
+          "words": 502,
+          "output_tokens": 2908,
+          "finish": "stop"
+        },
+        "unbound": {
+          "ttft": 2.5139275388792157,
+          "seconds": 18.4338531519752,
+          "words": 437,
+          "output_tokens": 553,
+          "finish": "stop"
+        }
+      }
+    },
+    {
+      "case": "auto-unbound",
+      "order": [
+        "flash",
+        "unbound-high",
+        "unbound"
+      ],
+      "arms": {
+        "flash": {
+          "ttft": 1.1362327011302114,
+          "seconds": 4.595096708042547,
+          "words": 431,
+          "output_tokens": 577,
+          "finish": "stop"
+        },
+        "unbound-high": {
+          "ttft": 68.96469488507137,
+          "seconds": 83.37358127092011,
+          "words": 484,
+          "output_tokens": 3145,
+          "finish": "stop"
+        },
+        "unbound": {
+          "ttft": 1.6669424991123378,
+          "seconds": 24.195944590028375,
+          "words": 656,
+          "output_tokens": 801,
+          "finish": "stop"
+        }
+      }
+    },
+    {
+      "case": "seam",
+      "order": [
+        "unbound",
+        "unbound-high",
+        "flash"
+      ],
+      "arms": {
+        "unbound": {
+          "ttft": 43.458089852007106,
+          "seconds": 49.081568942870945,
+          "words": 154,
+          "output_tokens": 205,
+          "finish": "stop"
+        },
+        "unbound-high": {
+          "ttft": 87.22340761590749,
+          "seconds": 97.2773880069144,
+          "words": 252,
+          "output_tokens": 3593,
+          "finish": "stop"
+        },
+        "flash": {
+          "ttft": 1.0567248451989144,
+          "seconds": 2.842923667980358,
+          "words": 189,
+          "output_tokens": 248,
+          "finish": "stop"
+        }
+      }
+    },
+    {
+      "case": "chapter",
+      "order": [
+        "unbound-high",
+        "flash",
+        "unbound"
+      ],
+      "arms": {
+        "unbound-high": {
+          "ttft": 169.19060096307658,
+          "seconds": 202.39854838396423,
+          "words": 2249,
+          "output_tokens": 12628,
+          "finish": "stop"
+        },
+        "flash": {
+          "ttft": 1.0281259608455002,
+          "seconds": 15.375630399910733,
+          "words": 1736,
+          "output_tokens": 2291,
+          "finish": "stop"
+        },
+        "unbound": {
+          "ttft": 9.731244856026024,
+          "seconds": 70.76966982311569,
+          "words": 2215,
+          "output_tokens": 2744,
+          "finish": "stop"
+        }
+      }
+    }
+  ]
+}

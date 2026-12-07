@@ -1,0 +1,11 @@
+profile,slots,clients,slot_context,input_target,output_case,rounds,expected_rounds,requests,completed,median_input_tokens,median_output_tokens,cached_input_tokens,aggregate_output_tps,first_ttft,median_ttft,p95_ttft,last_ttft,quick_clients_last_ttft,long_clients_last_ttft,lookup_exact,lookup_total,generation_contains_id,generation_total,capped,wall_seconds
+native-none-chunk1024@s16u16ctx4096,16,16,4096,128,lookup,1,1,16,16,134.0,9.0,13,69.47,0.312,1.87,1.88,1.88,1.88,,16,16,0,0,0,2.073
+native-none-chunk1024@s16u16ctx4096,16,16,4096,128,long,1,1,16,16,135.5,1024.0,208,531.77,1.36,1.83,1.836,1.836,,1.836,0,0,13,16,16,30.81
+native-none-chunk1024@s16u16ctx4096,16,16,4096,512,lookup,1,1,16,16,518.0,9.0,208,41.51,0.894,2.53,3.275,3.275,3.275,,16,16,0,0,0,3.469
+native-none-chunk1024@s16u16ctx4096,16,16,4096,2048,long,1,1,16,16,2055.0,1024.0,208,427.0,1.534,5.5,8.61,8.61,,8.61,0,0,16,16,16,38.37
+native-none-chunk1024@s16u16ctx4096,16,16,4096,512,mixed,1,1,16,16,522.0,9.0,208,101.01,0.869,2.29,2.78,2.78,2.78,2.676,15,15,1,1,1,11.474
+native-none-chunk1024@s8u8ctx4096,8,8,4096,128,lookup,1,1,8,8,137.0,9.0,13,54.77,0.396,1.17,1.174,1.174,1.174,,8,8,0,0,0,1.315
+native-none-chunk1024@s8u8ctx4096,8,8,4096,128,long,1,1,8,8,136.5,1024.0,104,398.96,0.711,0.96,0.968,0.968,,0.968,0,0,5,8,8,20.533
+native-none-chunk1024@s8u8ctx4096,8,8,4096,512,lookup,1,1,8,8,518.0,9.0,104,42.73,1.2,1.48,1.538,1.538,1.538,,8,8,0,0,0,1.685
+native-none-chunk1024@s8u8ctx4096,8,8,4096,2048,long,1,1,8,8,2055.0,1024.0,104,335.12,1.517,3.28,4.212,4.212,,4.212,0,0,7,8,8,24.445
+native-none-chunk1024@s8u8ctx4096,8,8,4096,512,mixed,1,1,8,8,521.0,9.0,104,108.19,0.892,1.25,1.335,1.335,1.335,1.249,7,7,1,1,1,10.047

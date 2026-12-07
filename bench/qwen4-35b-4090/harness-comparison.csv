@@ -1,0 +1,24 @@
+setup,harness,cancel-async-tasks,log-summary-date-ranges,sqlite-db-truncate,balanced_pass_pct,total_passes,trials,total_seconds,total_model_calls,total_output_tokens,median_seconds,median_model_calls,median_output_tokens
+Local Heretic SMX4_L,mini,0/3,1/1,1/1,66.7,2,5,695.2,88,71762,148.0,16,17291
+Local Heretic SMX4_L,bantam,2/3,1/1,0/1,55.6,3,5,1385.0,139,169928,130.2,15,17974
+Published stock FP8,codex,3/3,3/3,3/3,100.0,9,9,1633.9,96,131327,141.0,12,10726
+Published stock FP8,copilot-cli,3/3,3/3,3/3,100.0,9,9,2109.0,115,168529,194.2,10,15941
+Published stock FP8,mini-swe-agent,3/3,3/3,3/3,100.0,9,9,2332.0,152,172538,176.4,11,13259
+Published stock FP8,pi,3/3,3/3,3/3,100.0,9,9,1482.1,95,109017,123.4,7,10393
+Published stock FP8,zcode,3/3,3/3,3/3,100.0,9,9,2307.9,125,159503,225.6,10,17870
+Published stock FP8,fx,3/3,3/3,2/3,88.9,8,9,2118.5,113,169680,197.6,9,17134
+Published stock FP8,grok-build,2/3,3/3,3/3,88.9,8,9,4064.9,215,318517,486.9,19,40733
+Published stock FP8,kimi-code,2/3,3/3,3/3,88.9,8,9,1712.0,80,136861,103.0,7,8539
+Published stock FP8,openclaw,3/3,3/3,2/3,88.9,8,9,2477.4,70,126166,142.2,8,7089
+Published stock FP8,opencode,3/3,3/3,2/3,88.9,8,9,4238.1,120,339323,509.9,12,38678
+Published stock FP8,openhands-sdk,3/3,3/3,2/3,88.9,8,9,2452.7,124,181348,142.2,15,8783
+Published stock FP8,qwen-code,3/3,3/3,2/3,88.9,8,9,2754.2,90,218820,250.9,10,20049
+Published stock FP8,antigravity,1/3,3/3,3/3,77.8,7,9,1203.7,72,99539,125.1,9,9881
+Published stock FP8,cline,1/3,3/3,3/3,77.8,7,9,1864.2,140,150805,90.3,10,7056
+Published stock FP8,deepseek-harness,1/3,3/3,3/3,77.8,7,9,3510.9,100,263082,375.0,11,28062
+Published stock FP8,reasonix,2/3,3/3,2/3,77.8,7,9,3406.9,135,272953,353.5,8,29851
+Published stock FP8,claude-code,2/3,3/3,1/3,66.7,6,9,4480.1,99,335429,541.5,11,45211
+Published stock FP8,hermes,1/3,3/3,2/3,66.7,6,9,3036.1,91,229462,226.0,10,17297
+Published stock FP8,mistral-vibe,2/3,3/3,1/3,66.7,6,9,3871.3,84,105750,260.4,7,2164
+Published stock FP8,oh-my-pi,1/3,3/3,2/3,66.7,6,9,3208.6,99,254163,277.7,7,22723
+Local Heretic four slots (1536) / parallel,bantam,1/3,1/1,1/1,77.8,3,5,1152.9,72,64743,308.0,16,17552

@@ -54,7 +54,22 @@ For **eight and sixteen clients**, the tested Heretic llama.cpp configuration re
 - Basalt’s initial runs emitted punctuation on long prompts. The locally tested SM89 patch added the needed segmented-attention path, made speculative commit synchronous, and used FP16/cuBLAS for the affected expert prefill. The repaired four-slot path returned **4/4** correct independent 60K lookups. Four Basalt slots used INT8 KV and disabled speculative decoding. The single DFlash2 slot used K8V4 KV, a speculative window of eight and 65,536 tokens of context. To reproduce the SM89 fixes, run <code>gzip -dc /path/to/basalt-sm89-tested.patch.gz | git apply -</code> in a checkout at the linked Ada revision. [Tested patch with license notices](basalt-sm89-tested.patch.gz) · [Pinned Ada fork](https://github.com/KurrynDev13/Basalt-Ada/tree/620095845f868e4cb618fd3e092905a35fe31ecb)
 - Heretic **Q8_0** was verified as a 59.4 GB file. The cold USB-SSD/mmap run offloaded 18 CPU expert layers, took **23.4 minutes to start** and delivered **4.65 effective tok/s** on its first 192-token request while storage I/O continued. This answers what happened with that memory arrangement. Resident Q8, Q6 and native FP8 quality or speed on this machine remain open. [Q8 disk and startup measurements](deployment-results.json)
 - A dedicated **vLLM W4A16** safetensors checkpoint and environment were staged separately. The trial stopped during staging and there is no validated local TTFT, throughput or quality result. Publisher weight estimates and results from larger accelerators cannot decide this comparison. [Pinned vLLM candidate](https://huggingface.co/darrellbest/Qwen4-35B-A3B-Heretic-W4A16/tree/9a8657dde7d4fbb6e474c17aa29d7815af4d0f17)
-- The installed Unbound GGUF is **37.30 GB**, with a separate Q8_0 vision projector. Seven MoE layers use CPU, the Q4_0 KV cache serves four slots, a 13.1 GiB lookup table uses shared RAM, and the projector stays on CPU. Batch is 2,048 and microbatch 512, with drafting off. A cold start from the internal model drive took **119.56 s** including preparation. Keeping the worker warm avoids charging that cost to each request. The removable testvolume holds the large engine experiments separately. [Deployment measurements](deployment-results.json)
+- The installed Unbound GGUF is **37.30 GB**, with a separate Q8_0 vision projector. Seven MoE layers use CPU, the Q4_0 KV cache serves four slots, a 13.1 GiB lookup table uses shared RAM, and the projector stays on CPU. Batch is 2,048 and microbatch 512, with drafting off. A cold start from the internal model drive took **119.56 s** including preparation. Keeping the worker warm avoids charging that cost to each request. [Deployment measurements](deployment-results.json)
+
+### Where the model files live
+
+Unbound loads from the internal SATA SSD. The Heretic GGUF, vision projector, updated MTP head and DFlash2 drafter remain on the internal NVMe. The removable Samsung T7 negotiated a 480 Mbit/s USB connection on this machine. It holds the optional Q8 experiment and benchmark records. The serving gateway reads its models from internal storage.
+
+The 40.93 GiB Basalt pack is a build product. The measured base conversion took 168.1 seconds, followed by the DFlash attachment. We removed the converted pack, its USB copy and the superseded MTP head. A subsequent converter dry run matched the original 14-section base layout of 43,393,978,868 bytes. The original DFlash build produced 15 sections and 43,943,441,841 bytes. We retained the input fingerprints and per-section checksums locally.
+
+To recreate the tested pack on an internal drive, run these commands in the pinned Ada checkout with the paths set to your local inputs. The second command needs the drafter directory containing its configuration and safetensors weights.
+
+```bash
+python tools/convert/convert.py --gguf "$HERETIC_GGUF" --mmproj "$HERETIC_PROJECTOR" \
+    --compat-bf16 --workers 2 --name Qwen4-35B-A3B-Heretic --out "$BASALT_PACK"
+python tools/convert/convert.py --dflash2 "$DFLASH_DIR" --into "$BASALT_PACK" \
+    --undo-dir "$BASALT_UNDO_DIR"
+```
 
 ## What the installed Unbound model does
 

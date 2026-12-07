@@ -24,6 +24,8 @@ const FILE_EXT = new Set(("py c h cpp cc hpp rs go js mjs ts txt md csv tsv json
   + "png jpg pdf log lock cfg pyx").split(" "));
 // A file/path token: backticked, quoted, or a bare name that ENDS in a known extension.
 const FILE_TOKEN = /`([^`]+)`|"([^"]+)"|'([^']+)'|((?:\/|\.\/|~\/)?[\w/.-]+\.[A-Za-z0-9]{1,6})\b/g;
+const NAMED_FILE = String.raw`(?:\x60[^\x60]+\x60|"[^"]+"|'[^']+'|(?:\/|\.\/|~\/)?[\w/.-]+\.[A-Za-z0-9]{1,6})`;
+const PRESERVE_NAMED_FILES_RE = new RegExp(`^preserve\\s+(?:(?:the|existing)\\s+)*(${NAMED_FILE}(?:\\s*(?:,\\s*(?:and\\s+)?|and\\s+)${NAMED_FILE})*)[.!?]?$`, "i");
 const EDIT_VERB = /(?:edit|modif\w*|chang\w*|touch\w*|alter\w*)/i;
 const FORBID_RE = new RegExp(`\\b(?:do not|don'?t|must not|may not|cannot|without)\\s+${EDIT_VERB.source}`, "i");
 const NEGATIVE_PREFIX_RE = /\b(?:do not|don'?t|must not|may not|cannot|without)\s+/i;
@@ -76,6 +78,13 @@ export function extractImmutable(instruction) {
   const editable = new Set();
   let sentence = "", preserveExistingTests = false, existingTestExceptions = null;
   for (const s of sentences(instruction)) {
+    // Freeze only a direct list of named files. Preserving a behavior or output
+    // format does not forbid editing a source or creating a requested artifact.
+    const preserved = PRESERVE_NAMED_FILES_RE.exec(s);
+    if (preserved) {
+      const named = filesIn(preserved[1]);
+      if (named.length) { named.forEach(file => forbidden.add(file)); sentence ||= s; continue; }
+    }
     // A negation can govern a coordinated verb: "Do not add dependencies or
     // modify package.json or existing public tests." Stop before a positive
     // contrast/permission rather than transferring the negation into it.

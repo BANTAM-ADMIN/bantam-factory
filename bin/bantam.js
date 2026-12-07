@@ -45,6 +45,7 @@ import { sampleAnswers, stabilityReport, renderStabilityReport } from "../src/lo
 import { makeStreamRenderer } from "../src/logic/stream-render.js";
 import { makeAttendantState, noteAttendantEvent, buildAttendantPrompt, pendingOperatorRequests } from "../src/logic/attendant.js";
 import { loadUserSettings, saveUserSetting } from "../src/logic/user-settings.js";
+import { saveImageWorker } from "../src/logic/image-worker-setting.js";
 import { resolveCodexapiConfig, findCodexapiCheckout, bridgeStatus, codexapiChoices, launchBridge } from "../src/codexapi-bridge.js";
 import {
   CONTEXT_MODES,
@@ -208,6 +209,11 @@ if (savedApi?.presets) {
   cliModelOptions.__presets = savedApi.presets;
 }
 const cmd = args._[0];
+if (args.commonplace && args['no-commonplace']) { console.error('Choose --commonplace or --no-commonplace'); process.exit(2); }
+if (args.commonplace) process.env.BANTAM_COMMONPLACE = '1';
+if (args['no-commonplace']) delete process.env.BANTAM_COMMONPLACE;
+if (args['commonplace-url']) process.env.COMMONPLACE_URL = String(args['commonplace-url']);
+if (args['commonplace-token-file']) process.env.COMMONPLACE_TOKEN_FILE = path.resolve(String(args['commonplace-token-file']));
 if (args.rea) {
   const { reaUnavailableReason } = await import("../src/rea-addon.js");
   const reason = reaUnavailableReason();
@@ -827,6 +833,20 @@ if (cmd === "supervise") {
   console.log(renderSupervisorReport(r, { source: target }));
   if (args.json) console.log(JSON.stringify(r, null, 1));
   process.exit(r.findings.some((f) => f.severity === "high") ? 1 : 0);
+}
+if (cmd === 'commonplace') {
+  const sub=args._[1]??'status';
+  try {
+    if(sub==='start'||sub==='serve'){
+      const {startCommonplace}=await import('../src/commonplace-addon.js');
+      await startCommonplace();
+    }else if(['install','status'].includes(sub)){
+      const {commonplaceCommand}=await import('../src/commonplace.js');
+      const message=await commonplaceCommand(sub);
+      console.log(message);
+    }else throw new Error('Use bantam commonplace install|start|status, or bantam addons install commonplace');
+  }catch(error){console.error('Commonplace: '+error.message);process.exit(1);}
+  process.exit(0);
 }
 if (cmd === "addons") {
   const { renderAddons, ADDONS } = await import("../src/addons.js");
@@ -1488,10 +1508,9 @@ if (!process.env.BANTAM_IMAGE_GENERATION_PROVIDER && imageModeState.source !== '
   if (['off', 'codex', 'comfyui'].includes(saved)) process.env.BANTAM_IMAGE_GENERATION_PROVIDER = saved;
 }
 function applyGenerationProvider(provider) {
+  saveImageWorker(provider === 'comfyui' ? 'local' : provider);
   process.env.BANTAM_IMAGE_GENERATION_PROVIDER = provider;
   applyImageMode(provider === 'codex');
-  saveUserSetting('imageGenerationProvider', provider);
-  saveUserSetting('imageMode', provider === 'codex');
 }
 // A preview changes the shape of the conversation, so it is deliberately
 // opt-in.  An environment value is useful for scripts; the REPL setting is
@@ -1739,6 +1758,7 @@ function sessionModeEntries({ contextMode, contextSource, stream, deepResearch, 
       command: ":image [comfyui|codex|off]", detail: generationProvider() === 'comfyui' ? 'images run through your configured ComfyUI API' : describeImageMode(generationProvider() === 'codex') },
     { key: "eyes", value: imageProvider, command: ":eyes [auto|local|codex]", detail: describeImageProvider(imageProvider) },
     { key: "rea", value: process.env.BANTAM_REA_MCP === "1" ? "on" : "off", command: ":rea [on|off|status]", detail: "reverse-engineering add-on tools (bantam addons install rea)" },
+    { key: "commonplace", value: process.env.BANTAM_COMMONPLACE === '1' ? 'on' : 'off', command: ':commonplace [install|on|off|status]', detail: 'optional local knowledge and research memory' },
   ];
 }
 
@@ -2449,7 +2469,7 @@ if (cmd === undefined || cmd === "chat") {
   try {
     // Keep setup which touches the lane workspace inside the same lease cleanup
     // boundary as the run itself.
-    skillSnapshot = skillsCfg ? snapshotTree(workspace) : null;
+    skillSnapshot = (skillsCfg||process.env.BANTAM_COMMONPLACE==='1') ? snapshotTree(workspace) : null;
     // A saved artifact recorded finalDiff: null for every run, because nothing
     // on this path ever prepared a baseline — so the one record of what the run
     // PRODUCED was missing from exactly the artifact kept for diagnosis. Only
@@ -3840,6 +3860,7 @@ async function execCommand() {
     "profile", "temperature", "act-temperature", "top-p", "top-k", "think",
     "ground", "no-ground", "shell-network", "allow-installs", "api-url", "api-key", "api-dialect",
     "model", "deepseek", "codex", "codex-effort", "write-batch", "context-mode",
+    "commonplace", "no-commonplace", "commonplace-url", "commonplace-token-file",
   ]);
   const unknown = Object.keys(args).find((key) => key !== "_" && !supportedOptions.has(key));
   if (unknown) usageError(`unknown option --${unknown}`);
@@ -5349,6 +5370,13 @@ async function repl() {
       continue;
     }
 
+    if (/^:commonplace\b/i.test(request)) {
+      const { commonplaceCommand } = await import('../src/commonplace.js');
+      try { console.log('  ' + await commonplaceCommand(request.replace(/^:commonplace\b\s*/i, ''))); }
+      catch(error) { console.log('  Commonplace: '+error.message); }
+      continue;
+    }
+
     // `:rea` — connect requests to the REA reverse-engineering add-on (src/rea-addon.js).
     if (/^:rea\b/i.test(request)) {
       const { reaUnavailableReason, findReaRoot, reaInstalledVersion } = await import("../src/rea-addon.js");
@@ -5849,7 +5877,7 @@ async function repl() {
     // Snapshot at request start so skill distillation can mint (it requires an integrity-clean
     // verdict; without this, --skills in the REPL silently never learned). Fresh per request —
     // the workspace legitimately evolves between requests, and the baseline is "state at ask".
-    const skillSnapshot = skillsCfg ? snapshotTree(workspace) : null;
+    const skillSnapshot = (skillsCfg||process.env.BANTAM_COMMONPLACE==='1') ? snapshotTree(workspace) : null;
     try {
       if (selfImproveRequest) {
         const harnessWorkspace = repoRoot();
@@ -6865,7 +6893,9 @@ bantam models remove <name>       unregister a model    ·    bantam models path
 bantam setup                       guided: existing server, Codex, or opt-in DavidAU 24GB stock
 bantam setup --stock-profile 72k-cpu-vision|92k-cpu-vision|72k-gpu-vision|tiel-32k-cpu-experts [--yes]
                                   managed Linux/NVIDIA profile; --yes authorizes download and launch
-bantam addons [install <name>]    list the optional add-ons (vision, speculative decoding, REA) with sizes — nothing optional is bundled
+bantam addons [install <name>]    list optional add-ons (Commonplace, vision, speculative decoding, REA) with sizes
+bantam commonplace install|start|status
+                                  install optional CPU knowledge memory, start its service, or check access
 bantam supervise [film.json] [--json]
                                   read a saved run back and draft findings with evidence (see docs/SUPERVISOR.md)
 bantam doctor --api-url URL [--api-key KEY] [--model NAME] [--api-dialect llamacpp|vllm]  use an existing OpenAI-compatible server (validates + saves it)
@@ -6884,6 +6914,8 @@ Common model flags: [--endpoint URL] [--profile qwen|qwen4|qwen4-native|gemma|in
 More run flags: [--tui] [--title "..."] [--plan] [--skills [path]] [--lang X] [--no-pregate] [--no-ground] [--no-edit] [--analysis] [--rea]
   --analysis: inspect and answer; disable file edits, shell and done; preserve complete source read ranges.
   --rea:      connect the REA reverse-engineering add-on (bantam addons install rea); BANTAM_REA_TOOLS narrows its tools.
+  --commonplace: opt in to local knowledge memory; --no-commonplace disables it.
+               --commonplace-token-file PATH supplies its local service token; --commonplace-url selects the local service.
 Usage display: [--usage] [--no-usage] (or BANTAM_USAGE=on|off); in chat use :usage [on|off|reset]
 Images:        :image codex | comfyui | off selects the generation provider. ComfyUI uses the local
                API workflow in .bantam/comfyui.json; :image check verifies it, :image sizes lists Krea dimensions,

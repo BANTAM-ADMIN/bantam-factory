@@ -43,7 +43,7 @@ import { terminalClosureAllowance, terminalClosureEligible, terminalClosureNote,
 import { createTestProvenance } from "./test-provenance.js";
 import { priorDiagnosisFollowup } from "./diagnosis-evidence.js";
 import { contractStateAuditEnabled, collectionContractAuditApplies, collectContractAuditSources, runContractStateAudit, formatContractStateAudit, collectionReviewScope, collectionAuditHasNoFindings } from "./contract-state-audit.js";
-import { assertionInput, reviewAssertionGrounding, inlineThrowCheck, coverageAssertions, updateAssertionRecovery, assertionRecoveryText, proposeAssertionCorrection, publicRequirementQuote } from "./assertion-grounding.js";
+import { assertionInput, reviewAssertionGrounding, inlineThrowCheck, coverageAssertions, standaloneCoverageHint, updateAssertionRecovery, assertionRecoveryText, proposeAssertionCorrection, publicRequirementQuote } from "./assertion-grounding.js";
 import { failedAssertionSite } from "./failed-assertion-site.js";
 import { wordsForDirectCommand } from "./verification-command.js";
 import { permitsWholeAssertionCoverage } from "./assertion-execution-scope.js";
@@ -62,7 +62,7 @@ import { deriveCliContract } from "./contract-cli-assertion-spec.js";
 import { runContractCliStation, formatContractCliStation, createCliProposalCache } from "./contract-cli-station.js";
 import { cliVerificationPassed, cliVerificationDecisionContext } from "./contract-cli-verification.js";
 import { collectNodeCliRoutingFacts, formatNodeCliRoutingFacts } from "./node-cli-routing-facts.js";
-import { composeInstructionGuards } from "./instruction-guard.js";
+import { composeInstructionGuards, instructionScopePromptText } from "./instruction-guard.js";
 import { symbolsIn } from "./collateral.js";
 import { impactFooter, familyFooter, familyFindings, familyBlocks, constantTableFooter, crossScopeUsageFooter, peerFunctionFooter, trimSiteList } from "./edit-context.js";
 import { detectSiblings } from "./logic/completeness-critic.js";
@@ -71,6 +71,7 @@ import { formatFailingTestFocus, workspaceTestReader, parseTestCounts, parseTest
 import { SELF_TEACHER_PERSONA, teacherDue, teacherFromEnv, askTeacher } from "./teacher-assist.js";
 import { localLlmEndpoint } from "./local-llm-bridge.js";
 import { acquireReaMcpClient } from "./rea-mcp-client.js";
+import { commonplaceEnabled, createCommonplaceTool } from "./commonplace.js";
 import { reaAwarenessText } from "./rea-addon.js";
 import { buildPrompt, clipKeepingControllerAnnotation, contextUpdatePromptText, slimSuccessfulShellReplay, SUPERSEDED_EDIT } from "./prompt.js";
 import { clipReadObservation } from "./read-observation.js";
@@ -203,6 +204,7 @@ import {
   completionAuditEnabled,
   completionAuditHint,
   completionAuditReanchor,
+  verificationStyleContext,
   lexicalContractAuditEnabled,
   LEXICAL_CONTRACT_AUDIT_MARKER,
   visualCompletionAuditEnabled,
@@ -430,6 +432,7 @@ export async function runAgent(options = {}) {
   const model = options.model ?? new ModelClient();
   let reaMcp = options.reaMcp ?? null;
   let ownsReaMcp = false;
+  let commonplaceTool = null;
   // The local model serves one slot; concurrent runs thrash its KV cache into
   // pure re-prefill. Hold the endpoint's single-flight lock for the whole run
   // (see src/model-lock.js). Codex still carries ModelClient's fallback local
@@ -466,11 +469,31 @@ export async function runAgent(options = {}) {
       ownsReaMcp = true;
     }
     runToken = model.beginAgentRun?.() ?? null;
-    return await runAgentCore({ ...options, model, reaMcp, inspectionBoundary });
+    if (commonplaceEnabled(options.commonplace)) {
+      commonplaceTool = createCommonplaceTool({ question: options.task, producer: model.modelName ?? 'Bantam local worker', signal: options.signal,
+        config: options.commonplace && typeof options.commonplace === 'object' ? options.commonplace : {} });
+    }
+    const commonplaceBaseline=commonplaceTool?.prepareRun(options.workspace);
+    if(commonplaceTool){
+      const receipt=await commonplaceTool.startTask(options.task);
+      options.onEvent?.({type:'commonplace_auto_recall',...receipt});
+    }
+    const result=await runAgentCore({ ...options, model, reaMcp, inspectionBoundary, commonplaceTool });
+    if(commonplaceTool){
+      result.commonplaceMemory=commonplaceTool.workflowReceipt;
+      try {
+        const receipt=await commonplaceTool.captureRun({task:options.task,result,workspace:options.workspace,baseline:commonplaceBaseline});
+        if(receipt){result.commonplaceExperience=receipt;options.onEvent?.({type:'commonplace_experience',...receipt});}
+      } catch(error){
+        result.commonplaceExperience={saved:false,error:error.message};
+        options.onEvent?.({type:'commonplace_experience',saved:false,error:error.message});
+      }
+    }
+    return result;
   } finally {
     try { await model.endAgentRun?.(runToken); }
     finally {
-      try { if (ownsReaMcp) await reaMcp.close(); }
+      try { await commonplaceTool?.close(); if (ownsReaMcp) await reaMcp.close(); }
       finally {
         lock?.release();
         inspectionLeases.delete(lease);
@@ -748,6 +771,7 @@ async function runAgentCore({
   // Jev mode's decide tool (src/jev/commands.js jevDecideTool): null keeps the verb out of the grammar.
   jevDecide = null,
   reaMcp = null,
+  commonplaceTool = null,
   // Direct delete/move actions only for tasks that explicitly name those file
   // operations. A balanced local-Qwen A/B preserved 8/8 strict passes, used
   // both verbs with zero failures, and reduced summed task time by 3.1%.
@@ -991,6 +1015,7 @@ async function runAgentCore({
   // Self-check arm phase: snapshot instruction-named immutable files BEFORE the first write, so
   // the done-gate can prove they are untouched. Off (mode "none") for tasks that name none.
   const immutableInv = instructionGuards.invariants;
+  const instructionScopeText = instructionScopePromptText(immutableInv);
   const immutableSnap = immutableInv.mode !== "none" ? immutableViolations.snapshot(workspace, immutableInv) : null;
   if (immutableSnap && instructionGuards.frozenTestCheckpoint) {
     Object.assign(immutableSnap.hashes, instructionGuards.frozenTestCheckpoint.hashes);
@@ -1000,6 +1025,8 @@ async function runAgentCore({
     ...(resumingContext ? { snapshot: savedContextBasis?.testProvenance ?? null } : {}),
   });
   const initialVerificationFiles = testProvenance.snapshot();
+  const verificationStyleText = verificationStyleContext({ command: verificationScript,
+    originals: initialVerificationFiles.originals });
   // A pointer to REQUIREMENTS.md is not the requirement itself. Auxiliary
   // diagnosis must see the original supplied contract, not an edited document
   // or only its filename. Capture bounded, workspace-confined bytes up front.
@@ -1104,11 +1131,12 @@ async function runAgentCore({
   const tools = ground ? buildToolRegistry(ground, toolOptions) : (() => {
     const registry = new ToolRegistry();
     registerImageGenerationTools(registry, workspace, toolOptions);
-    return registry.list().length ? registry : null;
+    return registry.list().length || commonplaceTool ? registry : null;
   })();
   // The history tool reads the LIVE trajectory (`turns` is declared below; the closure defers to
   // query time, so it always reflects the current run).
   if (tools) tools.register(historyTool(() => turns));
+  if (commonplaceTool) tools.register(commonplaceTool);
   // Auto-preview state (eyes before done): if web-surface files changed and were never
   // rendered, the FIRST done attempt is bounced once with a real preview report.
   let webEditedUnpreviewed = false;
@@ -1137,7 +1165,7 @@ async function runAgentCore({
     : "";
   const toolsText = [tools
     ? `You can ask local retrieval and reasoning tools with the "query" action instead of reading/searching blindly. Structural tools return exact facts; ranked tools label their evidence. Menu:\n${tools.describe()}${mapNudge}${seamNudge}${imageNudge}`
-    : "", reaMcp?.prompt || reaAwarenessText(task)].filter(Boolean).join("\n\n");
+    : "", reaMcp?.prompt || reaAwarenessText(task), commonplaceTool?.guidance].filter(Boolean).join("\n\n");
   let map = (ground && groundingMap) ? codeMap(ground) : "";
   // Name the verification command. The harness runs it for the model
   // ("reading and reasoning is not verification, so I ran them for you") and
@@ -1224,6 +1252,7 @@ async function runAgentCore({
   // the system turn. Think mode is fixed for the run, so resolving it once here
   // keeps the prompt prefix stable (and llama.cpp's cache reusable) turn to turn.
   const nativeActions = Boolean(useGrammar && model.profile?.nativeTools && !model.apiMode && !model.codex);
+  const qwen4History = nativeActions && resolvedPromptTrajectory === "extension" ? new Map() : undefined;
   const thinkEnabled = !nativeActions && thinkP.canThink && thinkMode !== "off";
   const promptTemplate = model.template;
   // Some model/profile combinations immediately close an open <think> block.
@@ -1249,7 +1278,10 @@ async function runAgentCore({
   let plan = null;
   let planText = "";
   if (planMode) {
-    plan = await makePlan({ model, task, env, signal, buildRawPrompt: (i) => buildAuxPrompt(i, model.assistantPrefill, model.template) });
+    const planningMemory = commonplaceTool?.startupContext?.replace(
+      (model.template ?? CHATML_TEMPLATE).control, token => token.replace(/[<|>/]/g, ""));
+    const planningEnv = planningMemory ? `${env}\n\n${planningMemory}` : env;
+    plan = await makePlan({ model, task, env: planningEnv, signal, buildRawPrompt: (i) => buildAuxPrompt(i, model.assistantPrefill, model.template) });
     if (abortRequested()) markInterrupted("planning");
     if (plan) { planText = formatPlan(plan); onEvent({ type: "plan_made", plan }); }
   }
@@ -2771,12 +2803,18 @@ async function runAgentCore({
       verificationWorkflow = { ...verificationWorkflow, text: verificationWorkflow.text + "\n" + cliSourceNote,
         sourceFacts: [cliSourceFact] };
     }
-    const assertionRecoveryNote=assertionRecoveryText(assertionRecovery,workspaceEditGeneration);
+    const missingDirectChecks = assertionRecovery.length > 0 && assertionRecovery.every(r => r.reasonCode === 'no-direct-checks');
+    if (missingDirectChecks && currentCoverageAssertions().length) assertionRecovery = [];
+    const assertionRecoveryNote = assertionRecoveryText(assertionRecovery, workspaceEditGeneration, {
+      directCheck: missingDirectChecks && assertionRecovery.length
+        ? standaloneCoverageHint(turns, workspaceEditGeneration, verificationScript) : null,
+    });
     if(assertionRecoveryNote){
       // Do not let a generic "rerun the focused check" overwrite a concrete
       // assertion refusal. Measured project failures retain their precedence.
       if(!currentFailure&&!cliDecision&&!streamDecision&&!copyDecision)verificationWorkflow={schema:1,phase:'focused',generation:workspaceEditGeneration,
-        text:'CONTRACT AUDIT PHASE: assertion admission or completion coverage is unresolved. Resolve the assertion recovery below before retrying a rejected check or DONE. Generic launcher advice does not authorize replay of a rejected assertion.'};
+        text:missingDirectChecks ? 'CONTRACT AUDIT PHASE: a direct assertion execution is needed for completion review.'
+          : 'CONTRACT AUDIT PHASE: assertion admission or completion coverage is unresolved. Resolve the assertion recovery below before retrying a rejected check or DONE. Generic launcher advice does not authorize replay of a rejected assertion.'};
       if(verificationWorkflow)verificationWorkflow={...verificationWorkflow,assertionRecovery:assertionRecoveryNote};
     }
     const stalledAfterAuthoredWork = hasAuthoredWork && progressAwareness
@@ -3298,7 +3336,8 @@ async function runAgentCore({
             "Follow the ordering literally in the next assertion-bearing probe. In particular, capture the returned Promise, trigger abort/reset while work is blocked, and only then await the Promise.",
           ].join("\n")
         : "";
-      const finalDecisionReanchor = [lifecycleContractReanchor, stateAuditReanchor, documentReviewCompleteReanchor, previewFailureReanchor, codexActionPolicy, outputCheckpointGuidance]
+      const finalDecisionReanchor = [lifecycleContractReanchor, stateAuditReanchor, documentReviewCompleteReanchor, previewFailureReanchor, codexActionPolicy,
+        postGreenReanchor ? verificationStyleText : '', outputCheckpointGuidance]
         .filter(Boolean)
         .join("\n\n");
       const decHintText = decHint
@@ -3553,7 +3592,7 @@ async function runAgentCore({
           extendNextThink = false;
         }
         const thought = await safeComplete(
-          () => buildPrompt({ diffusionTools: model.diffusionGemma === true, compactRules, readObservationMaxChars, fullReadContext, refreshedReads, freezeNewest: preservePromptAttempts, pendingPromptPrelude: promptPrelude, pendingPromptAttempts: promptAttempts, onRenderedObservation: recordReadDelivery, task, env, maxTurns, profileText, sandboxedShell, turns: capTurns(historyForPrompt), assistantPrefill: thinkP.openThink, historyPrefill: bareHistory ? bareTurnPrefill : model.historyPrefill, skillsText: extensionTrajectory ? extensionHeadSkillsText : skillsText, planText: extensionTrajectory ? extensionHeadPlanText : planText, contractText: taskContractText, extensionTrajectory, extensionWorkingSet, outputTokenCap: modelOutputTokenCap(model, { action: true }), reasoningEffort, reanchorText, finalReanchorText: finalDecisionReanchor, openFilesText, openPaths, readPaths: completeReadPaths, interactive, toolsText, actionFeatures: baseActionFeatures, unslimPaths: echoedPaths, repoContextTurn: repositoryTurnId, repoContextQuery: repositoryText ? repositoryState?.query : "", repositoryHeadText: extensionTrajectory ? (extensionHeadRepositoryText ?? "") : "", template: promptTemplate, thinkEnabled, slimSuccessfulShellActions: successfulShellReplaySlim, immutableHistory, everSlimmedPaths, preserveSlimmedControlAnnotations, renderCache: extensionTrajectory ? turnRenderCache : null }),
+          () => buildPrompt({ diffusionTools: model.diffusionGemma === true, compactRules, readObservationMaxChars, fullReadContext, instructionScopeText, refreshedReads, freezeNewest: preservePromptAttempts, pendingPromptPrelude: promptPrelude, pendingPromptAttempts: promptAttempts, onRenderedObservation: recordReadDelivery, task, env, maxTurns, profileText, sandboxedShell, turns: capTurns(historyForPrompt), assistantPrefill: thinkP.openThink, historyPrefill: bareHistory ? bareTurnPrefill : model.historyPrefill, skillsText: extensionTrajectory ? extensionHeadSkillsText : skillsText, planText: extensionTrajectory ? extensionHeadPlanText : planText, contractText: taskContractText, extensionTrajectory, extensionWorkingSet, outputTokenCap: modelOutputTokenCap(model, { action: true }), reasoningEffort, reanchorText, finalReanchorText: finalDecisionReanchor, openFilesText, openPaths, readPaths: completeReadPaths, interactive, toolsText, commonplaceText: commonplaceTool?.startupContext, actionFeatures: baseActionFeatures, unslimPaths: echoedPaths, repoContextTurn: repositoryTurnId, repoContextQuery: repositoryText ? repositoryState?.query : "", repositoryHeadText: extensionTrajectory ? (extensionHeadRepositoryText ?? "") : "", template: promptTemplate, thinkEnabled, slimSuccessfulShellActions: successfulShellReplaySlim, immutableHistory, everSlimmedPaths, preserveSlimmedControlAnnotations, renderCache: extensionTrajectory ? turnRenderCache : null }),
           { stop: [...thinkP.stop, ...model.stop], nPredict: activeThinkBudget,
             codexAdaptiveRebase: !completionAuditEmitted,
             ...(interactive ? { onProgress: (p) => { onEvent({ type: "model_stream", phase: "thinking", tokens: p.tokens, content: p.content ?? "" }); onEvent({ type: "activity", label: "thinking", detail: `${p.tokens} tokens` }); } } : {}) }
@@ -3657,14 +3696,14 @@ async function runAgentCore({
       onEvent({ type: "activity", label: "generating" });
       const out = await safeComplete(
         () => {
-          const built = gaugeExtensionPrefix(buildPrompt({ nativeTools: nativeActions && !pendingWrite, diffusionTools: model.diffusionGemma === true, compactRules, readObservationMaxChars, fullReadContext, refreshedReads, freezeNewest: preservePromptAttempts, pendingPromptPrelude: promptPrelude, pendingPromptAttempts: promptAttempts, onRenderedObservation: recordReadDelivery, task, env, maxTurns, profileText, sandboxedShell, turns: capTurns(historyForPrompt), assistantPrefill, historyPrefill: bareHistory ? bareTurnPrefill : model.historyPrefill, skillsText: extensionTrajectory ? extensionHeadSkillsText : skillsText, planText: extensionTrajectory ? extensionHeadPlanText : planText, contractText: taskContractText, extensionTrajectory, extensionWorkingSet, outputTokenCap: modelOutputTokenCap(model, { action: true }), reasoningEffort, reanchorText, finalReanchorText: finalDecisionReanchor, openFilesText, openPaths, readPaths: completeReadPaths, interactive, toolsText, actionFeatures: baseActionFeatures, unslimPaths: echoedPaths, repoContextTurn: repositoryTurnId, repoContextQuery: repositoryText ? repositoryState?.query : "", repositoryHeadText: extensionTrajectory ? (extensionHeadRepositoryText ?? "") : "", template: promptTemplate, thinkEnabled, slimSuccessfulShellActions: successfulShellReplaySlim, immutableHistory, everSlimmedPaths, preserveSlimmedControlAnnotations, renderCache: extensionTrajectory ? turnRenderCache : null }));
+          const built = gaugeExtensionPrefix(buildPrompt({ nativeTools: nativeActions && !pendingWrite, diffusionTools: model.diffusionGemma === true, compactRules, readObservationMaxChars, fullReadContext, instructionScopeText, refreshedReads, freezeNewest: preservePromptAttempts, pendingPromptPrelude: promptPrelude, pendingPromptAttempts: promptAttempts, onRenderedObservation: recordReadDelivery, task, env, maxTurns, profileText, sandboxedShell, turns: capTurns(historyForPrompt), assistantPrefill, historyPrefill: bareHistory ? bareTurnPrefill : model.historyPrefill, skillsText: extensionTrajectory ? extensionHeadSkillsText : skillsText, planText: extensionTrajectory ? extensionHeadPlanText : planText, contractText: taskContractText, extensionTrajectory, extensionWorkingSet, outputTokenCap: modelOutputTokenCap(model, { action: true }), reasoningEffort, reanchorText, finalReanchorText: finalDecisionReanchor, openFilesText, openPaths, readPaths: completeReadPaths, interactive, toolsText, commonplaceText: commonplaceTool?.startupContext, actionFeatures: baseActionFeatures, unslimPaths: echoedPaths, repoContextTurn: repositoryTurnId, repoContextQuery: repositoryText ? repositoryState?.query : "", repositoryHeadText: extensionTrajectory ? (extensionHeadRepositoryText ?? "") : "", template: promptTemplate, thinkEnabled, slimSuccessfulShellActions: successfulShellReplaySlim, immutableHistory, everSlimmedPaths, preserveSlimmedControlAnnotations, renderCache: extensionTrajectory ? turnRenderCache : null }));
           lastDecisionPrompt = typeof built === "string" ? built : JSON.stringify(built);
           if (savePrompts) lastPromptForTurn = lastDecisionPrompt;
           return built;
         },
         {
           ...(useGrammar ? actionConstraints : {}),
-          ...(nativeActions && !pendingWrite ? { qwen4Native: { verbs: legalTurnVerbs, thinkMode } } : {}),
+          ...(nativeActions && !pendingWrite ? { qwen4Native: { verbs: legalTurnVerbs, thinkMode, history: qwen4History } } : {}),
           ...(model.diffusionGemma ? { agentAction: true,
             diffusionTools: { checkpoint: activeOutputCheckpoint?.draftPath ? activeOutputCheckpoint : null, verbs: legalTurnVerbs, paths: [...new Set([...workspaceListing(workspace, { depth: workspaceTree ? 1 : 0 }).split('\n').filter(entry => entry && !entry.startsWith('[') && !entry.startsWith('(')), ...openPaths, ...taskNamedPaths, ...editedPathsThisRun,
               ...turns.flatMap(turn => turn.action?.a === 'read_file' ? [turn.action.p] : [])])],
@@ -5281,6 +5320,7 @@ async function runAgentCore({
         // pin demands the ruling be stated. See src/logic/contract-arbitration.js.
         const arbitrationNote = contractArbitrationPin.note({
           action, ranVerification, verificationRed,
+          editAllowed: !editScopeRefusal(action, editGuard),
           declared: /\bDECISION\b|contract|spec says|header says/i.test(String(action.why ?? action.reason ?? "")),
         });
         steerDelivery("contract-arbitration", arbitrationNote, (n) => {
@@ -8850,6 +8890,8 @@ export function editScopeRefusal(action, guard) {
         : "Make the change inside the editable paths instead.")
       : guard?.instruction?.preserveExistingTests
         ? "The edit was NOT applied. Existing supplied tests must stay unchanged. Add any extra checks in a NEW permitted test file, not by appending to or replacing a supplied file. Fix production source only where a check demonstrates a defect."
+      : reason === 'instruction-forbidden'
+        ? "The edit was NOT applied. Keep this named file unchanged. Put extra checks in a separate permitted file or run an ad hoc check. Fix permitted implementation files instead."
         : "The edit was NOT applied. Fix the source instead — and if you want stronger checks than the existing suite gives you, run them ad hoc with `shell` rather than adding them to the suite.";
     return `[scope] ${p} is immutable: ${why}. ${redirect}`;
   }

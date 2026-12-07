@@ -24,13 +24,14 @@ export class ContractArbitrationPin {
     this._quietPaths = new Set();
   }
 
-  note({ action = null, ranVerification = false, verificationRed = false, declared = false } = {}) {
+  note({ action = null, ranVerification = false, verificationRed = false, declared = false, editAllowed = true } = {}) {
     if (ranVerification) {
       this._redSpan = verificationRed;
       if (!verificationRed) this._quietPaths.clear();
       return null;
     }
     if (!action || action.a !== "replace") return null;
+    if (!editAllowed) return null;                     // a review cannot override the task's edit scope
     if (!this._redSpan) return null;                     // green span: routine test authoring
     const p = String(action.p ?? "");
     if (!isTestPath(p)) return null;

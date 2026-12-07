@@ -51,7 +51,8 @@ test("ordinary code tasks retain the established completion audit", () => {
     task: "Fix the parser and run npm test.",
     visualAudit: true,
   });
-  assert.match(hint, /sparse collection slots/);
+  assert.match(hint, /explicit task requirements/);
+  assert.doesNotMatch(hint, /sparse collection slots/);
   assert.doesNotMatch(hint, /earlier `view_image` observation/);
 });
 
@@ -64,7 +65,8 @@ test("visual audit remains opt-in while the paired experiment is pending", () =>
     task: visualTask,
     visualAudit: false,
   });
-  assert.match(hint, /sparse collection slots/);
+  assert.match(hint, /explicit task requirements/);
+  assert.doesNotMatch(hint, /sparse collection slots/);
   assert.doesNotMatch(hint, /visual-alt-audit/);
 });
 

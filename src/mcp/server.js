@@ -21,6 +21,7 @@ export const DEFAULT_TOOLSETS = Object.freeze(["room", "jobs", "jev", "writer"])
 
 export const TOOLSET_FACTORIES = Object.freeze({
   room: async () => createRoomToolset(),
+  studio: async options => (await import("./toolsets/studio.js")).createStudioToolset(options),
   jobs: async (options) => (await import("./toolsets/jobs.js")).createJobsToolset(options),
   jev: async (options) => (await import("./toolsets/jev.js")).createJevToolset(options),
   writer: async (options) => (await import("./toolsets/writer.js")).createWriterToolset(options),

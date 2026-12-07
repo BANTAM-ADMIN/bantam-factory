@@ -43,6 +43,25 @@ export function parseTestCounts(output) {
   }
   const nm = t.match(/^[ \t]*(\d+)[ \t]*\/[ \t]*(\d+)[ \t]+tests?[ \t]+passed[.!]?[ \t]*$/im);
   if (nm && Number(nm[1]) <= Number(nm[2])) return { passed: Number(nm[1]), failed: Number(nm[2]) - Number(nm[1]), total: Number(nm[2]) };
+  // unittest reports the number of test cases separately from its outcome.
+  // Skips and expected failures are not passes; unexpected successes fail the
+  // run. Multiple failing subtests may belong to one counted test case.
+  const unit = [...t.matchAll(/^Ran (\d+) tests? in [\d.]+s[ \t]*\r?\n(?:[ \t]*\r?\n)*(OK|FAILED|NO TESTS RAN)(?: \(([^\r\n]+)\))?[ \t]*\r?$/gm)].at(-1);
+  if (unit) {
+    const values = new Map();
+    for (const part of unit[3]?.split(', ') ?? []) {
+      const field = /^(failures|errors|skipped|expected failures|unexpected successes)=(\d+)$/.exec(part);
+      if (!field || values.has(field[1])) return null;
+      values.set(field[1], Number(field[2]));
+    }
+    const ran = Number(unit[1]);
+    const skipped = (values.get('skipped') ?? 0) + (values.get('expected failures') ?? 0);
+    const failures = (values.get('failures') ?? 0) + (values.get('errors') ?? 0) + (values.get('unexpected successes') ?? 0);
+    if (skipped > ran || (unit[2] === 'NO TESTS RAN' && ran !== 0)
+        || (unit[2] === 'OK' && failures) || (unit[2] === 'FAILED' && !failures)) return null;
+    const total = ran - skipped, failed = Math.min(total, failures);
+    return { passed: total - failed, failed, total };
+  }
   // perl `prove` failure summary — must precede the generic passed/failed branch, whose
   // "(\d+) failed" would read "Tests: 2 Failed: 1" as TWO failures.
   const prove = t.match(/^[ \t]*Tests:[ \t]*(\d+)[ \t]+Failed:[ \t]*(\d+)[ \t]*$/m);
@@ -264,12 +283,13 @@ export function renderFailingTests(output, { max = 6, root = null, suspects = nu
 const VITEST_FAILURE = /^[ \t]*FAIL[ \t]+(\S+\.[a-z0-9_-]+)[ \t]+>[ \t]+(.+?)[ \t]*$/im;
 
 export function parseTestFailures(output) {
-  const text = String(output ?? "");
+  const text = String(output ?? "").replace(/\u001b\[[0-9;]*m/g, "");
   // perl Test::More before the generic TAP branch: raw perl output has `not ok` lines too, but its
   // location/diff live in "#   Failed test ... at FILE line N." comments the node parser can't read
   // (and `prove` output has the comments WITHOUT the not-ok lines).
   if (/^#\s+Failed test\b/m.test(text)) return parsePerlFailures(text);
   if (/^\s*not ok \d+ - /m.test(text)) return parseNodeFailures(text);
+  if (/^(?:FAIL|ERROR|UNEXPECTED SUCCESS): [^\r\n]+\([^\r\n]+\)[ \t]*\r?\n-{5,}/m.test(text)) return parseUnittestFailures(text);
   if (/^FAILED\s+\S+::/m.test(text) || /={3,}\s*FAILURES\s*={3,}/.test(text)) return parsePytestFailures(text);
   if (/^\s*--- FAIL: /m.test(text)) return parseGoFailures(text);
   if (VITEST_FAILURE.test(text)) return parseVitestFailures(text);
@@ -557,6 +577,44 @@ function parsePytestFailures(text) {
     });
   }
   return fails;
+}
+
+function parseUnittestFailures(text) {
+  const lines = text.split(/\r?\n/), failures = [];
+  for (let i = 0; i < lines.length; i++) {
+    const header = /^(FAIL|ERROR|UNEXPECTED SUCCESS): (.+\(.+\).*)$/.exec(lines[i]);
+    if (!header || !/^-{5,}$/.test(lines[i + 1] ?? '')) continue;
+    const body = []; let chars = 0;
+    for (let j = i + 2; j < lines.length; j++) {
+      if (/^[=-]{5,}$|^Ran \d+ tests? in |^(?:OK|FAILED)(?:\s|$)/.test(lines[j])
+          || isLossyTestOutputBoundary(lines[j]) || chars + lines[j].length > 16000) break;
+      body.push(lines[j]); chars += lines[j].length;
+    }
+    const method = header[2].split(/[ (]/, 1)[0];
+    const frames = body.flatMap((line, index) => {
+      const frame = /^[ \t]*File "(.+)", line ([1-9]\d*), in (.+)$/.exec(line);
+      if (!frame || !/\.py$/.test(frame[1]) || frame[1].length > 2048
+          || /[\x00-\x1f\x7f]/.test(frame[1])) return [];
+      return [{file: frame[1], line: Number(frame[2]), function: frame[3], index}];
+    });
+    // For a runtime error, the last frame is usually implementation code.
+    // Diagnose the test call/setup instead of mislabelling that implementation
+    // line as the failing test. The workspace reader confines later reads.
+    const frame = frames.find(f => f.function === method)
+      ?? frames.find(f => /^(?:setUp|tearDown|setUpClass|tearDownClass)$/.test(f.function))
+      ?? frames.find(f => /(?:^|[/\\])test[^/\\]*\.py$/.test(f.file));
+    const errorAt = body.findIndex(line => /^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*(?::(?: |$)|$)/.test(line));
+    const detail = errorAt >= 0 ? body.slice(errorAt) : [];
+    // unittest's +/- lines describe the first/second assertion operands. The
+    // caller may pass expected first, so do not apply TAP's reversed semantic
+    // labels or guess which side is the implementation result.
+    failures.push({ name: header[2], file: frame?.file ?? null, line: frame?.line ?? null,
+      expected: null, actual: null,
+      message: detail[0] ?? (header[1] === 'UNEXPECTED SUCCESS' ? 'A test marked expectedFailure unexpectedly passed.' : null),
+      diff: detail.slice(1).filter(line => line.trim()).map(line => `unittest: ${line}`),
+      ...(frame ? { assertionLine: frame.line } : {}) });
+  }
+  return failures;
 }
 
 /** Parse node --test / TAP output into failing tests. */

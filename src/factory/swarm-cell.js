@@ -2,16 +2,23 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
+import { runInNewContext } from "node:vm";
 import { parse } from "acorn";
-import { simple as walk } from "acorn-walk";
+import { base, recursive, simple as walk } from "acorn-walk";
 import { writeTextAtomic } from "../atomic-file.js";
-import { MODEL_PROFILES } from "../profiles.js";
+import { nodeTestAssertionFrames } from "../failed-assertion-site.js";
+import { summarizeSwarmExports } from "./swarm-peer-exports.js";
+import { MODEL_PROFILES, resolveProfile } from "../profiles.js";
 import { parseTestFailures } from "../logic/test-focus.js";
 import { FactoryStore } from "./store.js";
 import { runFactoryVerifier } from "./coding-cell.js";
+import { withGpuRead } from "./studio/gpu-lease.js";
 import { loopbackEndpoint } from "./worker-onboarding.js";
 
 const identifier = /^[a-z][a-z0-9-]*$/;
+const maxPlannerOwners = 16;
+const maxPublicReviewBytes = 16 * 1024;
+const maxDirectionCharacters = 1200;
 const jobIdentifier = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const hash = (value) => createHash("sha256").update(value).digest("hex");
 const save = (file, value) => writeTextAtomic(file, JSON.stringify(value, null, 2) + "\n");
@@ -20,6 +27,22 @@ const version = "swarm-es-module-v1";
 const system =
   "Implement one assigned JavaScript ES module. Return a JSON object with one source string containing the complete runnable code. Start directly with code. Omit Markdown, introductions and explanatory comments.";
 
+// A clean JS realm supplies the language globals. Add the Node globals available
+// in this runtime, excluding application state and the module aliases in node -e.
+const handoffGlobals = new Set([
+  ...runInNewContext("Object.getOwnPropertyNames(globalThis).concat(Object.getOwnPropertyNames(Object.prototype))"),
+  ...`process global Buffer clearImmediate setImmediate clearInterval setInterval clearTimeout setTimeout
+     queueMicrotask structuredClone atob btoa URL URLSearchParams URLPattern DOMException AbortController AbortSignal
+     Event EventTarget CustomEvent CloseEvent ErrorEvent MessageEvent EventSource TextEncoder TextDecoder
+     TransformStream TransformStreamDefaultController WritableStream WritableStreamDefaultController WritableStreamDefaultWriter
+     ReadableStream ReadableStreamDefaultReader ReadableStreamBYOBReader ReadableStreamBYOBRequest ReadableByteStreamController
+     ReadableStreamDefaultController ByteLengthQueuingStrategy CountQueuingStrategy TextEncoderStream TextDecoderStream
+     CompressionStream DecompressionStream BroadcastChannel MessageChannel MessagePort Blob File Performance
+     PerformanceEntry PerformanceMark PerformanceMeasure PerformanceObserver PerformanceObserverEntryList PerformanceResourceTiming
+     performance fetch FormData Headers Request Response WebSocket Navigator navigator crypto Crypto CryptoKey SubtleCrypto
+     Storage localStorage sessionStorage`.split(/\s+/).filter(name => name in globalThis),
+]);
+
 function readPlan(file) {
   return normalizePlan(load(file), name => {
     if (typeof name !== "string" || !name.trim()) throw Error("each module and the final release need a Node test file");
@@ -27,19 +50,96 @@ function readPlan(file) {
   });
 }
 
-// Examples are public plan data. Parse them here and execute only inside the
-// Factory verifier with the owner's candidate and its actual dependencies.
+// Acorn's Pattern walker already distinguishes bound names from property keys,
+// default values and computed expressions. Resolve reads and writes after the
+// walk so declarations are visible throughout their lexical scope.
+function unboundHandoffNames(syntax) {
+  const references = [];
+  function scope(parent, ownsVars = false) {
+    const names = Object.create(parent?.names ?? null);
+    return { names, varNames: ownsVars || !parent ? names : parent.varNames };
+  }
+  function declare(pattern, names) {
+    recursive(pattern, names, {
+      VariablePattern(node) { names[node.name] = true; },
+      Expression() {}, // defaults and computed keys are reads
+    }, base, "Pattern");
+  }
+  function block(node, outer, visit) {
+    base[node.type](node, scope(outer, node.type === "StaticBlock"), visit);
+  }
+  function reference(node, local) { references.push([node.name, local.names]); }
+  recursive(syntax, scope(), {
+    ImportDeclaration(node, local) {
+      for (const specifier of node.specifiers) local.names[specifier.local.name] = true;
+    },
+    BlockStatement: block, StaticBlock: block,
+    ForStatement: block, ForInStatement: block, ForOfStatement: block,
+    SwitchStatement(node, outer, visit) {
+      visit(node.discriminant, outer);
+      const cases = scope(outer);
+      for (const item of node.cases) visit(item, cases);
+    },
+    CatchClause(node, outer, visit) {
+      const local = scope(outer);
+      if (node.param) declare(node.param, local.names);
+      base.CatchClause(node, local, visit);
+    },
+    Function(node, outer, visit) {
+      const params = scope(outer);
+      if (node.type !== "ArrowFunctionExpression") params.names.arguments = true;
+      if (node.id) {
+        params.names[node.id.name] = true;
+        if (node.type === "FunctionDeclaration") outer.names[node.id.name] = true;
+      }
+      for (const param of node.params) {
+        declare(param, params.names);
+        visit(param, params, "Pattern");
+      }
+      visit(node.body, scope(params, true));
+    },
+    Class(node, outer, visit) {
+      const local = scope(outer);
+      if (node.id) {
+        local.names[node.id.name] = true;
+        if (node.type === "ClassDeclaration") outer.names[node.id.name] = true;
+      }
+      base.Class(node, local, visit);
+    },
+    VariableDeclaration(node, local, visit) {
+      for (const declarator of node.declarations)
+        declare(declarator.id, node.kind === "var" ? local.varNames : local.names);
+      base.VariableDeclaration(node, local, visit);
+    },
+    Identifier: reference, VariablePattern: reference,
+  });
+  const missing = new Set();
+  for (const [name, names] of references) {
+    if (!(name in names) && !handoffGlobals.has(name)) missing.add(name);
+  }
+  return [...missing];
+}
+
+// Parse the same ES module the verifier will execute. The planner process
+// never runs example code.
 function validateHandoffExample(id, example) {
   if (typeof example !== "string" || !example.trim() || example.length > 4096)
     throw Error("handoffExample for " + id + " must be a JavaScript test body of at most 4096 characters");
   let syntax;
   try {
-    syntax = parse("async function example(api, assert) {\n" + example + "\n}", { ecmaVersion: "latest" });
+    syntax = parse(handoffTest(id, example), { ecmaVersion: "latest", sourceType: "module" });
   } catch (error) {
     throw Error("invalid handoffExample for " + id + ": " + error.message);
   }
+  const statements = syntax.body.filter(statement => statement.type !== "ImportDeclaration");
+  const body = statements[0]?.expression?.arguments?.[1]?.body;
+  if (statements.length !== 1 || body?.type !== "BlockStatement")
+    throw Error("invalid handoffExample for " + id + ": expected one test body");
+  const missing = unboundHandoffNames(syntax);
+  if (missing.length)
+    throw Error("handoffExample for " + id + " uses undeclared identifiers: " + missing.join(", "));
   let usesApi = false, checksResult = false;
-  walk(syntax.body[0].body, {
+  walk(body, {
     Identifier(node) { if (node.name === "api") usesApi = true; },
     CallExpression({callee}) {
       const direct = callee.type === "Identifier" && callee.name === "assert";
@@ -47,7 +147,7 @@ function validateHandoffExample(id, example) {
       if (direct || method) checksResult = true;
     },
   });
-  if (syntax.body.length !== 1 || !usesApi || !checksResult)
+  if (!usesApi || !checksResult)
     throw Error("handoffExample for " + id + " must exercise api and assert an observable result");
 }
 
@@ -71,6 +171,13 @@ function normalizePlan(plan, readCheck) {
     throw Error("requirements must contain the original public task");
   if (plan.sharedExample !== undefined && (typeof plan.sharedExample !== "string" || !plan.sharedExample.trim()))
     throw Error("sharedExample must describe an observable interaction across modules");
+  if (plan.publicReview !== undefined || plan.sharedDirection !== undefined) {
+    validatePublicReview(plan.publicReview);
+    if (typeof plan.sharedDirection !== "string" || !plan.sharedDirection.trim() || !plan.sharedDirection.isWellFormed()
+      || [...plan.sharedDirection].length > maxDirectionCharacters)
+      throw Error("sharedDirection must contain a nonempty product direction of at most " + maxDirectionCharacters + " characters");
+  }
+  const exampleErrors = [];
   const modules = plan.modules.map((m) => {
     if (
       !m ||
@@ -84,7 +191,10 @@ function normalizePlan(plan, readCheck) {
     const handoff = m.handoff;
     if (handoff !== undefined && (typeof handoff !== "string" || !handoff.trim()))
       throw Error("handoff must describe the public interface of " + m.id);
-    if (m.handoffExample !== undefined) validateHandoffExample(m.id, m.handoffExample);
+    if (m.handoffExample !== undefined) {
+      try { validateHandoffExample(m.id, m.handoffExample); }
+      catch (error) { exampleErrors.push(error.message); }
+    }
     const deps = m.dependsOn ?? [];
     if (
       !Array.isArray(deps) ||
@@ -92,11 +202,14 @@ function normalizePlan(plan, readCheck) {
       new Set(deps).size !== deps.length
     )
       throw Error("invalid dependencies for " + m.id);
-    return { id: m.id, brief: m.brief, deps, check: readCheck(m.test), handoff,
+    return { id: m.id, brief: m.brief, deps, check: m.test, handoff,
       ...(m.handoffExample === undefined ? {} : { handoffExample: m.handoffExample }),
       ...(plan.requirements ? { requirements: plan.requirements } : {}),
+      ...(plan.publicReview !== undefined ? { publicReview: plan.publicReview, sharedDirection: plan.sharedDirection } : {}),
       ...(plan.sharedExample ? { sharedExample: plan.sharedExample } : {}) };
   });
+  if (exampleErrors.length) throw Error(exampleErrors.join("\n"));
+  for (const m of modules) m.check = readCheck(m.check);
   const byId = new Map(modules.map((m) => [m.id, m]));
   if (byId.size !== modules.length) throw Error("duplicate module id");
   const visited = new Set(),
@@ -116,11 +229,11 @@ function normalizePlan(plan, readCheck) {
   return { modules, finalCheck: readCheck(plan.releaseTest) };
 }
 
-async function requestJson(url, signal, body) {
+async function requestJson(url, signal, body, timeoutMs = body ? 180000 : 8000) {
   const options = body
     ? { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }
     : {};
-  const timeout = AbortSignal.timeout(body ? 180000 : 8000);
+  const timeout = AbortSignal.timeout(timeoutMs);
   const res = await fetch(url, { ...options, signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
   if (!res.ok) throw Error("llama.cpp HTTP " + res.status + " " + (await res.text()).slice(0, 500));
   return res.json();
@@ -128,21 +241,30 @@ async function requestJson(url, signal, body) {
 
 export async function localSwarmWorker(endpoint, signal) {
   const base = loopbackEndpoint(endpoint);
-  const [models, slots] = await Promise.all([
+  const [models, slots] = await withGpuRead(() => Promise.all([
     requestJson(base + "/v1/models", signal),
     requestJson(base + "/slots", signal),
-  ]);
+  ]), signal);
   if (!Array.isArray(slots) || !slots.length || !models.data?.[0]?.id)
     throw Error("local server has no model or slots");
   const model = models.data[0].id;
   const qwen4 = MODEL_PROFILES.qwen4.match(model);
+  const slotContexts = slots.map(slot => slot.n_ctx).filter(n => Number.isSafeInteger(n) && n > 0);
   return {
     model,
+    contextTokens: slotContexts.length ? Math.min(...slotContexts) : models.data[0].meta?.n_ctx,
     reasoningEffort: qwen4 ? "high" : "server-default",
     slots: slots.length,
     supportsRepairEdits: qwen4,
-    async generate({ messages, maxTokens, thinking, seed, signal, responseSchema }) {
-      const response = await requestJson(base + "/v1/chat/completions", signal, {
+    async countTokens(text, requestSignal = signal) {
+      const result = await withGpuRead(() => requestJson(base + "/tokenize", requestSignal, {
+        content: text, add_special: false,
+      }, 30000), requestSignal);
+      if (!Array.isArray(result.tokens)) throw Error("Local server returned no token count");
+      return result.tokens.length;
+    },
+    async generate({ messages, maxTokens, thinking, seed, signal, responseSchema, timeoutMs }) {
+      const response = await withGpuRead(() => requestJson(base + "/v1/chat/completions", signal, {
         model,
         messages,
         max_tokens: maxTokens,
@@ -166,7 +288,7 @@ export async function localSwarmWorker(endpoint, signal) {
             },
           },
         },
-      });
+      }, timeoutMs), signal);
       const choice = response.choices?.[0];
       return {
         finish: choice?.finish_reason ?? null,
@@ -177,12 +299,67 @@ export async function localSwarmWorker(endpoint, signal) {
   };
 }
 
+function parsePlannerReply(reply) {
+  if (reply?.finish === "length") throw Error("swarm planner reached the output limit");
+  if (reply?.finish !== "stop") throw Error("swarm planner stopped without a complete proposal");
+  if (typeof reply.content !== "string" || !reply.content.trim()) throw Error("swarm planner returned an empty proposal");
+  try { return JSON.parse(reply.content); }
+  catch { throw Error("swarm planner returned invalid JSON"); }
+}
+
+function readOperatorCheck(file) {
+  if (!fs.statSync(file, { throwIfNoEntry: false })?.isFile())
+    throw Error("A standalone check file is required: " + path.basename(file));
+  return fs.readFileSync(file, "utf8");
+}
+
+function validatePublicReview(text) {
+  if (typeof text !== "string" || !text.trim() || !text.isWellFormed() || Buffer.byteLength(text) > maxPublicReviewBytes)
+    throw Error("publicReview must contain nonempty UTF-8 text of at most " + maxPublicReviewBytes + " bytes");
+}
+
+function readPublicReview(file) {
+  if (typeof file !== "string" || !file.trim()) throw Error("--review-file requires a file path");
+  const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
+  const bytes = Buffer.alloc(maxPublicReviewBytes + 1);
+  let size = 0;
+  try {
+    if (!fs.fstatSync(fd).isFile()) throw Error("--review-file requires a regular file");
+    while (size < bytes.length) {
+      const read = fs.readSync(fd, bytes, size, bytes.length - size, null);
+      if (!read) break;
+      size += read;
+    }
+  } finally { fs.closeSync(fd); }
+  if (size > maxPublicReviewBytes) throw Error("--review-file exceeds " + maxPublicReviewBytes + " bytes");
+  let text;
+  try { text = new TextDecoder("utf-8", {fatal: true, ignoreBOM: true}).decode(bytes.subarray(0, size)); }
+  catch { throw Error("--review-file requires valid UTF-8 text"); }
+  validatePublicReview(text);
+  return text;
+}
+
 // A proposal declares interfaces. Test files and release authority belong to the operator.
-export async function proposeSwarmPlan({ task, sharedExample = null, referenceModule = null,
+export async function proposeSwarmPlan({ task, sharedExample = null, referenceModule = null, checksDir = null, reviewFile = null,
   endpoint = "http://127.0.0.1:8080", signal, worker, verifier = runFactoryVerifier }) {
   if (typeof task !== "string" || !task.trim()) throw Error("supply a task for the swarm planner");
   if (sharedExample !== null && (typeof sharedExample !== "string" || !sharedExample.trim()))
     throw Error("shared example must describe an observable result");
+  const publicReview = reviewFile === null ? undefined : readPublicReview(reviewFile);
+  let ownerIds;
+  if (checksDir !== null) {
+    if (typeof checksDir !== "string" || !checksDir.trim()) throw Error("--checks-dir requires a directory");
+    if (referenceModule !== null) throw Error("--reference-module verifies generated examples and cannot be combined with --checks-dir");
+    checksDir = path.resolve(checksDir);
+    readOperatorCheck(path.join(checksDir, "release.check.mjs"));
+    ownerIds = fs.readdirSync(checksDir, { withFileTypes: true })
+      .filter(entry => entry.isFile() || entry.isSymbolicLink())
+      .map(entry => /^([a-z][a-z0-9-]*)\.check\.mjs$/.exec(entry.name)?.[1])
+      .filter(id => id && id !== "release").sort();
+    if (!ownerIds.length) throw Error("--checks-dir requires at least one <owner>.check.mjs");
+    if (ownerIds.length > maxPlannerOwners)
+      throw Error("--checks-dir contains " + ownerIds.length + " owner checks; the planner supports at most " + maxPlannerOwners);
+  }
   let reference = null;
   if (referenceModule !== null) {
     if (typeof referenceModule !== "string" || !/^[a-z][a-z0-9-]*\.mjs$/.test(path.basename(referenceModule)))
@@ -192,45 +369,87 @@ export async function proposeSwarmPlan({ task, sharedExample = null, referenceMo
   const client = worker ?? await localSwarmWorker(endpoint, signal);
   const string = { type: "string" };
   const moduleSchema = {
-    type: "object", additionalProperties: false, required: ["id", "brief", "handoff", "dependsOn", "handoffExample"],
-    properties: { id: string, brief: string, handoff: string, handoffExample: string, dependsOn: { type: "array", items: string } },
+    type: "object", additionalProperties: false, required: ["id", "brief", "handoff", "dependsOn", ...(ownerIds ? [] : ["handoffExample"])],
+    properties: { id: ownerIds ? { type: "string", enum: ownerIds } : string,
+      brief: string, handoff: string, ...(!ownerIds && { handoffExample: string }), dependsOn: { type: "array", items: string } },
   };
   const responseSchema = { name: "swarm_plan", strict: true, schema: {
-    type: "object", additionalProperties: false, required: ["sharedExample", "modules"],
-    properties: { sharedExample: { type: "object", additionalProperties: false,
-      required: ["input", "operation", "expected"], properties: { input: string, operation: string, expected: string } }, modules: { type: "array", items: moduleSchema, minItems: 1, maxItems: 16 } },
+    type: "object", additionalProperties: false, required: ownerIds ? ["modules"] : ["sharedExample", "modules"],
+    properties: { ...(!ownerIds && { sharedExample: { type: "object", additionalProperties: false,
+      required: ["input", "operation", "expected"], properties: { input: string, operation: string, expected: string } } }),
+      modules: { type: "array", items: moduleSchema, minItems: ownerIds?.length ?? 1, maxItems: ownerIds?.length ?? maxPlannerOwners } },
   } };
+  if (publicReview !== undefined) {
+    responseSchema.schema.required.push("sharedDirection");
+    responseSchema.schema.properties.sharedDirection = {type: "string", maxLength: maxDirectionCharacters};
+  }
   const messages = [
     { role: "system", content: [
-      "Plan a small JavaScript ES module job. Use the fewest independently testable owners; keep tightly coupled state together. Give each a unique lowercase identifier (letters, digits or hyphens, starting with a letter; release is reserved), one responsibility, and its exact exported JavaScript call signatures in handoff. Use the public specification for value types.",
+      "Plan a small JavaScript ES module job. "
+        + (ownerIds ? "Include every required owner exactly once. " : "Use the fewest independently testable owners; keep tightly coupled state together. ")
+        + "Give each a unique lowercase identifier (letters, digits or hyphens, starting with a letter; release is reserved), one responsibility, and its exact exported JavaScript call signatures in handoff. Use the public specification for value types.",
       "For shared state, name the owner of each required transition, including failure, retry and out-of-order completion where applicable. When work can outlive the current value for a key, carry the original request object or its completion callback through each interface. Specify separately who delivers the result to the original caller and who may change the currently stored value.",
-      "Write handoffExample as a short executable JavaScript test body. The api binding is this module’s actual ES module namespace; assert is node:assert/strict. Exercise the exports, await asynchronous results, and assert an observable value. Trace each callback argument to its input or captured value and check the callback payload in order. If instances must be independent, interleave two of them in the owning example.",
-      "Use real dependencies through exported methods. dependsOn lists only module ids directly imported, with no cycles. Give one concrete input, sequence and expected output shared by every owner. Preserve all required behavior and keep independent acceptance tests outside the plan.",
+      ownerIds ? "The operator supplies the executable checks. Plan the responsibilities, public interfaces and dependencies for these required owner ids: " + ownerIds.join(", ") + "."
+        : "Write handoffExample as a short executable JavaScript test body. The api binding is this module’s actual ES module namespace; assert is node:assert/strict. Define every input fixture inside its example, including sample data for injected dependencies. Exercise the exports, await asynchronous results, and assert an observable value. Trace each callback argument to its input or captured value and check the callback payload in order. If instances must be independent, interleave two of them in the owning example.",
+      "Use real dependencies through exported methods. dependsOn lists only module ids directly imported, with no cycles. "
+        + (ownerIds ? "" : "Give one concrete input, sequence and expected output shared by every owner. ")
+        + "Preserve all required behavior and keep independent acceptance tests outside the plan.",
+      ...(publicReview !== undefined ? ["Use the public product review as evidence and creative guidance within the requirements. Write sharedDirection as a short original, concrete direction for the finished product. Put actionable responsibilities in each owner's brief, including what someone should see, do or understand on first use, what feedback follows their actions, how the experience develops, and how visuals and voice fit together where relevant."] : []),
     ].join(" ") },
-    { role: "user", content: task + (sharedExample === null ? "" : "\nOperator example: " + sharedExample) },
+    { role: "user", content: task + (sharedExample === null ? "" : "\nOperator example: " + sharedExample)
+      + (publicReview === undefined ? "" : "\n\nPublic product review supplied by the operator:\n" + publicReview) },
   ];
+  const profileLimit = resolveProfile({ modelId: client.model }).nPredict;
+  // On the first call only a prompt estimate is available. Use the server's actual
+  // prompt count on retry and reserve room for the added validation feedback.
+  let promptTokens = Math.ceil(messages.reduce((sum, m) => sum + Buffer.byteLength(m.content), 0) / 3) + 64;
+  let firstFailure;
   for (let attempt = 0; attempt < 2; attempt++) {
-    const reply = await client.generate({ messages, maxTokens: 4096, thinking: 1536, seed: 37 + attempt, signal, responseSchema });
-    let plan;
+    const room = Number.isSafeInteger(client.contextTokens) && client.contextTokens > 0
+      ? Math.max(1, client.contextTokens - promptTokens) : Infinity;
+    const maxTokens = Math.min(attempt ? profileLimit : 4096, profileLimit, room);
+    const thinking = Math.min(1536, Math.floor(maxTokens * 3 / 8));
+    const timeoutMs = maxTokens > 4096 ? 360000 : 180000;
+    let reply;
     try {
-      if (reply.finish !== "stop") throw Error("swarm planner returned an incomplete proposal");
-      plan = assembleProposal(task, JSON.parse(reply.content), sharedExample);
+      reply = await client.generate({ messages, maxTokens, thinking, timeoutMs, seed: 37 + attempt, signal, responseSchema });
     } catch (error) {
-      if (attempt === 1) throw error;
-      messages.push({ role: "user", content: "Regenerate the complete proposal. Validation failed: " + error.message.slice(0, 240) });
+      if (!firstFailure || signal?.aborted) throw error;
+      throw Error(firstFailure + "\nattempt 2 request failed: " + error.message, { cause: error });
+    }
+    let plan;
+    let m;
+    try {
+      plan = assembleProposal(task, parsePlannerReply(reply), sharedExample, checksDir, ownerIds, publicReview);
+      if (reference) {
+        m = plan.modules.find(item => item.id === reference.id);
+        if (!m) throw Error("The plan must include the public reference module " + reference.id + ".mjs.");
+      }
+    } catch (error) {
+      const usage = reply?.usage ?? {};
+      const counts = [
+        "finish_reason=" + String(reply?.finish ?? "unreported").slice(0, 40),
+        "prompt_tokens=" + (usage.prompt_tokens ?? "unreported"),
+        "completion_tokens=" + (usage.completion_tokens ?? "unreported"),
+        "max_tokens=" + maxTokens,
+      ].join(", ");
+      // Leave enough room to name every omitted filesystem-derived owner.
+      const feedbackLimit = Math.max(240, (ownerIds?.join(", ").length ?? 0) + 32);
+      const detail = `attempt ${attempt + 1}: ${error.message.slice(0, Math.max(600, feedbackLimit))} (${counts})`;
+      if (attempt === 1) throw Error(firstFailure + "\n" + detail);
+      firstFailure = detail;
+      const feedback = (ownerIds ? "Regenerate the complete proposal with every required owner exactly once."
+        : "Regenerate the complete proposal with concise briefs and the smallest self-contained fixture for each example.")
+        + " Validation failed: " + error.message.slice(0, feedbackLimit);
+      messages.push({ role: "user", content: feedback });
+      if (Number.isSafeInteger(usage.prompt_tokens) && usage.prompt_tokens > 0) promptTokens = usage.prompt_tokens;
+      promptTokens += Buffer.byteLength(feedback) + 32;
       continue;
     }
     if (!reference) return plan;
-    const m = plan.modules.find(item => item.id === reference.id);
-    if (!m) {
-      const reason = "The plan must include the public reference module " + reference.id + ".mjs.";
-      if (attempt === 1) throw Error(reason);
-      messages.push({ role: "user", content: reason + " Regenerate the complete proposal." });
-      continue;
-    }
     const checkExample = async example => {
       const result = await checkSources(new Map([[m.id, reference.source]]), handoffTest(m.id, example),
-        verifier, os.tmpdir(), signal);
+        verifier, os.tmpdir(), signal, true);
       if (!result.pass && result.status !== "fail") throw Error("Reference example check could not complete: " + result.status);
       return result;
     };
@@ -243,6 +462,7 @@ export async function proposeSwarmPlan({ task, sharedExample = null, referenceMo
       messages: [
         { role: "system", content: "Fix one JavaScript usage example that failed on an independently tested reference implementation. Return only a replacement handoffExample body. api is the module namespace and assert is node:assert/strict; both are already bound. Use api.exportName and assert a public result. Trace the operations in order; wait for queued work before observing it. Keep the existing public requirements and interface." },
         { role: "user", content: JSON.stringify({ task, interface: m.handoff, sharedExample: plan.sharedExample,
+          ...(check.publicAssertion && {failedAssertion: check.publicAssertion}),
           failedExample: m.handoffExample, observedFailure: observation }) },
       ],
       maxTokens: 2048, thinking: 512, seed: 39, signal,
@@ -259,23 +479,39 @@ export async function proposeSwarmPlan({ task, sharedExample = null, referenceMo
   }
 }
 
-function assembleProposal(task, proposal, sharedExample) {
+function assembleProposal(task, proposal, sharedExample, checksDir, ownerIds, publicReview) {
   const example = proposal?.sharedExample;
-  if (!Array.isArray(proposal?.modules) || proposal.modules.length > 16
-      || ![example?.input, example?.operation, example?.expected].every(value => typeof value === "string" && value.trim()))
+  if (!Array.isArray(proposal?.modules) || proposal.modules.length > maxPlannerOwners
+      || (!checksDir && ![example?.input, example?.operation, example?.expected].every(value => typeof value === "string" && value.trim())))
     throw Error("swarm planner returned an invalid proposal");
+  if (ownerIds) {
+    const proposed = new Set(proposal.modules.map(m => m?.id));
+    const missing = ownerIds.filter(id => !proposed.has(id));
+    const extra = [...proposed].filter(id => !ownerIds.includes(id));
+    if (missing.length || extra.length) {
+      const problems = [];
+      if (missing.length) problems.push("Missing required owners: " + missing.join(", "));
+      if (extra.length) problems.push("No matching owner check: " + extra.map(id => id + ".check.mjs").join(", "));
+      throw Error(problems.join(". "));
+    }
+  }
   const validText = value => typeof value === "string" && value.isWellFormed();
-  if (sharedExample === null && ![example.input, example.operation, example.expected].every(validText))
-    throw Error("the shared example contains an unpaired Unicode surrogate; use complete characters or a plain-text description");
-  const plan = { schema: 1, requirements: task,
-    sharedExample: sharedExample ?? [example.input, example.operation, "Expected: " + example.expected].join("\n"),
+  if (!checksDir && sharedExample === null) {
+    if (![example.input, example.operation, example.expected].every(validText))
+      throw Error("the shared example contains an unpaired Unicode surrogate; use complete characters or a plain-text description");
+    sharedExample = [example.input, example.operation, "Expected: " + example.expected].join("\n");
+  }
+  const checkPath = name => checksDir ? path.join(checksDir, name) : name;
+  const plan = { schema: 1, requirements: task, ...(sharedExample === null ? {} : {sharedExample}),
+    ...(publicReview === undefined ? {} : {publicReview, sharedDirection: proposal.sharedDirection}),
     modules: proposal.modules.map(({ id, brief, handoff, dependsOn, handoffExample }) => {
       if (!validText(brief) || !brief.trim() || !validText(handoff) || !handoff.trim() || !Array.isArray(dependsOn))
         throw Error("swarm planner omitted a public interface or dependency list");
-      if (!validText(handoffExample)) throw Error("swarm planner omitted an executable handoffExample for " + id);
-      return { id, brief: brief + "\nPublic interface: " + handoff, handoff, handoffExample, dependsOn, test: id + ".check.mjs" };
-    }), releaseTest: "release.check.mjs" };
-  normalizePlan(plan, name => name);
+      if (!checksDir && !validText(handoffExample)) throw Error("swarm planner omitted an executable handoffExample for " + id);
+      return { id, brief: brief + "\nPublic interface: " + handoff, handoff, ...(!checksDir && {handoffExample}),
+        dependsOn, test: checkPath(id + ".check.mjs") };
+    }), releaseTest: checkPath("release.check.mjs") };
+  normalizePlan(plan, checksDir ? readOperatorCheck : name => name);
   return plan;
 }
 
@@ -310,6 +546,7 @@ const repairSchema = { name: "module_repair", strict: true, schema: {
 } };
 
 function applyRepairEdits(source, reply) {
+  if (reply.finish === "length") return { issue: "output-limit" };
   if (reply.finish !== "stop") return { issue: "incomplete-repair" };
   let patch;
   try { patch = JSON.parse(reply.content); } catch { return { issue: "invalid-repair" }; }
@@ -382,14 +619,37 @@ function diagnosis(detail, sources) {
     .slice(0, 1800);
 }
 
-function promptFor(m, byId, feedback) {
+function publicAssertionFocus(detail, check, file) {
+  const lines = check.split(/\r\n|[\n\r\u2028\u2029]/);
+  const notes = [];
+  for (const {line, column, actual, expected} of nodeTestAssertionFrames(detail, file)) {
+    const source = lines[line - 1];
+    if (!source || column > source.length) continue;
+    const start = Math.max(0, column - 121);
+    const prefix = start ? "…" : "";
+    const snippet = prefix + source.slice(start, column + 200) + (source.length > column + 200 ? "…" : "");
+    const marker = (prefix + source.slice(start, column - 1)).replace(/[^\t]/g, " ") + "^";
+    const value = text => text.length > 240 ? text.slice(0, 239) + "…" : text;
+    notes.push(["Failing public assertion at " + path.basename(file) + ":" + line + ":" + column, snippet, marker,
+      ...(actual == null ? [] : ["Actual: " + value(actual)]),
+      ...(expected == null ? [] : ["Expected: " + value(expected)])].join("\n"));
+    if (notes.length === 3) break;
+  }
+  return notes.join("\n\n");
+}
+
+function promptFor(m, byId, feedback, peerSummary, responseIssue) {
   const parts = ["Assigned file: " + m.id + ".mjs", m.brief];
   if (m.requirements) parts.push("Original public requirements (implement the parts owned by this file):\n" + m.requirements);
+  if (m.publicReview !== undefined) parts.push("Public product review supplied by the operator:\n" + m.publicReview,
+    "Shared product direction from the coordinator:\n" + m.sharedDirection);
+  if (m.ownerReview !== undefined) parts.push("Owner feedback for " + m.id + ".mjs:\n" + m.ownerReview);
+  if (peerSummary) parts.push("Public exports from accepted peers in the previous job (informational). Follow the existing injection or import contract:\n" + peerSummary);
   if (m.sharedExample) parts.push("Shared integration example (use the public requirements to resolve any discrepancy):\n" + m.sharedExample);
   if (m.handoffExample) {
     if (m.handoff && !m.brief.includes(m.handoff))
       parts.push("Your exported interface in " + m.id + ".mjs:\n" + m.handoff);
-    parts.push("Executable public example for your module (api is its exports):\n" + m.handoffExample);
+    if (!feedback?.handoff) parts.push("Executable public example for your module (api is its exports):\n" + m.handoffExample);
   }
   for (const id of m.deps) {
     const dependency = byId.get(id);
@@ -398,19 +658,24 @@ function promptFor(m, byId, feedback) {
       parts.push("Verified public example for " + id + " (api is that sibling’s exports):\n" + dependency.handoffExample);
   }
   if (feedback?.issue === "changed-assignment")
-    parts.push("Revise your earlier implementation against the current assignment and sibling interfaces. Return the complete file.",
+    parts.push(feedback.rejectedEdit
+      ? "The requested edits could not be applied (" + feedback.rejectedEdit + "). Use the owner feedback to revise this accepted implementation. Return the complete file."
+      : "Revise your earlier implementation against the current assignment and sibling interfaces. Return the complete file.",
       "Previous implementation of your file:\n" + feedback.source);
-  if (feedback?.issue === "output-limit")
+  if (feedback?.issue === "owner-edit")
+    parts.push("Accepted implementation to edit:\n" + feedback.source);
+  if (responseIssue === "output-limit")
     parts.push(
-      "Your response stopped at its output limit. Return a complete concise implementation from the contract.",
+      "Your response stopped at its output limit. Return a complete, concise source file.",
     );
-  if (feedback?.issue === "invalid-handoff")
+  if (responseIssue === "invalid-handoff")
     parts.push(
       "The previous response was not a complete source handoff. Return one JSON object with a source string.",
     );
   if (feedback?.issue === "test-failed")
     parts.push(
       (feedback.handoff ? "Your executable handoff failed:\n" : "The module failed its public check:\n") + feedback.detail,
+      ...(feedback.assertion ? [feedback.assertion] : []),
       ...(feedback.publicCheck ? ["Public test source for this failure:\n" + feedback.publicCheck] : []),
       "Trace the failing fixture through your previous source. Find where an observable value, identity, or callback is lost, and fix that implementation.",
       "Previous complete candidate:\n" + feedback.source,
@@ -421,7 +686,7 @@ function promptFor(m, byId, feedback) {
   ];
 }
 
-async function checkSources(sources, check, verifier, scratch, signal) {
+async function checkSources(sources, check, verifier, scratch, signal, publicCheck = false) {
   const dir = fs.mkdtempSync(path.join(scratch, "check-"));
   try {
     const work = path.join(dir, "work");
@@ -431,15 +696,87 @@ async function checkSources(sources, check, verifier, scratch, signal) {
     const test = path.join(dir, "check.test.mjs");
     fs.writeFileSync(test, check);
     const quoted = "'" + test.replaceAll("'", "'\\''") + "'";
-    return await verifier(work, "node --test " + quoted, 30000, {
+    const result = await verifier(work, "node --test " + quoted, 30000, {
       signal,
       shellSandbox: "docker",
       shellNetwork: false,
       readOnlyHostFiles: [test],
     });
+    if (publicCheck && !result.pass && result.status === "fail") {
+      const assertion = publicAssertionFocus(result.detail, check, test);
+      if (assertion) return {...result, publicAssertion: assertion};
+    }
+    return result;
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+}
+
+function ownerInputs(m, byId) {
+  // Legacy plans use handoff as a downstream summary. Runnable examples
+  // bind the exporting worker to that same interface.
+  const { handoff, ...assignment } = m;
+  if (m.handoffExample && handoff && !m.brief.includes(handoff)) assignment.handoff = handoff;
+  const interfaces = m.deps.map(id => {
+    const dependency = byId.get(id);
+    const contract = dependency.handoff ?? dependency.brief;
+    return dependency.handoffExample ? { contract, example: dependency.handoffExample } : contract;
+  });
+  return {assignment, interfaces};
+}
+
+function applyOwnerReviews(byId, requestedId, requestedReview, priorDir) {
+  const file = priorDir && path.join(priorDir, "owner-reviews.json");
+  const prior = file && fs.existsSync(file) ? load(file) : {};
+  const effective = Object.create(null);
+  for (const m of byId.values()) {
+    const old = Object.hasOwn(prior, m.id) ? prior[m.id] : null;
+    if (!old && m.id !== requestedId) continue;
+    const {assignment, interfaces} = ownerInputs(m, byId);
+    const baseAssignmentKey = hash(JSON.stringify([version, assignment, interfaces]));
+    if (m.id !== requestedId && old.baseAssignmentKey !== baseAssignmentKey) continue;
+    const review = m.id === requestedId ? requestedReview : old.review;
+    validatePublicReview(review);
+    m.ownerReview = review;
+    effective[m.id] = {baseAssignmentKey, review};
+  }
+  return effective;
+}
+
+function previousReviewInputs(store, home, priorJob, target, byId, needEditBase) {
+  let editBase = null;
+  const sections = [];
+  let events;
+  try { events = store.load(priorJob); } catch { return {editBase, peerSummary: ""}; }
+  const completed = new Map(), released = new Set();
+  for (const {type, payload} of events) {
+    if (type === "station.completed") completed.set(payload.stationAttempt, payload.artifactRefs);
+    if (type === "station.released") released.add(payload.stationAttempt);
+  }
+  for (const m of byId.values()) {
+    const selected = m.id === target;
+    if (selected ? !needEditBase : sections.length >= maxPlannerOwners) continue;
+    try {
+      const receipt = load(path.join(home, priorJob, "owners", m.id + ".json"));
+      const attempt = m.id + "-" + receipt.attempt;
+      if (receipt.id !== m.id || !released.has(attempt) || !completed.get(attempt)?.includes(receipt.artifactRef)) continue;
+      if (!selected) {
+        const {assignment, interfaces} = ownerInputs(m, byId);
+        if (receipt.assignmentKey !== hash(JSON.stringify([version, assignment, interfaces]))) continue;
+      }
+      const product = store.getEvidence(receipt.artifactRef);
+      if (product.file !== m.id + ".mjs" || typeof product.source !== "string" || hash(product.source) !== receipt.sourceHash) continue;
+      if (selected) editBase = {receipt, product};
+      else {
+        const exports = summarizeSwarmExports(product.source);
+        if (exports) sections.push(m.id + ".mjs\n" + exports);
+      }
+    } catch { /* A missing or unverifiable artifact supplies no accepted source. */ }
+  }
+  if (!sections.length) return {editBase, peerSummary: ""};
+  const perPeer = Math.min(1200, Math.floor((3200 - (sections.length - 1) * 2) / sections.length));
+  const peerSummary = sections.map(section => section.length > perPeer ? section.slice(0, perPeer - 1) + "…" : section).join("\n\n");
+  return {editBase, peerSummary};
 }
 
 export async function runFactorySwarm({
@@ -448,13 +785,25 @@ export async function runFactorySwarm({
   endpoint = "http://127.0.0.1:8080",
   jobId = "swarm-" + randomUUID(),
   reuseFrom,
+  reviewOwner = null,
+  reviewFile = null,
+  reviewEdits = false,
   slots,
   maxTokens = 1200,
   signal,
   worker,
   verifier = runFactoryVerifier,
 }) {
+  if (reviewEdits && (!reviewOwner || !reviewFile || !reuseFrom))
+    throw Error("--review-edits requires --review-owner ID, --review-file FILE and --reuse-from JOB");
+  if ((reviewOwner === null) !== (reviewFile === null))
+    throw Error("swarm run requires --review-owner and --review-file together");
+  if (reviewOwner !== null && (typeof reviewOwner !== "string" || !identifier.test(reviewOwner)))
+    throw Error("--review-owner requires a module id");
   const plan = readPlan(file);
+  const byId = new Map(plan.modules.map(m => [m.id, m]));
+  if (reviewOwner !== null && !byId.has(reviewOwner)) throw Error("unknown --review-owner " + reviewOwner + " in the swarm plan");
+  const requestedReview = reviewOwner === null ? null : readPublicReview(reviewFile);
   if (
     typeof jobId !== "string" ||
     !jobIdentifier.test(jobId) ||
@@ -466,21 +815,26 @@ export async function runFactorySwarm({
     throw Error("initial output limit must be 1..65536");
   if (slots !== undefined && (!Number.isSafeInteger(slots) || slots < 1))
     throw Error("slots must be a positive integer");
-  const client = worker ?? (await localSwarmWorker(endpoint, signal));
-  const width = Math.min(slots ?? client.slots, client.slots, plan.modules.length);
   const home = path.resolve(root, "swarm"),
     dir = path.join(home, jobId);
   if (reuseFrom && !fs.existsSync(path.join(home, reuseFrom, "owners")))
     throw Error("swarm reuse job not found: " + reuseFrom);
+  const reviews = applyOwnerReviews(byId, reviewOwner, requestedReview, reuseFrom && path.join(home, reuseFrom));
+  const client = worker ?? (await localSwarmWorker(endpoint, signal));
+  if (reviewEdits && !client.supportsRepairEdits) throw Error("--review-edits requires a worker that supports exact text edits");
+  const width = Math.min(slots ?? client.slots, client.slots, plan.modules.length);
   fs.mkdirSync(home, { recursive: true });
   const store = new FactoryStore(root);
   if (store.list().includes(jobId)) throw Error("Factory job already exists: " + jobId);
+  const {editBase: reviewBase, peerSummary} = reviewOwner && reuseFrom
+    ? previousReviewInputs(store, home, reuseFrom, reviewOwner, byId, reviewEdits) : {editBase: null, peerSummary: ""};
+  if (reviewEdits && !reviewBase) throw Error("--review-edits requires a verified, accepted " + reviewOwner + ".mjs in " + reuseFrom);
   fs.mkdirSync(dir); // Exclusive reservation: simultaneous callers cannot share output files.
   for (const sub of ["owners", "attempts", "repairs"]) fs.mkdirSync(path.join(dir, sub));
+  if (Object.keys(reviews).length) save(path.join(dir, "owner-reviews.json"), reviews);
   const revision = "tree:" + hash(JSON.stringify(plan)),
     routeRef = "route:swarm:sha256:" + hash(revision);
   const writer = store.create({ jobId, routeRef, initialProductRevision: revision });
-  const byId = new Map(plan.modules.map((m) => [m.id, m]));
   const stations = [...byId.keys(), "release"].map((id) => ({
     id,
     stationRef: "station:" + id + "@1:sha256:" + hash(version + id),
@@ -571,15 +925,12 @@ export async function runFactorySwarm({
   }
   async function runOwner(m) {
     const sources = dependencySources(m);
-    // Legacy plans use handoff as a downstream summary. Runnable examples
-    // bind the exporting worker to that same interface.
-    const { handoff, ...assignment } = m;
-    if (m.handoffExample && handoff && !m.brief.includes(handoff)) assignment.handoff = handoff;
-    const interfaces = m.deps.map(id => {
-      const dependency = byId.get(id);
-      const contract = dependency.handoff ?? dependency.brief;
-      return dependency.handoffExample ? { contract, example: dependency.handoffExample } : contract;
-    });
+    const targetedReuse = m.id === reviewOwner && Boolean(reuseFrom);
+    const editBase = targetedReuse ? reviewBase : null;
+    const suppliedPeers = targetedReuse ? peerSummary : "";
+    const peerInterfaceKey = suppliedPeers ? hash(suppliedPeers) : null;
+    let cachedPeerKey = null;
+    const {assignment, interfaces} = ownerInputs(m, byId);
     const inputs = [version, assignment, [...sources].map(([id, src]) => [id, hash(src)])];
     if (interfaces.length) inputs.push(interfaces);
     const key = hash(JSON.stringify(inputs));
@@ -589,22 +940,24 @@ export async function runFactorySwarm({
     let reuseMode = null;
     if (reuseFrom) {
       const ownerPath = path.join(home, reuseFrom, "owners", m.id + ".json");
-      const hasReleasedOwner = fs.existsSync(ownerPath);
+      const hasReleasedOwner = Boolean(editBase) || fs.existsSync(ownerPath);
       const p = hasReleasedOwner ? ownerPath : path.join(home, reuseFrom, "repairs", m.id + ".json");
-      if (fs.existsSync(p)) {
+      if (editBase || fs.existsSync(p)) {
         try {
-          const old = load(p);
-          const oldProduct = store.getEvidence(old.artifactRef);
+          const old = editBase?.receipt ?? load(p);
+          const oldProduct = editBase?.product ?? store.getEvidence(old.artifactRef);
           if (oldProduct?.file === m.id + ".mjs" && typeof oldProduct.source === "string"
               && hash(oldProduct.source) === old.sourceHash) {
+            cachedPeerKey = old.peerInterfaceKey ?? null;
+            const samePeerContext = !targetedReuse || cachedPeerKey === peerInterfaceKey;
             if (!hasReleasedOwner) {
               // A held candidate is only a starting point on the same inputs.
               // Replay its current checks to produce fresh diagnostics before repair.
-              if (old.key === key) {
+              if (old.key === key && samePeerContext) {
                 cached = oldProduct.source;
                 reuseMode = "failed-public-check";
               }
-            } else if (old.key === key || old.assignmentKey === assignmentKey) {
+            } else if (samePeerContext && (old.key === key || old.assignmentKey === assignmentKey)) {
               cached = oldProduct.source;
               reuseMode = old.key === key ? "same-inputs" : "changed-dependency-source";
             } else {
@@ -620,9 +973,13 @@ export async function runFactorySwarm({
       }
     }
     let feedback = previousImplementation === null ? null : { issue: "changed-assignment", source: previousImplementation };
+    if (editBase && cached === null) feedback = {issue: "owner-edit", source: editBase.product.source};
+    // An unusable response has no source. Keep the last complete file and its review or diagnostic.
+    let responseIssue = null;
     for (let attemptNo = cached !== null ? 0 : 1; attemptNo <= 3; attemptNo++) {
       const patchTurn = attemptNo === 3;
-      if (patchTurn && !(client.supportsRepairEdits && feedback?.issue === "test-failed")) break;
+      const reviewEditTurn = attemptNo === 1 && feedback?.issue === "owner-edit";
+      if (patchTurn && (!client.supportsRepairEdits || feedback?.issue !== "test-failed")) break;
       const attempt = start(m.id, attemptNo);
       let source = cached;
       const usedCache = attemptNo === 0;
@@ -638,15 +995,19 @@ export async function runFactorySwarm({
       try {
         if (!usedCache) {
           const limit =
-            feedback?.issue === "output-limit" ? Math.min(65536, Math.max(2200, 2 * maxTokens)) : maxTokens;
-          const messages = promptFor(m, byId, feedback);
-          if (patchTurn) {
-            messages[0] = { role: "system", content: "Repair the supplied JavaScript file using exact text edits. Trace the reported failure against the executed fixture. Identify the first incorrect observation and keep each already passing scenario working. Prefer the smallest change that fixes the failure. Return a diagnosis and up to six minimal, non-overlapping edits. Each before string must appear exactly once in the original file. Preserve working behavior." };
+            !patchTurn && responseIssue === "output-limit" ? Math.min(65536, Math.max(2200, 2 * maxTokens)) : maxTokens;
+          const messages = promptFor(m, byId, feedback, suppliedPeers, patchTurn ? null : responseIssue);
+          const editing = reviewEditTurn || patchTurn;
+          if (editing) {
+            messages[0] = { role: "system", content: reviewEditTurn
+              ? "Implement the requested owner feedback as exact text edits to the accepted JavaScript file. Preserve unrelated behavior and presentation. Return a short diagnosis explaining the requested change and up to six minimal, non-overlapping edits. Each before string must appear exactly once in the supplied file."
+              : "Repair the supplied JavaScript file using exact text edits. Trace the reported failure against the executed fixture. Identify the first incorrect observation and keep each already passing scenario working. Prefer the smallest change that fixes the failure. Return a diagnosis and up to six minimal, non-overlapping edits. Each before string must appear exactly once in the original file. Preserve working behavior." };
             record.repairBaseHash = hash(feedback.source);
+            if (reviewEditTurn) record.reviewEditBaseRef = editBase.receipt.artifactRef;
           }
           const options = {
             messages,
-            ...(patchTurn ? { responseSchema: repairSchema } : {}),
+            ...(editing ? { responseSchema: repairSchema } : {}),
             maxTokens: limit,
             thinking: Math.min(256, Math.floor(maxTokens / 4)),
             seed: parseInt(hash(m.id).slice(0, 7), 16) + attemptNo,
@@ -657,22 +1018,27 @@ export async function runFactorySwarm({
           const reply = await client.generate({ ...options, signal });
           externalOperation = false;
           Object.assign(record, reply);
-          const decoded = patchTurn ? applyRepairEdits(feedback.source, reply) : decode(reply);
+          const decoded = editing ? applyRepairEdits(feedback.source, reply) : decode(reply);
           if (decoded.issue) {
-            feedback = decoded;
+            responseIssue = decoded.issue;
+            if (reviewEditTurn) feedback = {issue: "changed-assignment", source: editBase.product.source, rejectedEdit: decoded.issue};
             record.issue = decoded.issue;
             save(path.join(dir, "attempts", attempt + ".json"), record);
             fail(attempt, record);
             continue;
           }
           source = decoded.source;
+          responseIssue = null;
         }
         sources.set(m.id, source);
         externalOperation = true;
-        let check = await checkSources(sources, m.check, verifier, scratch, signal);
+        const verifyOwner = body => checkSources(sources, body, verifier, scratch, signal, body !== plan.finalCheck);
+        let checkedSource = m.check;
+        let check = await verifyOwner(checkedSource);
         record.check = check;
         if (check.pass && m.handoffExample) {
-          check = await checkSources(sources, handoffTest(m.id, m.handoffExample), verifier, scratch, signal);
+          checkedSource = handoffTest(m.id, m.handoffExample);
+          check = await verifyOwner(checkedSource);
           record.handoffCheck = check;
         }
         externalOperation = false;
@@ -684,20 +1050,24 @@ export async function runFactorySwarm({
             return;
           }
           const failedProduct = store.putEvidence({ file: m.id + ".mjs", source });
-          save(path.join(dir, "repairs", m.id + ".json"), { key, artifactRef: failedProduct, sourceHash: hash(source) });
-          const publicCheck = !record.handoffCheck && m.check !== plan.finalCheck && m.check.length <= 6000
-            ? m.check : null;
+          const usedPeerKey = usedCache ? cachedPeerKey : peerInterfaceKey;
+          save(path.join(dir, "repairs", m.id + ".json"), { key, artifactRef: failedProduct, sourceHash: hash(source),
+            ...(usedPeerKey && {peerInterfaceKey: usedPeerKey}) });
+          const publicCheck = checkedSource !== plan.finalCheck && checkedSource.length <= 6000 ? checkedSource : null;
           feedback = { issue: "test-failed", source, detail: diagnosis(check.detail, sources),
-            handoff: Boolean(record.handoffCheck), publicCheck };
+            handoff: Boolean(record.handoffCheck), publicCheck,
+            assertion: checkedSource !== plan.finalCheck ? check.publicAssertion : null };
           cached = null;
           continue;
         }
         const product = { file: m.id + ".mjs", source };
         const { artifactRef } = release(attempt, product, record);
+        const usedPeerKey = usedCache ? cachedPeerKey : peerInterfaceKey;
         const receipt = {
           id: m.id,
           key,
           assignmentKey,
+          ...(usedPeerKey && {peerInterfaceKey: usedPeerKey}),
           reuseMode: usedCache ? reuseMode : null,
           sourceHash: hash(source),
           artifactRef,
@@ -720,7 +1090,7 @@ export async function runFactorySwarm({
         save(stateFile, result);
       }
     }
-    held.set(m.id, feedback?.issue ?? "failed verification");
+    held.set(m.id, responseIssue ?? feedback?.issue ?? "failed verification");
   }
   const running = new Map(),
     pending = new Set(byId.keys());

@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
-import { failedAssertionSite } from '../src/failed-assertion-site.js';
+import { failedAssertionSite, nodeTestAssertionFrames } from '../src/failed-assertion-site.js';
 
 const sha = source => crypto.createHash('sha256').update(source).digest('hex');
 function inline(source) {
@@ -24,6 +24,23 @@ function expected(source, expression) {
   return { sourceSha256: sha(source), start, end: start + expression.length,
     line: prefix.length, column: prefix.at(-1).length, expression };
 }
+
+test('TAP assertion values and stack frames must belong to the same named test and executed path', t => {
+  const root = workspace(t), file = path.join(root, 'check.test.mjs');
+  fs.writeFileSync(file, [
+    "import test from 'node:test'; import assert from 'node:assert/strict';",
+    "test('open', () => { assert.equal('closed', 'open'); });",
+    "test('close', () => { assert.equal('open', 'closed'); });",
+  ].join('\n'));
+  const env = {...process.env};
+  delete env.NODE_TEST_CONTEXT;
+  const {stdout} = spawnSync(process.execPath, ['--test', file], {encoding: 'utf8', env});
+  const pairs = output => nodeTestAssertionFrames(output, file).map(({line, actual, expected}) => [line, actual, expected]);
+  assert.deepEqual(pairs(stdout), [[2, "'closed'", "'open'"], [3, "'open'", "'closed'"]]);
+  assert.deepEqual(pairs(stdout.replace("  actual: 'closed'\n", "")), [[2, null, "'open'"], [3, "'open'", "'closed'"]]);
+  assert.deepEqual(pairs(stdout.replace('  stack: |-', '  unrelated: |-')), [[3, "'open'", "'closed'"]]);
+  assert.deepEqual(nodeTestAssertionFrames(stdout, path.join(root, 'different', 'check.test.mjs')), []);
+});
 const four = `const check = require('node:assert/strict');
 const values = [1, 2];
 check.equal(values.length, 2);

@@ -1,5 +1,6 @@
 // Only typed execution evidence can select recovery. Error-looking prose in
 // task text, a model checkpoint, or a refused action is not a process result.
+import { createHash } from "node:crypto";
 import { canonicalAuditCommand } from "./verification-command.js";
 import { isFocusedAuditCommand, VERIFICATION_RECEIPTS_SCHEMA } from "./contract-audit-recovery.js";
 import { canonicalEncode } from "./factory/fact-fabric.js";
@@ -25,6 +26,10 @@ export function verificationRecoveryNote(evidence) {
 const record = value => value !== null && typeof value === "object" && !Array.isArray(value)
   && [Object.prototype, null].includes(Object.getPrototypeOf(value));
 const HASH = /^[a-f0-9]{64}$/;
+const COMMAND_PREVIEW = 180;
+// Keep shell parsing bounded while accommodating inline programs. A receipt
+// can contain the entire shell argument, including a long quoted script.
+const MAX_SHELL_ARGUMENT = 128 * 1024;
 const badExecution = value => ["invalidated", "blocked", "timedOut", "interrupted", "aborted", "bufferExceeded", "error", "signal", "uncertainty", "cached"]
   .some(key => Boolean(value?.[key]));
 
@@ -57,8 +62,8 @@ function reminderExecution(entry, { generation, workspace, configuredCommand }) 
       || !Number.isSafeInteger(shell.exitCode) || shell.exitCode < 0 || shell.exitCode > 255
       || typeof shell.cwd !== "string" || !shell.cwd.startsWith("/")
       || (workspace != null && shell.cwd !== workspace)
-      || typeof shell.command !== "string" || !shell.command || shell.command.length > 4096
-      || typeof shell.executedCommand !== "string" || !shell.executedCommand || shell.executedCommand.length > 4096
+      || typeof shell.command !== "string" || !shell.command || shell.command.length > MAX_SHELL_ARGUMENT
+      || typeof shell.executedCommand !== "string" || !shell.executedCommand || shell.executedCommand.length > MAX_SHELL_ARGUMENT
       || (!isFocusedAuditCommand(shell.executedCommand, configuredCommand)
         && !(shell.exitCode === 0 && successfulCheckCommands(shell.executedCommand, configuredCommand).length))) return null;
   if (proof != null) {
@@ -76,6 +81,10 @@ function reminderExecution(entry, { generation, workspace, configuredCommand }) 
   return shell;
 }
 
+function checkIdentity(cwd, command) {
+  return createHash("sha256").update(canonicalEncode([cwd, command])).digest("hex");
+}
+
 // Advisory memory, deliberately separate from acceptance and action masks.
 // A green *different* program cannot settle a failed focused check. Inspect at
 // most 128 turns and retain eight identities; never read or execute a script.
@@ -86,16 +95,19 @@ export function latestUnresolvedFocusedFailure(turns = [], { generation = null, 
     for (const entry of reminderEntries(turns[index], index)) {
       const shell = reminderExecution(entry, { generation, workspace, configuredCommand });
       if (!shell) continue;
-      const key = `${shell.cwd}\0${canonicalAuditCommand(shell.executedCommand) ?? shell.executedCommand}`;
+      const command = shell.executedCommand;
+      const key = checkIdentity(shell.cwd, canonicalAuditCommand(command) ?? command);
       if (shell.exitCode === 0) {
         if (pending.has(key) && shell.generation >= pending.get(key).generation) pending.delete(key);
         for (const command of successfulCheckCommands(shell.executedCommand, configuredCommand)) {
-          const checkKey = `${shell.cwd}\0${command}`;
+          const checkKey = checkIdentity(shell.cwd, command);
           if (pending.has(checkKey) && shell.generation >= pending.get(checkKey).generation) pending.delete(checkKey);
         }
       } else {
         pending.delete(key);
-        pending.set(key, { command: shell.executedCommand, generation: shell.generation, turn: index, exitCode: shell.exitCode });
+        const display = command.length <= COMMAND_PREVIEW ? { command }
+          : { commandExcerpt: command.slice(0, COMMAND_PREVIEW), checkId: key };
+        pending.set(key, { ...display, generation: shell.generation, turn: index, exitCode: shell.exitCode });
         if (pending.size > 8) pending.delete(pending.keys().next().value);
       }
     }
@@ -106,8 +118,10 @@ export function latestUnresolvedFocusedFailure(turns = [], { generation = null, 
 
 export function focusedFailureReminder(failure) {
   if (!failure) return "";
-  const command = String(failure.command ?? "");
-  return `[diagnosis] Unresolved focused-check observation: ${JSON.stringify(command.slice(0, 180))}${command.length > 180 ? " (command excerpt)" : ""} exited ${failure.exitCode} at turn ${failure.turn + 1}, generation ${failure.generation}.`
+  const command = String(failure.commandExcerpt ?? failure.command ?? "");
+  const id = HASH.test(failure.checkId ?? "") ? `, check ${failure.checkId.slice(0, 12)}` : "";
+  const excerpt = failure.commandExcerpt != null || command.length > COMMAND_PREVIEW ? ` (command excerpt${id})` : "";
+  return `[diagnosis] Unresolved focused-check observation: ${JSON.stringify(command.slice(0, COMMAND_PREVIEW))}${excerpt} exited ${failure.exitCode} at turn ${failure.turn + 1}, generation ${failure.generation}.`
     + (failure.historical ? " The workspace has since changed or its generation is unknown; this is historical evidence, not a claim the current code is defective." : " This failure was observed on the current generation.")
     + " A different green command or printed diagnostic does not show this check passed. Validate the fixture and expected value against the public contract; model approval is fallible. If wrong, explain and correct the assertion, then execute it; do not bend correct production code to it. Otherwise repair production and rerun this check. Advisory only: no oracle or completion proof.";
 }

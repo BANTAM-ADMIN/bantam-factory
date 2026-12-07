@@ -213,7 +213,7 @@ describe("completion audit", () => {
     assert.doesNotMatch(hint, /sparse collection slots|shared wrapper object/);
   });
 
-  it("keeps per-input result record identity in the ordinary requirement audit", () => {
+  it("keeps ordinary verification focused on the task instead of adding unrelated input families", () => {
     const hint = completionAuditHint({
       enabled: true,
       workspaceChanged: true,
@@ -224,9 +224,10 @@ describe("completion audit", () => {
       },
     });
 
-    assert.match(hint, /one result per input/i);
-    assert.match(hint, /independent result record for each input/i);
-    assert.match(hint, /shared wrapper object is not multiple results/i);
+    assert.match(hint, /one small executable check at a time/i);
+    assert.match(hint, /required public entrypoint/);
+    assert.match(hint, /real entry file and assert its exit\/output/);
+    assert.doesNotMatch(hint, /sparse collection slots|shared wrapper object|every fixture across every route and/);
   });
 
   it("reanchors only a fired audit with a non-empty assignment", () => {

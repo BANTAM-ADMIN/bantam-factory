@@ -28,6 +28,12 @@ function walk(dir, acc = []) {
   return acc;
 }
 
+// Browser scripts can enter the product as files served from module-relative URLs.
+function servedScriptPaths(file, source) {
+  return [...source.matchAll(/new\s+URL\(\s*(["'])(\.[^"']*?\.m?js)\1\s*,\s*import\.meta\.url\s*\)\s*,\s*["'](?:text|application)\/javascript["']/g)]
+    .map(match => path.resolve(path.dirname(file), match[2]));
+}
+
 /**
  * @param {string} root
  * @returns {{orphans: Array<{file,lines,kind}>, totals: {unreferencedLines, testOnlyLines, orphanLines}}}
@@ -40,6 +46,7 @@ export function auditOrphans(root = ".") {
     ...walk(path.join(root, "examples")),
   ];
   const consumerText = new Map(consumers.map((f) => [f, safeRead(f)]));
+  const resources = new Set(consumers.flatMap(file => servedScriptPaths(file, consumerText.get(file))));
   const testText = walk(path.join(root, "test")).map(safeRead).join("\n");
 
   const orphans = [];
@@ -56,7 +63,7 @@ export function auditOrphans(root = ".") {
       `(?:\\bfrom\\s*${spec})|(?:\\bimport\\s*\\(\\s*${spec})|(?:\\brequire\\s*\\(\\s*${spec})`,
     );
     const inProduction = consumers.some((c) => c !== file && referenced.test(consumerText.get(c) ?? ""));
-    if (inProduction) continue;
+    if (inProduction || resources.has(path.resolve(file))) continue;
 
     // Some modules are never imported because they are SPAWNED: preview-runner.mjs
     // and lock-recovery-child.js are launched by path with execFileSync. Their
@@ -206,6 +213,7 @@ export function auditReachability(root = ".", { exemptions = [] } = {}) {
         if (!effective.length) continue;
         for (const name of effective) prior.names.add(name);
       }
+      for (const resource of servedScriptPaths(file, read(file))) queue.push({ file: resource, demand: null });
       const demanded = effective === null ? null : new Set(effective);
       for (const { kind, clause, spec } of importClauses(read(file))) {
         const target = resolveSpec(file, spec);

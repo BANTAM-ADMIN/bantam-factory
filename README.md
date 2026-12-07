@@ -18,6 +18,14 @@
 
 ---
 
+Optional local knowledge and persistent memory: install it with
+`bantamfactory addons install commonplace`, start its service with
+`bantamfactory commonplace start`, then opt in using `--commonplace` or
+`:commonplace on`. Enabled tasks automatically look up relevant prior work and
+give the model standing instructions to save useful supported findings before
+finishing. [Commonplace setup](docs/COMMONPLACE.md). Off by default; installation
+reuses an existing setup and preserves saved memory.
+
 # Bantam Factory 🏭
 
 > **"You provide the task; I provide the process."**

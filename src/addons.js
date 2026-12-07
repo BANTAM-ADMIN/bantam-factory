@@ -9,6 +9,7 @@ import os from "node:os";
 import { findLlamaServer } from "./llama-install.js";
 import { DEFAULT_REPO, DEFAULT_QUANT, QUANTS, EXTRAS, ggufName, modelsDir } from "./provision.js";
 import { REA_SOURCE, REA_VERSION, findReaRoot, reaInstalledVersion, installRea, REA_INSTALL_HINT } from "./rea-addon.js";
+import { commonplaceInstalled, installCommonplace, commonplaceInstallMessage, COMMONPLACE_INSTALL_HINT } from "./commonplace-addon.js";
 
 export function addonsRoot() {
   return process.env.BANTAM_ADDONS_DIR || path.join(os.homedir(), ".bantam", "addons");
@@ -17,6 +18,14 @@ export function addonsRoot() {
 const GB = (n) => `${(n / 1e9).toFixed(1)} GB`;
 
 export const ADDONS = [
+  {
+    name: "commonplace",
+    label: "Commonplace knowledge and memory MCP/API",
+    what: "Simple English Wikipedia + source-linked notes; ~3.52 GB pack plus CPU dependencies; opt in with --commonplace",
+    status() { try{return commonplaceInstalled();}catch(error){return {installed:false,detail:error.message};} },
+    installHint: COMMONPLACE_INSTALL_HINT,
+    async install() { return commonplaceInstallMessage(await installCommonplace()); },
+  },
   {
     name: "llama-cpp",
     label: "llama.cpp server (prebuilt)",

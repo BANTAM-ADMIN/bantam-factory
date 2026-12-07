@@ -5,6 +5,29 @@ import { createPathScopeGuard, isTestPath, isGeneratedPath } from "./scope-guard
 import { extractImmutable, immutableViolations } from "./logic/self-check.js";
 
 const instructionHash = instruction => createHash("sha256").update(String(instruction ?? "")).digest("hex");
+
+// The same controller policy that rejects edits must remain visible before
+// generation, rather than relying on a refusal surviving history compaction.
+export function instructionScopePromptText(invariants) {
+  if (!invariants || invariants.mode === 'none') return '';
+  const describe = paths => {
+    const unique = [...new Set(paths ?? [])];
+    const shown = [];
+    let chars = 0;
+    for (const name of unique) {
+      const quoted = JSON.stringify(name);
+      if (shown.length >= 32 || chars + quoted.length > 1600) break;
+      shown.push(quoted); chars += quoted.length;
+    }
+    return shown.join(', ') + (shown.length < unique.length ? ` (plus ${unique.length - shown.length} other protected paths)` : '');
+  };
+  const protectedNames = describe([...(invariants.forbidden ?? []), ...(invariants.existingTests ?? [])]);
+  return '[instruction scope] These edit restrictions come from the original task and are enforced by the controller.\n'
+    + (protectedNames ? `Keep these files unchanged: ${protectedNames}.\n` : '')
+    + (invariants.preserveExistingTests ? 'Existing supplied tests must remain unchanged; new tests do not join that supplied baseline.\n' : '')
+    + (invariants.mode === 'exclusive' ? `Edits are limited to: ${describe(invariants.editable)}.\n` : '')
+    + 'A failing test or a review does not authorize changing a protected file. Fix permitted implementation files. Put additional checks in a separate permitted file or run an ad hoc check, following the task scope.';
+}
 const safeFrozenPath = value => typeof value === "string" && value.length > 0 && value.length <= 4096
   && !/[\\\0:]/.test(value) && !path.posix.isAbsolute(value)
   && value.split("/").every(part => part && part !== "." && part !== ".." && part !== "__proto__");

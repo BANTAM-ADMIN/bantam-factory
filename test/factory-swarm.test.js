@@ -6,8 +6,10 @@ import fs from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import { createServer } from "node:http";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { localSwarmWorker, proposeSwarmPlan, runFactorySwarm } from "../src/factory/swarm-cell.js";
 import { FactoryStore } from "../src/factory/store.js";
+import { runFactoryCommand } from "../src/factory-cli.js";
 
 function fixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "factory-swarm-test-"));
@@ -32,6 +34,13 @@ const failed = { pass: false, status: "fail", detail: "not ok 1\nexpected proper
 const owner = (call) => /^Assigned file: ([a-z-]+)\.mjs/.exec(call.messages[1].content)[1];
 const checkName = (options) => fs.readFileSync(options.readOnlyHostFiles[0], "utf8");
 const client = (generate) => ({ model: "local-test", slots: 2, generate });
+
+function runFixtureCheck(dir, options) {
+  const env = {...process.env};
+  delete env.NODE_TEST_CONTEXT;
+  const result = spawnSync(process.execPath, ["--test", options.readOnlyHostFiles[0]], {cwd: dir, env, encoding: "utf8"});
+  return {pass: result.status === 0, status: result.status === 0 ? "pass" : "fail", detail: result.stdout};
+}
 
 test("schedules siblings together and releases only after verified dependencies and the integration check", async (t) => {
   const fx = fixture(t);
@@ -108,6 +117,63 @@ test("cutoff starts a larger fresh attempt while failed public assertions carry 
   assert.equal(prompts.beta[1].maxTokens, 990);
 });
 
+test("an unusable revision keeps the accepted source and owner feedback on retry", async t => {
+  const fx = fixture(t);
+  const verifier = async () => passed;
+  const accepted = "export const label = 'original';";
+  const base = await runFactorySwarm({...fx, verifier, worker: client(async c => reply(owner(c) === "alpha" ? accepted : owner(c))), jobId: "first"});
+  assert.equal(base.status, "released");
+  const reviewFile = path.join(fx.root, "note.txt");
+  fs.writeFileSync(reviewFile, "Update only the label.");
+  for (const [jobId, finish, reviewEdits, notice, budget] of [
+    ["cutoff", "length", false, /output limit/, 2200],
+    ["malformed", "stop", false, /complete source handoff/, 990],
+    ["cutoff-edits", "length", true, /output limit/, 2200],
+  ]) {
+    const calls = [];
+    const worker = client(async call => {
+      calls.push(call);
+      return calls.length === 1 ? {finish, content: "DISCARDED DRAFT"} : reply("export const label = 'updated';");
+    });
+    worker.supportsRepairEdits = true;
+    const job = await runFactorySwarm({...fx, verifier, worker, jobId, reuseFrom: "first",
+      reviewOwner: "alpha", reviewFile, reviewEdits, maxTokens: 990});
+    assert.equal(job.status, "released");
+    assert.deepEqual(calls.map(owner), ["alpha", "alpha"]);
+    assert.equal(Boolean(calls[0].responseSchema), reviewEdits);
+    assert.equal(calls[1].responseSchema, undefined);
+    const prompt = calls[1].messages[1].content;
+    assert.ok(prompt.includes("Previous implementation of your file:\n" + accepted));
+    assert.match(prompt, /Update only the label/);
+    assert.match(prompt, notice);
+    assert.doesNotMatch(prompt, /DISCARDED DRAFT|hidden final sentinel/);
+    assert.equal(calls[1].maxTokens, budget);
+  }
+});
+
+test("a cutoff repairing a replayed public failure keeps the tested candidate and fresh diagnostic", async t => {
+  const fx = fixture(t);
+  const broken = "export const value = 'wrong';";
+  const verifier = async (dir, _command, _timeout, options) =>
+    checkName(options) === "alpha" && fs.readFileSync(path.join(dir, "alpha.mjs"), "utf8") === broken ? failed : passed;
+  const initial = await runFactorySwarm({...fx, verifier, jobId: "held",
+    worker: client(async c => reply(owner(c) === "alpha" ? broken : owner(c)))});
+  assert.equal(initial.status, "held");
+  const calls = [];
+  const worker = client(async call => {
+    if (owner(call) !== "alpha") return reply(owner(call));
+    calls.push(call);
+    return calls.length === 1 ? {finish: "length", content: "UNFINISHED REPAIR"} : reply("export const value = 'fixed';");
+  });
+  const repaired = await runFactorySwarm({...fx, verifier, worker, jobId: "retry", reuseFrom: "held"});
+  assert.equal(repaired.status, "released");
+  const prompt = calls[1].messages[1].content;
+  assert.ok(prompt.includes("Previous complete candidate:\n" + broken));
+  assert.match(prompt, /expected proper result/);
+  assert.match(prompt, /output limit/);
+  assert.doesNotMatch(prompt, /UNFINISHED REPAIR|hidden final sentinel/);
+});
+
 test("a public repair prompt names independent failures even when only the last prints an assertion stack", async (t) => {
   const fx = fixture(t);
   const calls = [];
@@ -146,6 +212,75 @@ test("a public repair prompt names independent failures even when only the last 
   assert.match(repair, /Already passing on this candidate; preserve: keep independent queues separate/);
   assert.doesNotMatch(repair, /deferred case/);
   assert.doesNotMatch(repair, /hidden final sentinel/);
+});
+
+test("repair prompts point to the executed assertion among inverse neighbors for public checks and handoffs", async t => {
+  const fx = fixture(t);
+  const setup = [
+    "import assert from 'node:assert/strict';",
+    "import { pathToFileURL } from 'node:url';",
+    "import { resolve } from 'node:path';",
+    "const api = await import(pathToFileURL(resolve('alpha.mjs')));",
+  ];
+  const cold = "assert.equal(api.flip('cold'), 'warm');";
+  const warm = "assert.equal(api.flip('warm'), 'cold');";
+  const publicCheck = [...setup, cold, warm].join("\n");
+  fs.writeFileSync(path.join(fx.root, "alpha.check"), publicCheck);
+  fx.modules[1].handoffExample = [warm, cold].join("\n");
+  fx.savePlan();
+  const calls = {};
+  const worker = client(async call => {
+    const log = calls[owner(call)] ??= [];
+    log.push(call);
+    return reply(log.length === 1 ? "export const flip = x => x;" : "export const flip = x => x === 'warm' ? 'cold' : 'warm';");
+  });
+  const verifier = async (dir, _cmd, _ms, options) => {
+    const body = checkName(options);
+    return body === publicCheck || body.includes("public handoff for beta") ? runFixtureCheck(dir, options) : passed;
+  };
+  const job = await runFactorySwarm({...fx, worker, verifier, jobId: "inverse-neighbors"});
+  assert.equal(job.status, "released");
+  for (const [id, row, source, other, actual, expected] of [
+    ["alpha", 5, cold, warm, "cold", "warm"],
+    ["beta", 7, warm, cold, "warm", "cold"],
+  ]) {
+    const prompt = calls[id][1].messages[1].content;
+    const start = prompt.indexOf("Failing public assertion at ");
+    const full = prompt.indexOf("Public test source for this failure:");
+    assert.ok(start >= 0 && start < full, prompt);
+    assert.equal(prompt.slice(start, full).trimEnd(), [
+      "Failing public assertion at check.test.mjs:" + row + ":8",
+      source, "       ^", "Actual: '" + actual + "'", "Expected: '" + expected + "'",
+    ].join("\n"));
+    assert.ok(prompt.slice(full).includes(other));
+    assert.doesNotMatch(prompt, /hidden final sentinel/);
+  }
+});
+
+test("a module assertion and a check shared with release cannot contribute a public assertion snippet", async t => {
+  const fx = fixture(t);
+  const checker = "import {pathToFileURL} from 'node:url'; import {resolve} from 'node:path';\n"
+    + "const api = await import(pathToFileURL(resolve('alpha.mjs')));\napi.read();";
+  fs.writeFileSync(path.join(fx.root, "alpha.check"), checker);
+  const heldOut = "import assert from 'node:assert/strict';\nassert.equal(1, 2); // private fixture marker";
+  for (const name of ["beta.check", "final.check"]) fs.writeFileSync(path.join(fx.root, name), heldOut);
+  const calls = {}, seen = new Set();
+  const worker = client(async call => {
+    (calls[owner(call)] ??= []).push(call);
+    return reply("import assert from 'node:assert/strict'; export function read() { assert.equal(1, 2); }");
+  });
+  const verifier = async (dir, _cmd, _ms, opts) => {
+    const text = checkName(opts);
+    if (![checker, heldOut].includes(text) || seen.has(text)) return passed;
+    seen.add(text);
+    return runFixtureCheck(dir, opts);
+  };
+  const job = await runFactorySwarm({...fx, worker, verifier, jobId: "private-or-external-assertion"});
+  assert.equal(job.status, "released");
+  for (const id of ["alpha", "beta"]) {
+    const prompt = calls[id][1].messages[1].content;
+    assert.doesNotMatch(prompt, /Failing public assertion at|private fixture marker/);
+  }
 });
 
 test("a held run keeps passing owners and reuses them in a new traveler", async (t) => {
@@ -286,7 +421,7 @@ test("uses Qwen4 effort only for its matching template and retains structured ou
   const calls = [];
   const server = createServer(async (req, res) => {
     res.setHeader("Content-Type", "application/json");
-    if (req.url === "/slots") return res.end(JSON.stringify([{ id: 0 }]));
+    if (req.url === "/slots") return res.end(JSON.stringify([{ id: 0, n_ctx: 16384 }, { id: 1, n_ctx: 8192 }]));
     if (req.url === "/v1/models") return res.end(JSON.stringify({ data: [{ id: model }] }));
     let body = "";
     for await (const part of req) body += part;
@@ -304,6 +439,7 @@ test("uses Qwen4 effort only for its matching template and retains structured ou
   for (const name of ["Qwen4-35B-A3B", "/weights/Qwen3.8-27B-IQ4_XS.gguf"]) {
     model = name;
     const worker = await localSwarmWorker("http://127.0.0.1:" + server.address().port);
+    assert.equal(worker.contextTokens, 8192);
     const response = await worker.generate({
       messages: [{ role: "user", content: "write module" }],
       maxTokens: 990,
@@ -355,6 +491,487 @@ test("a planner proposal has usable test filenames and rejects an impossible own
   await assert.rejects(proposeSwarmPlan({ task: "Deliver one result", worker }), /cycle/);
 });
 
+test("the checks-dir CLI binds existing checks and its plan runs from another directory", async t => {
+  const fx = fixture(t);
+  const checks = path.join(fx.root, "public checks");
+  fs.mkdirSync(checks);
+  const publicCheck = [
+    "import assert from 'node:assert/strict';",
+    "import { resolve } from 'node:path';",
+    "import { pathToFileURL } from 'node:url';",
+    "const { read } = await import(pathToFileURL(resolve('meter.mjs')));",
+    "assert.equal(read(7), 7); // owner check",
+  ].join("\n");
+  const releaseCheck = "import assert from 'node:assert/strict'; assert.fail('independent release sentinel');";
+  const ownerFile = path.join(checks, "meter.check.mjs");
+  const releaseFile = path.join(checks, "release.check.mjs");
+  fs.writeFileSync(ownerFile, publicCheck);
+  fs.writeFileSync(releaseFile, releaseCheck);
+  const requests = [];
+  const server = createServer(async (req, res) => {
+    res.setHeader("Content-Type", "application/json");
+    if (req.url === "/slots") return res.end(JSON.stringify([{ id: 0 }]));
+    if (req.url === "/v1/models") return res.end(JSON.stringify({data: [{id: "local-test"}]}));
+    let body = "";
+    for await (const part of req) body += part;
+    requests.push(JSON.parse(body));
+    res.end(JSON.stringify({choices: [{finish_reason: "stop", message: {content: JSON.stringify({
+      ...(requests.at(-1).response_format.json_schema.schema.properties.sharedDirection
+        ? {sharedDirection: "Show the reading and its unit together."} : {}),
+      modules: [{id: "meter", brief: "Read measurements", handoff: "read(n)", dependsOn: [],
+        test: "fake.check.mjs", handoffExample: "assert.fail('unexpected generated test');"}],
+      releaseTest: "fake.check.mjs",
+    })}}]}));
+  });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  let output = "", errors = "";
+  const invoke = (...extra) => runFactoryCommand(["factory", "swarm", "plan", "Read measurements",
+    "--checks-dir", "public checks", "--shared-example", "Read 7", "--endpoint", "http://127.0.0.1:" + server.address().port, ...extra],
+    {cwd: fx.root, stdout: {write: text => { output += text; }}, stderr: {write: text => { errors += text; }}});
+  const status = await invoke();
+  assert.equal(status, 0, errors);
+  assert.equal(requests.length, 1);
+  const schema = requests[0].response_format.json_schema.schema;
+  assert.deepEqual(schema.required, ["modules"]);
+  assert.deepEqual(schema.properties.modules.items.properties.id.enum, ["meter"]);
+  assert.equal("handoffExample" in schema.properties.modules.items.properties, false);
+  assert.doesNotMatch(JSON.stringify(requests[0].messages), /independent release sentinel|owner check|handoffExample/);
+  const plan = JSON.parse(output);
+  assert.equal(plan.requirements, "Read measurements");
+  assert.equal(plan.sharedExample, "Read 7");
+  assert.equal(plan.modules[0].test, ownerFile);
+  assert.equal(plan.releaseTest, releaseFile);
+  assert.equal("handoffExample" in plan.modules[0], false);
+  fs.writeFileSync(fx.file, output);
+  const executed = [];
+  const job = await runFactorySwarm({ ...fx, jobId: "operator-checks", worker: client(async () => reply("export const read = n => n;")),
+    verifier: async (dir, _cmd, _ms, options) => {
+      executed.push(checkName(options));
+      const env = {...process.env};
+      delete env.NODE_TEST_CONTEXT;
+      const result = spawnSync(process.execPath, ["--test", options.readOnlyHostFiles[0]], {cwd: dir, env, encoding: "utf8"});
+      return {pass: result.status === 0, status: result.status === 0 ? "pass" : "fail", detail: result.stdout};
+    }});
+  assert.deepEqual(executed, [publicCheck, releaseCheck]);
+  assert.equal(job.status, "held");
+  assert.equal(job.candidate, null);
+  assert.equal(fs.readFileSync(ownerFile, "utf8"), publicCheck);
+  assert.equal(fs.readFileSync(releaseFile, "utf8"), releaseCheck);
+  assert.equal("publicReview" in plan, false);
+  assert.equal("sharedDirection" in plan, false);
+  const review = "The first reader could not tell which unit the number used.\n";
+  fs.writeFileSync(path.join(fx.root, "review notes.txt"), review);
+  output = "";
+  assert.equal(await invoke("--review-file", "review notes.txt"), 0, errors);
+  const reviewed = JSON.parse(output);
+  assert.equal(reviewed.publicReview, review);
+  assert.equal(reviewed.sharedDirection, "Show the reading and its unit together.");
+  assert.equal(reviewed.modules[0].test, ownerFile);
+  assert.equal(reviewed.releaseTest, releaseFile);
+  assert.doesNotMatch(JSON.stringify(requests[1].messages), /independent release sentinel|owner check/);
+});
+
+test("a saved public review and coordinator direction reach every owner and both control reuse", async t => {
+  const fx = fixture(t);
+  const reviewFile = path.join(fx.root, "public-review.txt");
+  const review = "\uFEFF  Reader notes — café ☕\r\nThe confirmation disappeared before it could be read.\r\n\r\n";
+  fs.writeFileSync(reviewFile, review);
+  const sharedDirection = "Keep the latest confirmation beside its input until the next submission.";
+  const modules = fx.modules.map(m => ({id: m.id, brief: m.brief, handoff: "read(n)",
+    dependsOn: m.dependsOn ?? [], handoffExample: "assert.equal(api.read(3), 3);"}));
+  let plans = 0;
+  const planner = client(async ({messages, responseSchema}) => {
+    assert.ok(messages[1].content.includes("Public product review supplied by the operator:\n" + review));
+    assert.ok(responseSchema.schema.required.includes("sharedDirection"));
+    assert.match(messages[0].content, /actionable responsibilities in each owner's brief/);
+    if (plans) assert.match(messages.at(-1).content, /sharedDirection/);
+    return {finish: "stop", content: JSON.stringify({modules,
+      sharedExample: {input: "3", operation: "read(3)", expected: "3"},
+      publicReview: "replacement proposed by the worker",
+      ...(plans++ ? {sharedDirection} : {}),
+    })};
+  });
+  const base = await proposeSwarmPlan({task: "Read a measurement", reviewFile, worker: planner});
+  assert.equal(plans, 2);
+  assert.equal(base.publicReview, review);
+  assert.equal(base.sharedDirection, sharedDirection);
+  fs.unlinkSync(reviewFile);
+  for (const m of modules) fs.writeFileSync(path.join(fx.root, m.id + ".check.mjs"), m.id);
+  fs.writeFileSync(path.join(fx.root, base.releaseTest), "private release sentinel");
+  const updated = {...base, publicReview: review + "Keep the unit visible.\n"};
+  const changedDirection = {...updated, sharedDirection: "Align the input, unit and confirmation in reading order."};
+  let prior;
+  for (const [jobId, plan, expectedCalls] of [
+    ["review-original", base, 3], ["review-reuse", base, 0],
+    ["review-changed", updated, 3], ["direction-changed", changedDirection, 3],
+  ]) {
+    fs.writeFileSync(fx.file, JSON.stringify(plan));
+    const seen = [];
+    const worker = client(async call => {
+      const prompt = call.messages[1].content;
+      assert.ok(prompt.includes("Public product review supplied by the operator:\n" + plan.publicReview));
+      assert.ok(prompt.includes("Shared product direction from the coordinator:\n" + plan.sharedDirection));
+      assert.doesNotMatch(prompt, /private release sentinel/);
+      seen.push(owner(call));
+      return reply("export const read = n => n;");
+    });
+    const result = await runFactorySwarm({...fx, worker, verifier: async () => passed, jobId, reuseFrom: prior});
+    assert.equal(result.status, "released");
+    assert.equal(result.generatedCalls, expectedCalls);
+    assert.deepEqual(seen.sort(), expectedCalls ? ["alpha", "beta", "join"] : []);
+    prior = jobId;
+  }
+});
+
+test("CLI owner feedback follows compatible owners through a reuse chain without editing the plan", async t => {
+  const fx = fixture(t);
+  const original = fs.readFileSync(fx.file);
+  const prompts = [], checks = [];
+  let httpCalls = 0;
+  const server = createServer(async (req, res) => {
+    httpCalls++;
+    res.setHeader("Content-Type", "application/json");
+    if (req.url === "/slots") return res.end(JSON.stringify([{id: 0}]));
+    if (req.url === "/v1/models") return res.end(JSON.stringify({data: [{id: "local-test"}]}));
+    let body = "";
+    for await (const part of req) body += part;
+    const request = JSON.parse(body), id = owner(request);
+    const source = "export const revision = " + JSON.stringify(id + "-" + (prompts.length + 1)) + ";";
+    prompts.push({id, text: request.messages[1].content, source});
+    res.end(JSON.stringify({choices: [{finish_reason: "stop", message: {content: JSON.stringify({source})}}]}));
+  });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  async function run(jobId, ...args) {
+    let stdout = "", stderr = "";
+    const from = prompts.length;
+    const status = await runFactoryCommand(["factory", "swarm", "run", "plan.json", "--json", "--job-id", jobId,
+      "--factory-home", fx.root, "--endpoint", "http://127.0.0.1:" + server.address().port, ...args], {
+      cwd: fx.root, stdout: {write: s => { stdout += s; }}, stderr: {write: s => { stderr += s; }},
+      verifier: async (dir, _cmd, _ms, opts) => {
+        checks.push({jobId, check: checkName(opts), alpha: fs.existsSync(path.join(dir, "alpha.mjs"))
+          ? fs.readFileSync(path.join(dir, "alpha.mjs"), "utf8") : null});
+        return passed;
+      },
+    });
+    return {status, stderr, job: stdout ? JSON.parse(stdout) : null, calls: prompts.slice(from)};
+  }
+  const a = "\uFEFF  Keep the current value visible.\r\n", b = "Return the unit with each value.\n";
+  fs.writeFileSync(path.join(fx.root, "feedback.txt"), a);
+  const targeted = id => ["--review-owner", id, "--review-file", "feedback.txt"];
+  const base = await run("base");
+  assert.equal(base.job.status, "released");
+  const first = await run("first", "--reuse-from", "base", ...targeted("alpha"));
+  assert.deepEqual(first.calls.map(c => c.id), ["alpha"]);
+  assert.equal(first.calls[0].text.split("Owner feedback for alpha.mjs:\n" + a).length, 2);
+  assert.ok(first.calls[0].text.includes("Previous implementation of your file:\n" + base.calls.find(c => c.id === "alpha").source));
+  assert.deepEqual(first.job.reused.sort(), ["beta", "join"]);
+  fs.writeFileSync(path.join(fx.root, "feedback.txt"), b);
+  const second = await run("second", "--reuse-from", "first", ...targeted("beta"));
+  assert.deepEqual(second.calls.map(c => c.id), ["beta"]);
+  assert.deepEqual(second.job.reused.sort(), ["alpha", "join"]);
+  assert.equal(second.calls[0].text.split(b).length, 2);
+  assert.ok(!second.calls[0].text.includes(a));
+  assert.ok(checks.some(c => c.jobId === "second" && c.check === "join" && c.alpha === first.calls[0].source));
+  assert.ok(checks.some(c => c.jobId === "second" && c.check === "hidden final sentinel" && c.alpha === first.calls[0].source));
+  const notes = id => JSON.parse(fs.readFileSync(path.join(fx.root, "swarm", id, "owner-reviews.json")));
+  assert.equal(notes("second").alpha.review, a);
+  assert.equal(notes("second").beta.review, b);
+  const same = await run("same", "--reuse-from", "second", ...targeted("beta"));
+  assert.equal(same.job.generatedCalls, 0);
+  const replacement = "Put units first.\n";
+  fs.writeFileSync(path.join(fx.root, "feedback.txt"), replacement);
+  const revised = await run("revised", "--reuse-from", "same", ...targeted("beta"));
+  assert.deepEqual(revised.calls.map(c => c.id), ["beta"]);
+  assert.equal(revised.calls[0].text.split(replacement).length, 2);
+  assert.ok(!revised.calls[0].text.includes(b));
+  fs.writeFileSync(path.join(fx.root, "alpha.check"), "changed public fixture");
+  const changed = await run("changed", "--reuse-from", "revised");
+  assert.deepEqual(changed.calls.map(c => c.id), ["alpha"]);
+  assert.ok(!changed.calls[0].text.includes(a));
+  assert.deepEqual(Object.keys(notes("changed")), ["beta"]);
+  const before = httpCalls;
+  for (const [args, error] of [
+    [targeted("absent"), /unknown --review-owner absent/],
+    [["--review-owner", "alpha"], /together/],
+    [["--review-file", "feedback.txt"], /together/],
+    [["--review-owner", "alpha", "--review-file", "missing.txt"], /missing\.txt/],
+  ]) {
+    const rejected = await run("invalid", ...args);
+    assert.equal(rejected.status, 2);
+    assert.match(rejected.stderr, error);
+  }
+  assert.equal(httpCalls, before);
+  assert.equal(fs.existsSync(path.join(fx.root, "swarm", "invalid")), false);
+  assert.deepEqual(fs.readFileSync(fx.file), original);
+});
+
+test("a targeted owner sees static public shapes of verified injected peers and regenerates when those shapes change", async t => {
+  const fx = fixture(t);
+  fx.modules.pop(); // Two independent modules supplied to one another by their caller.
+  fx.savePlan();
+  const label = "Public exports from accepted peers";
+  const reviewFile = path.join(fx.root, "owner-note.txt");
+  const note = "Preserve the supplied labels.\n";
+  fs.writeFileSync(reviewFile, note);
+  const executionMarker = path.join(fx.root, "peer-was-executed");
+  const data = [
+    "import {writeFileSync} from 'node:fs'; writeFileSync(" + JSON.stringify(executionMarker) + ", 'executed');",
+    "const privateValue = 'unpublished-marker';",
+    "export const STATES = {open: ['first-copy'], closed: ['last-copy']};",
+    "export const ACTIONS = Object.freeze({next: {name: 'name-copy', detail: 'detail-copy'}, back: {name: 'other-copy'}});",
+    "function privateImpl(key = privateValue) { return privateValue + key; }",
+    "export { privateImpl as describe };",
+  ].join("\n");
+  let producer = data;
+  async function run(jobId, reuseFrom, target) {
+    const prompts = new Map();
+    const worker = client(async call => {
+      const id = owner(call);
+      prompts.set(id, call.messages[1].content);
+      return reply(id === "alpha" ? producer : "export const render = value => String(value);");
+    });
+    const result = await runFactorySwarm({...fx, worker, verifier: async () => passed, jobId, reuseFrom,
+      ...(target ? {reviewOwner: target, reviewFile} : {})});
+    assert.equal(result.status, "released");
+    return {prompts, result};
+  }
+  const base = await run("peers-base");
+  for (const prompt of base.prompts.values()) assert.ok(!prompt.includes(label));
+  const first = await run("peers-consumer", "peers-base", "beta");
+  assert.deepEqual([...first.prompts.keys()], ["beta"]);
+  const prompt = first.prompts.get("beta");
+  assert.ok(prompt.includes(label));
+  assert.match(prompt, /alpha\.mjs\nSTATES: \{open: string\[\], closed: string\[\]\}/);
+  assert.match(prompt, /ACTIONS: \{next: \{name: string, detail: string\}, back: \{name: string\}\}/);
+  assert.match(prompt, /describe\(key\?\)/);
+  assert.doesNotMatch(prompt, /privateImpl|privateValue|unpublished-marker|first-copy|last-copy|name-copy|detail-copy|hidden final sentinel/);
+  const attempt = JSON.parse(fs.readFileSync(path.join(fx.root, "swarm/peers-consumer/attempts/beta-1.json")));
+  assert.deepEqual(attempt.dependencies, {});
+  assert.equal((await run("peers-same", "peers-consumer", "beta")).result.generatedCalls, 0);
+  producer = data.replace("first-copy", "revised-first-copy");
+  await run("peers-values", "peers-same", "alpha");
+  assert.equal((await run("peers-same-shape", "peers-values", "beta")).result.generatedCalls, 0);
+  producer += "\nexport const UNITS = ['private-unit-copy'];";
+  fs.writeFileSync(reviewFile, "Return the supported units.");
+  const revised = await run("peers-producer", "peers-same-shape", "alpha");
+  assert.deepEqual(revised.result.reused, ["beta"]);
+  fs.writeFileSync(reviewFile, note);
+  const changed = await run("peers-new-shape", "peers-producer", "beta");
+  assert.deepEqual([...changed.prompts.keys()], ["beta"]);
+  assert.match(changed.prompts.get("beta"), /UNITS: string\[\]/);
+  assert.doesNotMatch(changed.prompts.get("beta"), /private-unit-copy/);
+  fx.modules[0].brief = "Changed public data assignment";
+  fx.savePlan();
+  const stale = await run("peers-stale", "peers-new-shape", "beta");
+  assert.ok(!stale.prompts.get("beta").includes(label));
+  fx.modules[0].brief = "alpha API";
+  fx.savePlan();
+  // A well-formed blob with the right filename and hash still needs a released station.
+  const file = path.join(fx.root, "swarm/peers-base/owners/alpha.json");
+  const receipt = JSON.parse(fs.readFileSync(file)), substitute = "export const NEVER_ACCEPTED = 3;";
+  receipt.artifactRef = new FactoryStore(fx.root).putEvidence({file: "alpha.mjs", source: substitute});
+  receipt.sourceHash = createHash("sha256").update(substitute).digest("hex");
+  fs.writeFileSync(file, JSON.stringify(receipt));
+  const unaccepted = await run("peers-unaccepted", "peers-base", "beta");
+  assert.doesNotMatch(unaccepted.prompts.get("beta"), /Public exports from accepted peers|NEVER_ACCEPTED/);
+  assert.equal(fs.existsSync(executionMarker), false);
+});
+
+test("a targeted review can edit the accepted file first, recheck it, and reuse the unchanged assignment", async t => {
+  const fx = fixture(t);
+  fx.modules.splice(1);
+  fx.savePlan();
+  const original = "export const label = 'old label';\nexport const stable = value => value.toUpperCase();\n";
+  const revised = original.replace("old label", "new label");
+  const regressed = original.replace("toUpperCase", "toLowerCase");
+  const feedback = "Clarify the label and preserve the existing behavior.";
+  const reviewFile = path.join(fx.root, "feedback.txt");
+  fs.writeFileSync(reviewFile, feedback);
+  const script = [
+    "import assert from 'node:assert/strict';",
+    "import {resolve} from 'node:path'; import {pathToFileURL} from 'node:url';",
+    "const api = await import(pathToFileURL(resolve('alpha.mjs')));",
+    "assert.equal(api.stable('ok'), 'OK'); assert.ok(api.label.endsWith('label'));",
+  ].join("\n");
+  fs.writeFileSync(path.join(fx.root, "alpha.check"), script);
+  fs.writeFileSync(path.join(fx.root, "final.check"), script + "\n// release");
+  let model = "Qwen4-35B", mode = "base";
+  const requests = [], verified = [];
+  const server = createServer(async (req, res) => {
+    res.setHeader("Content-Type", "application/json");
+    if (req.url === "/slots") return res.end(JSON.stringify([{id: 0}]));
+    if (req.url === "/v1/models") return res.end(JSON.stringify({data: [{id: model}]}));
+    let body = "";
+    for await (const part of req) body += part;
+    const call = JSON.parse(body);
+    requests.push(call);
+    const patch = call.response_format.json_schema.name === "module_repair";
+    let result = {source: mode === "base" ? original : revised};
+    if (patch) {
+      const edit = mode === "regression"
+        ? {before: "toUpperCase", after: "toLowerCase"}
+        : {before: mode === "unmatched" ? "missing anchor" : "old label", after: mode === "noop" ? "old label" : "new label"};
+      result = {diagnosis: "Clarify the label", edits: [edit]};
+    }
+    else if (mode === "noop") result = {};
+    res.end(JSON.stringify({choices: [{finish_reason: "stop", message: {content: JSON.stringify(result)}}]}));
+  });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  async function run(jobId, args) {
+    let output = "", error = "";
+    const start = requests.length, checkStart = verified.length;
+    const status = await runFactoryCommand(["factory", "swarm", "run", "plan.json", "--factory-home", fx.root,
+      "--endpoint", "http://127.0.0.1:" + server.address().port, "--job-id", jobId, "--json", ...args], {
+      cwd: fx.root, stdout: {write: s => { output += s; }}, stderr: {write: s => { error += s; }},
+      verifier: async (dir, _cmd, _ms, opts) => {
+        verified.push(fs.readFileSync(path.join(dir, "alpha.mjs"), "utf8"));
+        return runFixtureCheck(dir, opts);
+      },
+    });
+    return {status, error, job: output && JSON.parse(output), calls: requests.slice(start), checked: verified.slice(checkStart)};
+  }
+  const base = await run("edit-base", []);
+  const options = id => ["--review-edits", "--review-owner", "alpha", "--review-file", "feedback.txt", "--reuse-from", id];
+  mode = "edit";
+  const good = await run("edit-good", options("edit-base"));
+  assert.equal(good.status, 0, good.error);
+  assert.deepEqual(good.checked, [revised, revised]);
+  assert.equal(good.calls.length, 1);
+  assert.equal(good.calls[0].response_format.json_schema.name, "module_repair");
+  assert.ok(good.calls[0].messages[1].content.includes(original));
+  assert.ok(good.calls[0].messages[1].content.includes(feedback));
+  assert.doesNotMatch(JSON.stringify(good.calls[0].messages), /reported failure|failed its public check|Return the complete file/i);
+  const record = JSON.parse(fs.readFileSync(path.join(fx.root, "swarm/edit-good/attempts/alpha-1.json")));
+  assert.equal(record.reviewEditBaseRef, base.job.owners.alpha.artifactRef);
+  const same = await run("edit-same", options("edit-good"));
+  assert.deepEqual(same.job.reused, ["alpha"]);
+  assert.equal(same.calls.length, 0);
+  assert.deepEqual(same.checked, [revised, revised]);
+  mode = "unmatched";
+  const fallback = await run("edit-fallback", options("edit-base"));
+  assert.equal(fallback.status, 0, fallback.error);
+  assert.deepEqual(fallback.calls.map(c => c.response_format.json_schema.name), ["module_repair", "module_source"]);
+  assert.match(fallback.calls[1].messages[1].content, /could not be applied \(unmatched-repair\)/);
+  assert.ok(fallback.calls[1].messages[1].content.includes(original));
+  assert.deepEqual(fallback.checked, [revised, revised]);
+  mode = "regression";
+  const repaired = await run("edit-regression", options("edit-base"));
+  assert.equal(repaired.status, 0, repaired.error);
+  assert.deepEqual(repaired.calls.map(c => c.response_format.json_schema.name), ["module_repair", "module_source"]);
+  assert.match(repaired.calls[1].messages[1].content, /failed its public check/);
+  assert.deepEqual(repaired.checked, [regressed, revised, revised]);
+  mode = "noop";
+  const held = await run("edit-held", options("edit-base"));
+  assert.equal(held.job.status, "held");
+  assert.equal(held.calls.length, 2);
+  assert.match(held.calls[1].messages[1].content, /unchanged-repair/);
+  assert.deepEqual(held.checked, []);
+  assert.equal(fs.readFileSync(path.join(base.job.candidate, "alpha.mjs"), "utf8"), original);
+  for (const [args, reason] of [
+    [["--review-edits"], /requires --review-owner.*--reuse-from/],
+    [options("edit-held"), /requires a verified, accepted alpha\.mjs/],
+  ]) {
+    const rejected = await run("edit-invalid", args);
+    assert.equal(rejected.status, 2);
+    assert.match(rejected.error, reason);
+    assert.equal(rejected.calls.length, 0);
+  }
+  model = "other-worker";
+  const unsupported = await run("edit-unsupported", options("edit-base"));
+  assert.equal(unsupported.status, 2);
+  assert.match(unsupported.error, /worker that supports exact text edits/);
+  assert.equal(unsupported.calls.length, 0);
+});
+
+test("public reviews reject empty, oversized, invalid UTF-8 and incomplete saved review context", async t => {
+  const fx = fixture(t);
+  const file = path.join(fx.root, "review-file.txt");
+  const worker = client(() => assert.fail("invalid review must fail before generation"));
+  for (const [bytes, error] of [
+    ["  \r\n", /nonempty/], [Buffer.alloc(16385, 97), /16384 bytes/], [Buffer.from([0xff]), /valid UTF-8/],
+  ]) {
+    fs.writeFileSync(file, bytes);
+    await assert.rejects(proposeSwarmPlan({task: "Read a measurement", reviewFile: file, worker}), error);
+  }
+  await assert.rejects(proposeSwarmPlan({task: "Read a measurement", reviewFile: fx.root, worker}), /regular file/);
+  const plan = JSON.parse(fs.readFileSync(fx.file));
+  for (const [context, error] of [
+    [{publicReview: "Keep confirmation visible."}, /sharedDirection/],
+    [{sharedDirection: "Keep confirmation visible."}, /publicReview/],
+    [{publicReview: "Readability.", sharedDirection: "a".repeat(1201)}, /1200 characters/],
+  ]) {
+    fs.writeFileSync(fx.file, JSON.stringify({...plan, ...context}));
+    await assert.rejects(runFactorySwarm({...fx, worker}), error);
+  }
+});
+
+test("checks-dir rejects missing checks and incompatible reference validation", async t => {
+  const fx = fixture(t);
+  const options = {task: "Read measurements", checksDir: fx.root};
+  const unused = client(() => assert.fail("preflight should precede inference"));
+  await assert.rejects(proposeSwarmPlan({...options, referenceModule: "meter.mjs", worker: unused}), /cannot be combined/);
+  await assert.rejects(proposeSwarmPlan({...options, worker: unused}), /release\.check\.mjs/);
+  fs.writeFileSync(path.join(fx.root, "release.check.mjs"), "export {};");
+  await assert.rejects(proposeSwarmPlan({...options, worker: unused}), /<owner>\.check\.mjs/);
+  fs.writeFileSync(path.join(fx.root, "meter.check.mjs"), "export {};");
+  let calls = 0;
+  const worker = client(async () => {
+    calls++;
+    return {finish: "stop", content: JSON.stringify({modules: [
+      {id: "missing", brief: "Read measurements", handoff: "read(n)", dependsOn: []},
+    ]})};
+  });
+  await assert.rejects(proposeSwarmPlan({...options, worker}), /missing\.check\.mjs/);
+  assert.equal(calls, 2);
+});
+
+test("checks-dir names every omitted owner on retry and accepts only the complete owner set", async t => {
+  const fx = fixture(t);
+  const ids = ["reader", "normalizer", "writer"];
+  for (const id of [...ids, "release"]) fs.writeFileSync(path.join(fx.root, id + ".check.mjs"), "export {};");
+  const options = {task: "Read, normalize and write measurements", checksDir: fx.root};
+  const response = owners => ({finish: "stop", content: JSON.stringify({
+    modules: owners.map(id => ({id, brief: id, handoff: id + "()", dependsOn: []})),
+  })});
+  let calls = 0;
+  const worker = client(async ({messages, responseSchema}) => {
+    const modules = responseSchema.schema.properties.modules;
+    assert.equal(modules.minItems, 3);
+    assert.equal(modules.maxItems, 3);
+    if (++calls === 1) return response(["reader", "reader", "reader"]);
+    assert.match(messages.at(-1).content, /missing required owners: normalizer, writer/i);
+    return response(ids);
+  });
+  const plan = await proposeSwarmPlan({...options, worker});
+  assert.equal(calls, 2);
+  assert.deepEqual(plan.modules.map(m => m.id), ids);
+  await assert.rejects(proposeSwarmPlan({...options, worker: client(async () => response(ids.slice(0, 2)))}),
+    /attempt 2: .*missing required owners: writer/i);
+  await assert.rejects(proposeSwarmPlan({...options, worker: client(async () => response([...ids, "writer"]))}),
+    /duplicate module id/);
+});
+
+test("checks-dir supports 16 owners and rejects a larger directory before inference", async t => {
+  const fx = fixture(t);
+  fs.writeFileSync(path.join(fx.root, "release.check.mjs"), "export {};");
+  const ids = Array.from({length: 16}, (_, i) => "measurement-reporter-" + i);
+  for (const id of ids) fs.writeFileSync(path.join(fx.root, id + ".check.mjs"), "export {};");
+  const options = {task: "Process measurements", checksDir: fx.root};
+  let calls = 0;
+  const worker = client(async ({messages}) => {
+    const owners = ++calls === 1 ? [] : ids;
+    if (calls === 2) for (const id of ids) assert.ok(messages.at(-1).content.includes(id));
+    return {finish: "stop", content: JSON.stringify({modules: owners.map(id => ({id, brief: id, handoff: "read()", dependsOn: []}))})};
+  });
+  assert.equal((await proposeSwarmPlan({...options, worker})).modules.length, 16);
+  fs.writeFileSync(path.join(fx.root, "one-more.check.mjs"), "export {};");
+  await assert.rejects(proposeSwarmPlan({...options,
+    worker: client(() => assert.fail("inference cannot fit the owner set"))}), /17.*16/);
+});
+
 test("an unpaired Unicode surrogate in a generated example is rejected and retried", async () => {
   let calls = 0;
   const worker = client(async () => ({ finish: "stop", content: JSON.stringify({
@@ -364,6 +981,89 @@ test("an unpaired Unicode surrogate in a generated example is rejected and retri
   const plan = await proposeSwarmPlan({ task: "Replace the fox with Q", worker });
   assert.equal(calls, 2);
   assert.match(plan.sharedExample, /a🦊z/);
+});
+
+test("a truncated planner response gets one fresh attempt with a larger profile-capped allowance", async () => {
+  const proposal = JSON.stringify({
+    sharedExample: {input: "3", operation: "echo", expected: "3"},
+    modules: [{id: "echo", brief: "Repeat a value", handoff: "echo(n)", dependsOn: [],
+      handoffExample: "assert.equal(api.echo(3), 3);"}],
+  });
+  const requests = [];
+  const worker = { ...client(async call => {
+    requests.push(call);
+    if (requests.length === 1) return {finish: "length", content: proposal,
+      usage: {prompt_tokens: 1500, completion_tokens: call.maxTokens}};
+    assert.doesNotMatch(JSON.stringify(call.messages), /assert\.equal\(api\.echo/);
+    return {finish: "stop", content: proposal};
+  }), model: "Qwen4-35B", contextTokens: 65536 };
+  const plan = await proposeSwarmPlan({ task: "Repeat a value", worker });
+  assert.equal(plan.modules[0].id, "echo");
+  assert.deepEqual(requests.map(c => c.maxTokens), [4096, 8192]);
+  assert.ok(requests[1].timeoutMs > requests[0].timeoutMs);
+  assert.ok(requests[1].thinking <= requests[0].thinking);
+});
+
+test("a failed retry reports both causes and token counts and respects measured slot space", async () => {
+  for (const [reply, expected] of [
+    [{finish: "length", content: "partial"}, /output limit/],
+    [{finish: "stop", content: " \n"}, /empty/],
+    [{finish: "stop", content: "{broken"}, /invalid JSON/],
+    [{finish: "error", content: ""}, /finish_reason=error/],
+    [new Error("request timed out"), /attempt 2 request failed: request timed out/],
+  ]) {
+    let calls = 0;
+    const worker = { ...client(async call => {
+      if (++calls === 1) return {finish: "stop", content: JSON.stringify({
+        sharedExample: {input: "3", operation: "echo", expected: "3"},
+        modules: [{id: "echo", brief: "Repeat", handoff: "echo(n)", dependsOn: [],
+          handoffExample: "assert.equal(api.echo(missingFixture), 3);"}],
+      }), usage: {prompt_tokens: 4200, completion_tokens: 485}};
+      assert.ok(call.maxTokens > 0 && call.maxTokens < 800);
+      assert.ok(call.thinking < call.maxTokens);
+      if (reply instanceof Error) throw reply;
+      return {...reply, usage: {prompt_tokens: 4310, completion_tokens: 405}};
+    }), model: "Qwen4-35B", contextTokens: 5000 };
+    await assert.rejects(proposeSwarmPlan({ task: "Repeat a value", worker }), error => {
+      assert.match(error.message, expected);
+      if (!(reply instanceof Error)) assert.match(error.message, /completion_tokens=405/);
+      assert.match(error.message, /missingFixture/);
+      assert.match(error.message, /prompt_tokens=4200/);
+      return true;
+    });
+    assert.equal(calls, 2);
+  }
+});
+
+test("the planner identifies missing fixtures for each owner and accepts self-contained examples on retry", async () => {
+  const missing = [
+    "assert.deepEqual(api.summarize(samples), [4]);",
+    "assert.equal(api.format(report, { type: 'short' }), '4');",
+  ];
+  const valid = [
+    "const samples = [{ count: 4 }]; const counts = samples.map(({ count: n }) => Math.max(0, n)); assert.deepEqual(api.summarize(samples), counts);",
+    "const [report] = await Promise.resolve([{ type: 'short', count: 4 }]); assert.equal(api.format(report, { type: 'short' }), String(report.count));",
+  ];
+  let calls = 0;
+  const worker = client(async ({ messages }) => {
+    if (calls) {
+      const feedback = messages.at(-1).content;
+      assert.match(feedback, /summary[^\n]*\bsamples\b/);
+      assert.match(feedback, /format[^\n]*\breport\b/);
+      assert.ok(feedback.length < 1000);
+    }
+    const examples = calls++ ? valid : missing;
+    const modules = ["summary", "format"].map((id, i) => ({
+      id, brief: id, handoff: ["summarize(samples)", "format(report, options)"][i],
+      dependsOn: [], handoffExample: examples[i],
+    }));
+    return { finish: "stop", content: JSON.stringify({
+      modules, sharedExample: { input: "one sample", operation: "summarize and format", expected: "4" },
+    }) };
+  });
+  const plan = await proposeSwarmPlan({ task: "Summarize measurements and format a report", worker });
+  assert.equal(calls, 2);
+  assert.deepEqual(plan.modules.map(m => m.handoffExample), valid);
 });
 
 test("a changed assignment supplies only that owner's verified source for fresh generation", async t => {
@@ -426,6 +1126,26 @@ test("a malformed or assertion-free public example is rejected before workers ru
   assert.deepEqual(new FactoryStore(fx.root).list(), []);
 });
 
+test("saved handoffs reject out-of-scope callbacks, block locals and assignment targets before dispatch", async t => {
+  const fx = fixture(t);
+  globalThis.swarmControllerSample = 4;
+  t.after(() => { delete globalThis.swarmControllerSample; });
+  for (const [example, name] of [
+    ["api.rows.map(({value}) => value); assert.equal(value, 2);", "value"],
+    ["{ const rows = api.rows; } assert.equal(rows.length, 1);", "rows"],
+    ["({ count: total } = api.report()); assert.ok(true);", "total"],
+    ["const read = (n = fallback) => { var fallback = 2; return n; }; assert.equal(api.read(), read());", "fallback"],
+    ["assert.equal(api.read(), arguments.length);", "arguments"],
+    ["assert.equal(api.read(), swarmControllerSample);", "swarmControllerSample"],
+  ]) {
+    fx.modules[0].handoffExample = example;
+    fx.savePlan();
+    await assert.rejects(runFactorySwarm({ ...fx, worker: client(() => assert.fail()) }),
+      new RegExp("handoffExample for alpha.*\\b" + name + "\\b"));
+  }
+  assert.deepEqual(new FactoryStore(fx.root).list(), []);
+});
+
 test("a repair can see its failed public fixture, while an identical release fixture stays private", async t => {
   const fx = fixture(t);
   const publicFixture = "observable public fixture";
@@ -473,6 +1193,34 @@ test("resumed failed source is rechecked on matching inputs and repaired from th
   assert.equal(changed.status, "released");
   assert.equal(fs.existsSync(path.join(fx.root, "swarm/new-input/attempts/alpha-0.json")), false);
   assert.doesNotMatch(calls.find(c => owner(c) === "alpha").messages[1].content, /old wrong result/);
+});
+
+test("an empty replacement preserves the last verified failure for the bounded edit turn", async t => {
+  const fx = fixture(t);
+  let alphaCalls = 0;
+  const worker = { ...client(async call => {
+    if (owner(call) !== "alpha") return reply(owner(call));
+    alphaCalls++;
+    if (alphaCalls === 1) return reply("value=0");
+    if (alphaCalls === 2) return reply("");
+    assert.equal(call.responseSchema.name, "module_repair");
+    assert.match(call.messages[1].content, /Previous complete candidate:\nvalue=0/);
+    assert.match(call.messages[1].content, /expected proper result/);
+    return { finish: "stop", content: JSON.stringify({
+      diagnosis: "Correct the default.", edits: [{before: "value=0", after: "value=1"}],
+    }) };
+  }), supportsRepairEdits: true };
+  const checked = [];
+  const verifier = async (dir, _command, _timeout, options) => {
+    if (checkName(options) !== "alpha") return passed;
+    const source = fs.readFileSync(path.join(dir, "alpha.mjs"), "utf8");
+    checked.push(source);
+    return source === "value=1" ? passed : failed;
+  };
+  const result = await runFactorySwarm({ ...fx, worker, verifier, jobId: "empty-replacement" });
+  assert.equal(result.status, "released");
+  assert.deepEqual(checked, ["value=0", "value=1"]);
+  assert.equal(alphaCalls, 3);
 });
 
 test("a Qwen repair can apply unique original-source edits after two failed candidates", async t => {

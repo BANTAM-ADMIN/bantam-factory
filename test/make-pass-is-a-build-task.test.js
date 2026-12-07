@@ -23,6 +23,12 @@ test("a genuinely read-only ask still ends quietly with no edits", () => {
   assert.equal(emptyDoneObjection([], 0, { task: "Summarize the architecture of this repository and name its main modules." }), null);
 });
 
+test("a shell-created task deliverable counts as a workspace edit", () => {
+  const opts = { task: "Create a JSON file in /app/result.json." };
+  assert.equal(emptyDoneObjection([{ shellChangedPaths: ["result.json"] }], 0, opts), null);
+  assert.ok(emptyDoneObjection([{ shellChangedPaths: ["scratch/result.json"] }], 0, opts));
+});
+
 test("a no-access respond gets the belief rebutted, not just instructions", () => {
   const obs = implementationResponseObservation("I can’t inspect or modify the workspace in this session. Please provide the five source modules.");
   assert.match(obs, /^\[implementation-response\]/);

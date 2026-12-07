@@ -39,7 +39,7 @@ import {
   loadProofLadder,
 } from "./factory/claim-ledger.js";
 
-const FACTORY_BOOLEAN_FLAGS = new Set(["help", "json", "yes", "once", "codex"]);
+const FACTORY_BOOLEAN_FLAGS = new Set(["help", "json", "yes", "once", "codex", "review-edits"]);
 
 export async function runFactoryCommand(argv, {
   cwd = process.cwd(),
@@ -71,17 +71,38 @@ export async function runFactoryCommand(argv, {
   }
   const unknown = Object.keys(args).find((key) => !new Set([
     "_", "help", "json", "yes", "once", "codex", "factory-home", "at", "timeline", "output",
-    "workspace", "verify", "focused-verify", "handoff-file", "handoff-probe", "shared-example", "reference-module", "max-turns", "verify-timeout", "job-id", "think",
+    "workspace", "verify", "focused-verify", "handoff-file", "handoff-probe", "shared-example", "reference-module", "checks-dir", "review-file", "max-turns", "verify-timeout", "job-id", "think",
     "interval", "idle-after", "port",
     "cell", "public-verify", "editable", "diagnosis-turns", "mutation-turns", "rework-cycles",
     "model", "effort", "endpoint", "profile", "id", "order", "timeout",
     "station-ref", "task-family", "status", "evidence", "limits", "reason",
     "condition", "code", "ttl", "slots", "quota", "capabilities", "max-p95", "max-cost",
     "source-home", "catalog", "expected", "n-predict", "edge-id",
-    "ladder", "require", "reuse-from",
+    "ladder", "require", "reuse-from", "review-owner", "review-edits", "cui-root", "comfy-config", "image-worker", "history-mode",
   ]).has(key));
   if (unknown) {
     stderr.write(`factory: unknown option --${unknown}\n`);
+    return 2;
+  }
+  const swarmAction = subcommand === "swarm" ? args._[2] : null;
+  if (args["history-mode"] !== undefined && swarmAction !== "studio") {
+    stderr.write("factory: --history-mode applies to swarm studio\n");
+    return 2;
+  }
+  if (args["checks-dir"] !== undefined && swarmAction !== "plan") {
+    stderr.write("factory: --checks-dir applies to swarm plan\n");
+    return 2;
+  }
+  if (args["review-owner"] !== undefined && swarmAction !== "run") {
+    stderr.write("factory: --review-owner applies to swarm run\n");
+    return 2;
+  }
+  if (args["review-edits"] && swarmAction !== "run") {
+    stderr.write("factory: --review-edits applies to swarm run\n");
+    return 2;
+  }
+  if (args["review-file"] !== undefined && !["plan", "run"].includes(swarmAction)) {
+    stderr.write("factory: --review-file applies to swarm plan and swarm run\n");
     return 2;
   }
   if (args["factory-home"] === true) {
@@ -91,13 +112,61 @@ export async function runFactoryCommand(argv, {
   const root = resolveFactoryHome({ cwd, env, explicit: args["factory-home"] });
   const store = new FactoryStore(root);
 
+  if (subcommand === "settings" && args._[2] === "image-worker") {
+    try {
+      const { saveImageWorker, imageWorkerPreference } = await import("./logic/image-worker-setting.js");
+      if (args._.length > 4) throw Error("expected one worker name");
+      const worker = args._[3] ?? imageWorkerPreference();
+      const options = {};
+      if (args["cui-root"] !== undefined) {
+        const dir = path.resolve(cwd, args["cui-root"]);
+        if (!fs.existsSync(path.join(dir, "STUDIO_REFACTOR/backend/local_gpu.py"))) throw Error("Expected a CUI installation");
+        options.cuiRoot = dir;
+        options.comfyConfig = "";
+      }
+      if (args["comfy-config"] !== undefined) options.comfyConfig = path.resolve(cwd, args["comfy-config"]);
+      if (args._[3] || Object.keys(options).length) saveImageWorker(worker, undefined, options);
+      stdout.write(worker + "\n");
+      return 0;
+    } catch (e) { stderr.write(e.message + "\n"); return 2; }
+  }
+  if (swarmAction === "studio") {
+    try {
+      if (args._.length !== 4) throw Error("supply one quoted project goal");
+      for (const name of ["workspace", "cui-root"]) {
+        if (args[name] !== undefined && typeof args[name] !== "string") throw Error("--" + name + " requires a directory");
+      }
+      const { runStudio, studioConfig } = await import("./factory/studio/coordinator.js");
+      const result = await runStudio({
+        task: args._[3], root, endpoint: args.endpoint, jobId: args["job-id"], signal,
+        contextMode: args["history-mode"],
+        workspace: args.workspace && path.resolve(cwd, args.workspace),
+        config: studioConfig(env, { comfyConfig: args["comfy-config"] && path.resolve(cwd, args["comfy-config"]), cuiRoot: args["cui-root"] && path.resolve(cwd, args["cui-root"]), codex: args.codex, worker: args["image-worker"] }),
+        maxTurns: args["max-turns"] === undefined ? 32 : Number(args["max-turns"]),
+        onStep: step => stderr.write("studio " + step.turn + " " + step.tool + (step.observed.error ? " · " + step.observed.error : "") + "\n"),
+      });
+      stdout.write(JSON.stringify(result, null, 2) + "\n");
+      return result.status === "reviewed" ? 0 : 1;
+    } catch (error) { stderr.write("factory swarm studio: " + error.message + "\n"); return 2; }
+  }
   if (subcommand === "swarm") {
+    const review = args["review-file"];
+    if (review !== undefined && (typeof review !== "string" || !review.trim())) {
+      stderr.write("factory swarm: --review-file requires a file path\n");
+      return 2;
+    }
+    const reviewFile = review === undefined ? null : path.resolve(cwd, review);
     if (args._[2] === "plan" && args._.length === 4) {
       try {
         const reference = args["reference-module"];
         if (reference !== undefined && (typeof reference !== "string" || !reference.trim()))
           throw Error("--reference-module requires a file path");
+        const checks = args["checks-dir"];
+        if (checks !== undefined && (typeof checks !== "string" || !checks.trim()))
+          throw Error("--checks-dir requires a directory");
         const plan = await proposeSwarmPlan({ task: args._[3], sharedExample: args["shared-example"],
+          reviewFile,
+          checksDir: checks ? path.resolve(cwd, checks) : null,
           referenceModule: reference ? path.resolve(cwd, reference) : null, endpoint: args.endpoint, signal, verifier });
         stdout.write(JSON.stringify(plan, null, 2) + "\n");
         return 0;
@@ -110,6 +179,7 @@ export async function runFactoryCommand(argv, {
     try {
       const result = await runFactorySwarm({
         file: path.resolve(cwd, args._[3]), root, signal,
+        reviewOwner: args["review-owner"], reviewFile, reviewEdits: args["review-edits"] === true,
         endpoint: args.endpoint, jobId: args["job-id"], reuseFrom: args["reuse-from"],
         slots: args.slots === undefined ? undefined : Number(args.slots),
         maxTokens: args["n-predict"] === undefined ? undefined : Number(args["n-predict"]),
@@ -881,8 +951,10 @@ export function factoryUsage() {
   return `bantam factory engineer <job-id> [--json]
 bantam factory claims [--verify] [--require C0..C6] [--ladder FILE] [--json]
 bantam factory build "<task>" --verify "<command>" [--cell general|keyed-lifecycle] [--think auto|always|off (general cell; default auto)] [--focused-verify "<command>"] [--handoff-file PATH [--handoff-probe CHECK.mjs]] [--public-verify "<command>"] [--codex --model sol|luna --effort LEVEL] [--workspace DIR] [--max-turns N] [--job-id ID] [--factory-home DIR] [--json]
-bantam factory swarm plan "<task>" [--shared-example TEXT] [--reference-module FILE] [--endpoint URL]
-bantam factory swarm run <plan.json> [--slots N] [--endpoint URL] [--n-predict N] [--reuse-from JOB] [--job-id ID] [--factory-home DIR] [--json]
+bantam factory settings image-worker [local|codex|off] [--cui-root CUI_DIR] [--comfy-config FILE]
+bantam factory swarm studio "<goal>" [--workspace PUBLIC_SITE] [--history-mode rolling|editable] [--image-worker local|codex|off] [--cui-root CUI_DIR] [--comfy-config FILE] [--endpoint URL] [--max-turns N]
+bantam factory swarm plan "<task>" [--shared-example TEXT] [--review-file FILE] [--reference-module FILE | --checks-dir DIR] [--endpoint URL]
+bantam factory swarm run <plan.json> [--slots N] [--endpoint URL] [--n-predict N] [--review-owner ID --review-file FILE [--review-edits]] [--reuse-from JOB] [--job-id ID] [--factory-home DIR] [--json]
 bantam factory cohort run <fixture-dir> --yes [--id ID] [--model sol|luna] [--effort LEVEL] [--order native,bantam,factory] [--factory-home DIR] [--json]
 bantam factory cohort show <cohort-id> [--factory-home DIR] [--json]
 bantam factory workers list [--factory-home DIR] [--json]

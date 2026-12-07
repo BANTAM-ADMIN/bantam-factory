@@ -36,7 +36,7 @@ export const BOOLEAN_FLAGS = new Set([
   "chat-transport",
   // `bantam doctor --use-local` — forget a remembered cloud backend and return
   // the startup default to endpoint auto-detection.
-  "use-local",
+  "use-local", "commonplace", "no-commonplace",
 ]);
 
 // Only save-run today. --skills takes its value by next-token and that works;

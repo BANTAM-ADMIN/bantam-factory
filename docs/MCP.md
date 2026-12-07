@@ -8,6 +8,7 @@ connects to it, and gets BANTAM as tools:
 | `room` | A shared message log and task board with you (the operator) and BANTAM. |
 | `jobs` | BANTAM workers (local model, Codex-backed BANTAM, native Codex) on isolated copies of a folder, steerable mid-run, applied to the live files only through verification. |
 | `jev` | Calibrated yes/no, choice and score judgments (`jev_decide`) and plain text (`jev_generate`) from DiffusionGemma, the fast local model behind Jev. |
+| `studio` (opt in) | Parallel Qwen file builds, local or Codex media, and a private browser that returns screenshots. See [Factory Studio](FACTORY-STUDIO.md). |
 
 Design: `docs/specs/2026-09-30-bantam-mcp-design.md`.
 

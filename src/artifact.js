@@ -232,6 +232,7 @@ export function buildArtifact({
         gate: String(warning?.gate ?? ""),
         message: String(warning?.message ?? ""),
       })),
+      ...(result.commonplaceExperience ? {commonplaceExperience:serializableCopy(result.commonplaceExperience)} : {}),
     },
     metrics: {
       // Every counter the run kept, verbatim, BEFORE the curated fields below.

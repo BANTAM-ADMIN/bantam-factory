@@ -4,6 +4,9 @@ Want to review the result before it lands in your project? The factory build
 command works in a separate workspace, checks the candidate, and saves a report.
 You apply it after review.
 
+For browser games and other static web projects, Qwen can commission images,
+delegate source files, and play the candidate in Chromium. See [Factory Studio](FACTORY-STUDIO.md).
+
 ## Build a candidate
 
 First [install BANTAM FACTORY](GETTING-STARTED.md) and your project's dependencies.
@@ -141,6 +144,41 @@ can use `assert.deepEqual(api.locate("a🦊z", "🦊"), {start: 1, end: 2})`.
 For an asynchronous callback, check the values the caller actually receives.
 For independent instances, make calls on both before awaiting their results.
 
+If your project already has standalone Node checks, put the checks for this
+job in a dedicated directory. Name each owner check `<owner>.check.mjs` and
+the independent release check `release.check.mjs`. The planner supports 1 to
+16 owners. Each owner id starts with a lowercase letter and uses lowercase
+letters, digits or hyphens.
+
+```sh
+./bin/bantamfactory factory swarm plan "Your JavaScript task" --checks-dir ./checks > plan.json
+./bin/bantamfactory factory swarm run plan.json
+```
+
+Each owner check requires its own module in the plan. The planner proposes
+responsibilities, exported interfaces and dependencies for every owner. Bantam
+accepts the plan only when each owner appears exactly once and all owner and
+release checks can be read. It records their absolute paths. You can save
+the plan anywhere on the same machine. Keep the checks at those paths when
+running it. The plan uses the existing checks as its executable tests. Use
+`--shared-example` to pass a worked interaction to every owner.
+
+To give the team product feedback, pass a public review when planning. For
+example, a reviewer might report that new users found the first action but
+could not tell when it finished. A review can include observations, evidence
+from user testing, or creative goals. Use nonempty UTF-8 text up to 16 KiB.
+
+```sh
+./bin/bantamfactory factory swarm plan "Your JavaScript task" --review-file review.txt --checks-dir ./checks > plan.json
+```
+
+The coordinator writes a short `sharedDirection` and gives each owner
+specific responsibilities in its brief. The plan embeds the full review as
+`publicReview`. Every worker receives both sections when the saved plan runs,
+including after the review file moves. Changing either section requires fresh
+work for every owner. The existing owner checks and independent release check
+determine release.
+
 If you already have a known-good standalone public module, pass its file to
 `swarm plan` with `--reference-module /path/to/loader.mjs`. Bantam runs the
 proposed example for that module against the reference in Docker. A failed
@@ -165,6 +203,8 @@ produces a `candidate` directory. Review those files at the path printed by
 the command. This mode produces standalone ES modules.
 
 A confirmed generation cutoff gets one fresh attempt with more output space.
+When a revision is cut off or malformed, the retry keeps the complete file
+under review and any public check diagnostic. Bantam discards the partial reply.
 A failed public test gets one repair using the previous source and the diagnostic.
 For public checks up to 6,000 characters the repair also receives the fixture
 when its contents differ from the independent release test. If the full-file
@@ -179,6 +219,42 @@ run or revise a plan, choose a new job ID and name the earlier one.
 ./bin/bantamfactory factory swarm run examples/factory/swarm-shift/plan.json \
   --reuse-from shift-first --job-id shift-rechecked
 ```
+
+For feedback on one module, pass its owner id and a nonempty UTF-8 file of
+up to 16 KiB when running the saved plan.
+
+```sh
+./bin/bantamfactory factory swarm run plan.json --reuse-from first-run \
+  --review-owner display --review-file display-feedback.txt --job-id display-revision
+```
+
+The selected writer receives its feedback in a labeled section. When the
+assignment changes and the earlier job accepted that owner's source, the
+writer also receives its previous implementation. Existing owner checks,
+dependency rechecks and the release check still run.
+
+For a narrow revision, add `--review-edits` to that command. A worker with
+exact-edit support starts with up to six replacements against the owner's
+verified prior source. Bantam requires each original passage to occur once.
+If the edits cannot be applied, the next scheduled attempt receives the
+accepted file and requests a complete revision. The usual attempt limit and
+verification still apply. Omitting the flag keeps the full-file workflow.
+
+With `--reuse-from`, the selected writer also receives a bounded summary of
+public exports from compatible peers accepted in the previous job. This
+includes peers supplied by a caller. The summary identifies export names,
+function parameters and shallow literal shapes. For example, a writer can see
+that `LABELS` has `pending` and `complete` arrays of strings. The plan still
+determines which modules import one another. When a later revision of the
+same owner would receive a different summary, Bantam calls that writer again.
+
+A job records its effective feedback by owner in `owner-reviews.json`.
+Further runs using `--reuse-from` carry each owner's current note when its
+underlying assignment and dependency interfaces match. You can target a
+different owner on each run. A new file for a previously reviewed owner
+replaces that owner's note. Identical feedback allows normal reuse. If the
+underlying assignment changes, the run drops the old note for that owner.
+The source plan stays at its original revision throughout these runs.
 
 When an owner’s assignment changes during reuse, its next generation receives
 its own earlier implementation alongside the current requirements. It must pass

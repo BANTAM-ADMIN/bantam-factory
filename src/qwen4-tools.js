@@ -1,5 +1,6 @@
 // Translate the existing, turn-specific Bantam protocol at the llama.cpp boundary.
 // Execution, validation, edit scope and verification remain owned by the agent.
+import { createHash } from 'node:crypto';
 import { actionDefinition, actionDefinitionsInGroup, INSPECT_MAX_OPS } from './action-protocol.js';
 import { decomposeRenderedPrompt } from './chat-transport.js';
 
@@ -55,10 +56,48 @@ function translateFields(fields, source, verb, toNative) {
   return translated;
 }
 
+// The executor labels each read in an inspect batch. Reattach only uniquely
+// identified sections. A clipped or ambiguous batch keeps its aggregate receipt.
+function nativeObservations(message, action, content) {
+  const calls = message.tool_calls;
+  if (calls.length === 1) return [{role: 'tool', tool_call_id: calls[0].id, content}];
+  if (action.a !== 'inspect' || action.ops.length !== calls.length) return null;
+  const envelope = /^\s*<observation>\n([\s\S]*)\n<\/observation>\s*$/.exec(content);
+  if (!envelope) return null;
+  const text = envelope[1];
+  const starts = [];
+  for (const [i, op] of action.ops.entries()) {
+    const header = '# ' + (i + 1) + ' ' + JSON.stringify(op) + '\n';
+    const at = text.indexOf(header);
+    if ((i === 0 ? at !== 0 : at <= starts[i - 1] || text[at - 1] !== '\n') || at !== text.lastIndexOf(header)) return null;
+    starts.push(at);
+  }
+  return calls.map((call, i) => ({role: 'tool', tool_call_id: call.id,
+    content: '<observation>\n' + text.slice(starts[i], starts[i + 1] ?? text.length).trimEnd() + '\n</observation>'}));
+}
+
 export function qwen4ToolMessages(prompt, allowed) {
+  return qwen4ToolConversation(prompt, allowed).messages;
+}
+
+export function qwen4ToolConversation(prompt, allowed, history, menu) {
   const rendered = decomposeRenderedPrompt(prompt);
   if (!rendered) throw new Error('Qwen4 native tools require a structured Bantam prompt');
   const messages = [];
+  let lastMenu;
+  function appendMenu(text) {
+    if (!text || text === lastMenu) return;
+    messages.push({ role: 'system', content: text });
+    lastMenu = text;
+  }
+  // A compaction or rewritten prefix invalidates its receipts. Hash the unmodified
+  // Bantam turns so this lookup also works when the server's tool IDs are opaque.
+  const digest = history ? createHash('sha256') : null;
+  const prefixes = digest && rendered.messages.map(message => {
+    const key = message.role === 'assistant' ? digest.copy().digest('hex') : null;
+    digest.update(JSON.stringify(message));
+    return key;
+  });
   for (let i = 0; i < rendered.messages.length; i++) {
     const { role, content } = rendered.messages[i];
     // The server's template inserts the effort message once, from the request settings.
@@ -73,6 +112,16 @@ export function qwen4ToolMessages(prompt, allowed) {
       messages.push({ role, content: answer });
       continue;
     }
+    const receipt = prefixes && history.get(prefixes[i]);
+    if (receipt && receipt.action === JSON.stringify(action)) {
+      const observations = nativeObservations(receipt.message, action, next.content);
+      if (observations) {
+        if (menu) appendMenu(receipt.menu);
+        messages.push(receipt.message, ...observations);
+        i++;
+        continue;
+      }
+    }
     const id = 'call_bantam_' + i;
     const args = translateFields(definition.fields, action, action.a, true);
     // Slimmed history can carry a pointer to the authoritative open-file panel.
@@ -81,18 +130,53 @@ export function qwen4ToolMessages(prompt, allowed) {
     messages.push({ role: 'tool', tool_call_id: id, content: next.content });
     i++;
   }
-  if (allowed) {
-    const instructions = ["Select one top-level function per turn, then wait for its observation."];
-    const reads = actionDefinitionsInGroup('readOnly').map(d => d.verb).filter(verb => allowed.includes(verb));
-    if (allowed.includes('inspect') && reads.length)
-      instructions.push("For independent reads, call inspect once with ops drawn from: " + reads.join(", ") + ".");
-    if (allowed.includes('query')) instructions.push("Call query on its own turn.");
-    if (allowed.includes('write_batch')) instructions.push("Use one write_batch call to create several files.");
-    const rule = instructions.join(" ");
+  if (menu) appendMenu(menu);
+  else if (allowed) {
+    const rule = qwen4SelectionRule(allowed);
     if (messages[0]?.role === 'system') messages[0].content += "\n\n" + rule;
     else messages.unshift({role:'system', content:rule});
   }
-  return messages;
+  return { messages, prefix: digest?.digest('hex') };
+}
+
+function qwen4SelectionRule(allowed) {
+  const instructions = ["Select one top-level function per turn, then wait for its observation."];
+  const reads = actionDefinitionsInGroup('readOnly').map(d => d.verb).filter(verb => allowed.includes(verb));
+  if (allowed.includes('inspect') && reads.length)
+    instructions.push("For independent reads, call inspect once with ops drawn from: " + reads.join(", ") + ".");
+  if (allowed.includes('query')) instructions.push("Call query on its own turn.");
+  if (allowed.includes('write_batch')) instructions.push("Use one write_batch call to create several files.");
+  return instructions.join(" ");
+}
+
+// Use the server's own formatting and confirm that it can suppress the early
+// copy. Other OpenAI-compatible servers continue receiving ordinary native tools.
+export async function qwen4TurnMenu(endpoint, verbs, cache) {
+  if (cache.unsupported) return null;
+  const key = JSON.stringify(verbs);
+  if (cache.has(key)) return cache.get(key);
+  const payload = { messages: [{role: 'user', content: 'OK'}], tools: qwen4Tools(verbs) };
+  async function render(kwargs) {
+    const response = await fetch(endpoint + '/apply-template', {method: 'POST',
+      headers: {'Content-Type': 'application/json'}, signal: AbortSignal.timeout(1500),
+      body: JSON.stringify({...payload, chat_template_kwargs: kwargs})});
+    if (!response.ok) throw new Error('Template rendering unavailable');
+    return (await response.json()).prompt;
+  }
+  try {
+    const normal = await render({});
+    const match = normal.match(/(# Tools\n[\s\S]*?<\/tools>[\s\S]*?)<\|im_end\|>/);
+    if (!match || (!cache.size && (await render({tools: []})).includes('<tools>'))) {
+      cache.unsupported = true;
+      return null;
+    }
+    const menu = match[1] + '\n\nThis is the current function list. ' + qwen4SelectionRule(verbs);
+    cache.set(key, menu);
+    return menu;
+  } catch {
+    cache.unsupported = true;
+    return null;
+  }
 }
 
 export function qwen4Tools(allowed) {

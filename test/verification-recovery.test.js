@@ -61,6 +61,34 @@ function reminderTurn(index, entries) {
     entries: entries.map((entry, sequence) => ({ ...entry, sequence })) } };
 }
 
+test("long inline checks with identical excerpts keep separate failures until their own replay passes", () => {
+  const padding = "x".repeat(2200);
+  const check = expected => `node -e 'const assert = require("node:assert/strict"); /*${padding}*/ assert.equal(require("./value.cjs"), ${expected}); /*${padding}*/'`;
+  const first = check(1), second = check(2);
+  // The general worker also records a direct inline check with just a shell
+  // receipt. Exercise both that form and a legacy turn without an envelope.
+  const shellOnly = (command, code) => ({ shellExecution: reminderEntry(command, code).shellExecution });
+  const turns = [shellOnly(first, 1), reminderTurn(1, [shellOnly(second, 1)])];
+  const earlier = latestUnresolvedFocusedFailure(turns.slice(0, 1), reminderOptions);
+  const latest = latestUnresolvedFocusedFailure(turns, reminderOptions);
+  assert.equal(latest.turn, 1);
+  assert.equal(latest.commandExcerpt, earlier.commandExcerpt);
+  assert.ok(latest.commandExcerpt.length <= 180 && latest.command === undefined);
+  assert.notEqual(latest.checkId, earlier.checkId);
+  for (const failure of [earlier, latest]) {
+    const message = focusedFailureReminder(failure);
+    assert.ok(message.includes(failure.checkId.slice(0, 12)));
+    assert.ok(!message.includes(padding));
+  }
+  turns.push(reminderTurn(2, [reminderEntry(check(3))]));
+  assert.deepEqual(latestUnresolvedFocusedFailure(turns, reminderOptions), latest);
+  turns.push(reminderTurn(3, [reminderEntry(second)]));
+  assert.deepEqual(latestUnresolvedFocusedFailure(turns, reminderOptions), earlier);
+  turns.push(reminderTurn(4, [reminderEntry(first)]));
+  assert.equal(latestUnresolvedFocusedFailure(turns, reminderOptions), null);
+  assert.equal(turns[0].shellExecution.executedCommand, first);
+});
+
 test("a failed focused command survives unrelated green diagnostics and broad verification", () => {
   // Receipt projection of Stream's real check_audit -> dbg2 -> landing sequence:
   // the diagnostic process exits zero while printing a child's failure.

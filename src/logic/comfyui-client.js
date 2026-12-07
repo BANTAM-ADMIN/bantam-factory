@@ -41,7 +41,7 @@ export function readComfyConfig(workspace, env = process.env) {
   const bindings = config.bindings || {};
   if (!bindings.prompt) throw Error('ComfyUI config needs bindings.prompt: [nodeID, inputName]');
   for (const [name, binding] of Object.entries(bindings)) {
-    if (!['prompt', 'seed', 'width', 'height', 'filename_prefix'].includes(name)
+    if (!['prompt', 'image', 'seed', 'width', 'height', 'filename_prefix'].includes(name)
         || !Array.isArray(binding) || binding.length !== 2
         || !Object.hasOwn(workflow[binding[0]]?.inputs || {}, binding[1])
         || Array.isArray(workflow[binding[0]].inputs[binding[1]])) {
@@ -83,7 +83,7 @@ export class ComfyClient {
   async request(route, { body, signal, timeoutMs = 15_000, binary = false } = {}) {
     const response = await this.fetch(`${this.config.url}${route}`, {
       method: body === undefined ? 'GET' : 'POST', redirect: 'error',
-      ...(body === undefined ? {} : { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
+      ...(body === undefined ? {} : body instanceof FormData ? { body } : { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
       signal: AbortSignal.any([AbortSignal.timeout(timeoutMs), ...(signal ? [signal] : [])]),
     });
     if (!response.ok) throw Error(`ComfyUI ${route.split('?')[0]}: HTTP ${response.status}: ${(await response.text()).slice(0, 400)}`);
@@ -96,6 +96,20 @@ export class ComfyClient {
     }
     const text = await response.text();
     return text ? JSON.parse(text) : null;
+  }
+
+  async uploadImage(file, signal) {
+    const ext = path.extname(file).toLowerCase();
+    const type = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp' }[ext];
+    const body = new FormData();
+    body.set('image', new Blob([await fs.promises.readFile(file)], { type }), crypto.randomUUID() + ext);
+    body.set('type', 'input');
+    const result = await this.request('/upload/image', { body, signal });
+    const parts = [...(result?.subfolder ? result.subfolder.split('/') : []), result?.name];
+    if (result?.type !== 'input' || parts.some(part => typeof part !== 'string' || !part || part === '.' || part === '..' || /[\\/]/.test(part))) {
+      throw Error('ComfyUI returned an invalid input image path');
+    }
+    return parts.join('/');
   }
 
   async check(signal) {

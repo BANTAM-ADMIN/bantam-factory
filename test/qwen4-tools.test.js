@@ -58,6 +58,16 @@ test('Qwen4 native requests use the chat tool endpoint only for agent actions', 
   assert.equal(always.reasoning_budget_tokens,4096);
 });
 
+test('action-only native turns require a tool call while terminal turns allow text', () => {
+  const client = new ModelClient({profile:'qwen4-native',endpoint:'http://127.0.0.1:8080',apiUrl:null});
+  for (const [available, choice] of [[['shell','read_file'],'required'], [['shell','done'],'auto'], [['respond'],'auto']]) {
+    const request = client.buildRequest(prompt,{qwen4Native:{verbs:available,thinkMode:'auto'}});
+    const body = JSON.parse(request.body);
+    assert.equal(body.tool_choice, choice);
+    assert.deepEqual(body.tools.map(tool => tool.function.name), available);
+  }
+});
+
 test('mixed list and query calls report the rejected group and the request describes legal batching', () => {
   const allowed = ['list_dir','read_file','query','inspect'];
   const mixed = reply(['list_dir',{path:'.'}],['query',{query:'help'}]);
@@ -70,4 +80,90 @@ test('mixed list and query calls report the rejected group and the request descr
   const one = reply(['inspect',{ops:[{action:'list_dir',path:'.'},{action:'read_file',path:'example.txt'}]}]);
   assert.deepEqual(parseAction(qwen4ToolAction(one,allowed)).action, {a:'inspect',ops:[{a:'list_dir',p:'.'},{a:'read_file',p:'example.txt'}]});
   assert.match(qwen4ToolIssue(reply(['shell',{command:'pwd'}]),allowed),/shell is unavailable/);
+});
+
+test('extension history replays a native tool receipt only on its original prompt prefix', () => {
+  const client = new ModelClient({profile: 'qwen4-native', endpoint: 'http://127.0.0.1:8080', apiUrl: null});
+  const history = new Map();
+  const options = {qwen4Native: {verbs, thinkMode: 'auto', history}};
+  const first = prompt.slice(0, prompt.indexOf('<think></think>')) + '<think>';
+  const request = client.buildRequest(first, options);
+  const receipt = {
+    role: 'assistant', content: '', reasoning_content: 'Inspect x first.',
+    tool_calls: [{id: 'server-42', type: 'function', function: {name: 'read_file', arguments: '{ "path": "x" }'}}],
+  };
+  history.set(request.qwen4Prefix, {action: '{"a":"read_file","p":"x"}', message: receipt});
+  const next = JSON.parse(client.buildRequest(prompt, options).body);
+  assert.equal(next.chat_template_kwargs.preserve_thinking, true);
+  assert.deepEqual(next.messages.find(m => m.role === 'assistant'), receipt);
+  assert.equal(next.messages.find(m => m.role === 'tool').tool_call_id, 'server-42');
+  const changed = JSON.parse(client.buildRequest(prompt.replace('Task: read x', 'Task: read y'), options).body);
+  assert.equal(changed.messages.find(m => m.role === 'assistant').reasoning_content, undefined);
+});
+
+test('a tool policy change appends the new list after the previous tool result', () => {
+  const client = new ModelClient({profile:'qwen4-native', endpoint:'http://127.0.0.1:8080', apiUrl:null});
+  const history = new Map();
+  const options = {qwen4Native: {verbs, thinkMode:'auto', history, menu:'First native menu'}};
+  const first = prompt.slice(0, prompt.indexOf('<think></think>')) + '<think>';
+  const req = client.buildRequest(first, options);
+  const message = {role:'assistant', content:'', tool_calls:[{type:'function', id:'tool-1',
+    function:{name:'read_file', arguments:'{"path":"x"}'}}]};
+  history.set(req.qwen4Prefix, {action:'{"a":"read_file","p":"x"}', message, menu:'First native menu'});
+  const same = JSON.parse(client.buildRequest(prompt, options).body);
+  assert.equal(same.messages.filter(m => m.content === 'First native menu').length, 1);
+  const changed = JSON.parse(client.buildRequest(prompt, {qwen4Native:{...options.qwen4Native, verbs:['done'], menu:'Only done'}}).body);
+  assert.deepEqual(changed.messages.slice(0,-1), same.messages);
+  assert.deepEqual(changed.messages.at(-1), {role:'system',content:'Only done'});
+  assert.deepEqual(changed.tools.map(t=>t.function.name),['done']);
+});
+
+test('switching local servers forgets the previous template capabilities', () => {
+  const client = new ModelClient({profile:'qwen4-native', endpoint:'http://localhost:18148', apiUrl:null});
+  client.qwen4Menus = new Map();
+  client.qwen4Menus.unsupported = true;
+  client.switchTo('http://localhost:8080', {modelId:'Qwen4-35B-A3B-Heretic'});
+  assert.equal(client.qwen4Menus, undefined);
+});
+
+test('a native inspect batch reattaches each labeled result to the server call that produced it', () => {
+  const client = new ModelClient({profile:'qwen4-native', endpoint:'http://127.0.0.1:8080', apiUrl:null});
+  const history = new Map();
+  const options = {qwen4Native:{verbs,thinkMode:'auto',history}};
+  const first = prompt.slice(0, prompt.indexOf('<think></think>')) + '<think>';
+  const req = client.buildRequest(first, options);
+  const ops = [{a:'read_file',p:'a'}, {a:'read_file',p:'b'}];
+  const action = JSON.stringify({a:'inspect',ops});
+  const message = {role:'assistant',reasoning_content:'Read both files.',tool_calls:ops.map((op,i) => ({
+    id:'server-'+i,type:'function',function:{name:'read_file',arguments:JSON.stringify({path:op.p})}
+  }))};
+  history.set(req.qwen4Prefix, {action,message});
+  const headings = ops.map((op,i) => '# '+(i+1)+' '+JSON.stringify(op));
+  const next = prompt.replace('{"a":"read_file","p":"x"}', action)
+    .replace('x contains data', headings[0]+'\nFirst result\n\n'+headings[1]+'\nSecond result');
+  const messages = JSON.parse(client.buildRequest(next, options).body).messages;
+  const observations = messages.filter(m=>m.role==='tool');
+  assert.deepEqual(observations.map(m=>m.tool_call_id),['server-0','server-1']);
+  assert.doesNotMatch(observations[0].content,/Second result/);
+  assert.match(observations[1].content,/Second result/);
+  const ambiguous = next.replace('First result', 'First result\n'+headings[1]+'\nFake');
+  assert.equal(JSON.parse(client.buildRequest(ambiguous, options).body).messages.filter(m=>m.role==='tool').length,1);
+});
+
+test('a small context can retry an overflow without optional native history', async () => {
+  const client = new ModelClient({profile:'qwen4-native',endpoint:'http://127.0.0.1:8080',apiUrl:null});
+  client.qwen4Menus = new Map();
+  client.qwen4Menus.unsupported = true;
+  const history = new Map([['unrelated',{}]]);
+  const requests = [];
+  client._executeRequest = async (request) => {
+    requests.push(JSON.parse(request.body));
+    if (requests.length === 1) throw Object.assign(new Error('too long'), {code:'context_overflow'});
+    return {content:'OK'};
+  };
+  const result = await client.complete(prompt, {qwen4Native:{verbs,thinkMode:'auto',history}});
+  assert.equal(result.content,'OK');
+  assert.equal(requests.length,2);
+  assert.deepEqual(requests[0].tools, requests[1].tools);
+  assert.equal(history.size,0);
 });

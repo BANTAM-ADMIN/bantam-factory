@@ -62,6 +62,13 @@ function assertionFrame(output, sourcePath) {
   while (start > header + 1 && /^    at .+/.test(lines[start - 1])) start--;
   const frames = lines.slice(start, open + 1);
   if (!frames.length || frames.some(frame => !/^    at .+/.test(frame))) return null;
+  const first = firstSourceFrame(frames, sourcePath);
+  return first && { ...first, generatedMessage: value('generatedMessage') === 'true',
+    message: lines[header].slice('AssertionError [ERR_ASSERTION]:'.length).trim(),
+    actual: value('actual'), expected: value('expected') };
+}
+
+function firstSourceFrame(frames, sourcePath) {
   // Do not skip an unknown or external first frame to find a convenient caller.
   let first = null;
   for (const frame of frames) {
@@ -83,8 +90,47 @@ function assertionFrame(output, sourcePath) {
     }
     if (!ownPath(actual) || actual !== sourcePath) return null;
   }
-  return { ...first, generatedMessage: value('generatedMessage') === 'true',
-    message: lines[header].slice('AssertionError [ERR_ASSERTION]:'.length).trim() };
+  return first;
+}
+
+// Extract only assertions attributed to the exact verifier operand. Node emits
+// top-level throws as TAP comments and named test failures as YAML diagnostics.
+export function nodeTestAssertionFrames(output, sourcePath) {
+  if (!ownPath(sourcePath) || typeof output !== 'string' || LOSSY.test(output)) return [];
+  const text = output.replace(/\x1b\[[0-9;]*m/g, '').replace(/\r\n/g, '\n');
+  const frames = [];
+  for (const match of text.matchAll(/^# AssertionError \[ERR_ASSERTION\]:[^\n]*\n(?:#(?: [^\n]*)?\n)*?# Node\.js v[\w.+-]+$/gm)) {
+    const block = match[0];
+    const fileFailure = /^\n(?:# Subtest: [^\n]+\n)?not ok \d+ - ([^\n]+)\n/.exec(text.slice(match.index + block.length));
+    if (fileFailure?.[1] !== sourcePath) continue;
+    const frame = assertionFrame(block.replace(/^# ?/gm, ''), sourcePath);
+    if (frame) frames.push(frame);
+  }
+  for (const match of text.matchAll(/^( *)not ok \d+ - [^\n]+\n\1  ---\n([\s\S]*?)^\1  \.\.\.[ \t]*$/gm)) {
+    const indent = match[1] + '  ';
+    const fields = new Map();
+    let key;
+    for (const row of match[2].trimEnd().split('\n')) {
+      if (!row.startsWith(indent)) { fields.clear(); break; }
+      const line = row.slice(indent.length);
+      const field = /^([\w]+):(?: (.*))?$/.exec(line);
+      if (field) {
+        key = field[1];
+        if (fields.has(key)) { fields.clear(); break; }
+        fields.set(key, field[2] ?? '');
+      } else if (key && line.startsWith('  ')) fields.set(key, fields.get(key) + '\n' + line.slice(2));
+      else { fields.clear(); break; }
+    }
+    if (!/^(['"]?)ERR_ASSERTION\1$/.test(fields.get('code') ?? '')) continue;
+    const [style, ...stack] = (fields.get('stack') ?? '').split('\n');
+    if (!/^\|[-+]?$/.test(style)) continue;
+    const frame = firstSourceFrame(stack, sourcePath);
+    if (!frame) continue;
+    // A YAML block/collection or omitted key is not a reported scalar.
+    const scalar = value => value && !/[\r\n]/.test(value) && !/^[>|]/.test(value) ? value : null;
+    frames.push({...frame, actual: scalar(fields.get('actual')), expected: scalar(fields.get('expected'))});
+  }
+  return frames;
 }
 
 function walk(node, visit) {

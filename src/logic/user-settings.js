@@ -7,6 +7,8 @@
 import fs from "node:fs";
 import { bantamConfigDirectory } from "../config-directory.js";
 import path from "node:path";
+import { acquireExclusiveFileLock } from "../exclusive-file-lock.js";
+import { writeJsonAtomic } from "../atomic-file.js";
 
 export function settingsPath(home) {
   return path.join(bantamConfigDirectory(home), "settings.json");
@@ -20,11 +22,16 @@ export function loadUserSettings(file = settingsPath()) {
 }
 
 export function saveUserSetting(key, value, file = settingsPath()) {
-  const cur = loadUserSettings(file);
-  cur[key] = value;
+  return saveUserSettings({ [key]: value }, file);
+}
+
+export function saveUserSettings(changes, file = settingsPath()) {
+  let lock;
   try {
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, JSON.stringify(cur, null, 2) + "\n");
+    if (fs.existsSync(file)) file = fs.realpathSync(file);
+    lock = acquireExclusiveFileLock(file + ".lock", { kind: "user-settings", waitMs: 1500 });
+    writeJsonAtomic(file, { ...loadUserSettings(file), ...changes });
     return true;
   } catch { return false; }
+  finally { lock?.release(); }
 }

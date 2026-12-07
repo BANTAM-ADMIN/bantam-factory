@@ -30,7 +30,17 @@ function send(res, status, body = null, headers = {}) {
 
 const rpcError = (id, code, message) => ({ jsonrpc: "2.0", id: id ?? null, error: { code, message } });
 
+export class ImageObservation {
+  constructor(metadata, image) {
+    this.metadata = metadata;
+    this.image = image;
+  }
+}
+
 export function toolResult(value) {
+  if (value instanceof ImageObservation) {
+    return { content: [{ type: "text", text: JSON.stringify(value.metadata) }, value.image], structuredContent: value.metadata };
+  }
   if (typeof value === "string") return { content: [{ type: "text", text: value }] };
   const structured = value !== null && typeof value === "object" && !Array.isArray(value);
   return { content: [{ type: "text", text: JSON.stringify(value, null, 2) }], ...(structured ? { structuredContent: value } : {}) };

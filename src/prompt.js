@@ -469,6 +469,7 @@ export function buildPrompt({
   fullReadContext = false,
   maxTurns = null,
   profileText = null,
+  instructionScopeText = '',
   // Whether shell actions run in the per-action docker sandbox (the executor's
   // default). Fixed per run, so it lives in the cache-stable system head.
   sandboxedShell = true,
@@ -486,7 +487,7 @@ export function buildPrompt({
   extensionWorkingSet = false,
   outputTokenCap = null,
   reasoningEffort = null,
-  interactive = false, toolsText = "",
+  interactive = false, toolsText = "", commonplaceText = "",
   actionFeatures = [], unslimPaths = EMPTY_SET, repoContextTurn = null, repoContextQuery = "",
   template = CHATML_TEMPLATE,
   slimSuccessfulShellActions = false,
@@ -562,7 +563,8 @@ export function buildPrompt({
   // Extension mode intentionally drops volatile tail reanchors. The reasoning
   // scope is run-stable, so keep it in the system prefix on both rails.
   const decisionContext = thinkEnabled ? `\n\n${ACTION_DECISION_CONTEXT}` : "";
-  let p = `${template.open("system", thinkEnabled)}${systemFlag}${systemPrompt({ actionFeatures, maxTurns, sandboxedShell, outputTokenCap, reasoningEffort, compactRules, diffusionTools, nativeTools })}${decisionContext}${interactiveNote}${profileBlock}\n${template.systemClose?.(thinkEnabled) ?? template.close}`;
+  const instructionScopeBlock = instructionScopeText ? `\n\n${scrub(instructionScopeText)}` : '';
+  let p = `${template.open("system", thinkEnabled)}${systemFlag}${systemPrompt({ actionFeatures, maxTurns, sandboxedShell, outputTokenCap, reasoningEffort, compactRules, diffusionTools, nativeTools })}${decisionContext}${interactiveNote}${profileBlock}${instructionScopeBlock}\n${template.systemClose?.(thinkEnabled) ?? template.close}`;
   const planBlock = planText ? `\n\n${scrub(planText)}` : "";
   const skillsBlock = skillsText ? `\n\n${scrub(skillsText)}` : "";
   const toolsBlock = toolsText && !diffusionTools ? `\n\n${scrub(toolsText)}` : "";
@@ -579,7 +581,8 @@ export function buildPrompt({
   // on every prompt of the 2026-08-24 auto-mode tour run. It rides here, frozen.
   const repositoryBlock = repositoryHeadText ? `\n\n${scrub(repositoryHeadText)}` : "";
   const headBlocks = extensionTrajectory ? `${planBlock}${skillsBlock}${repositoryBlock}` : "";
-  p += userTurn(`Task: ${scrub(task)}${contractBlock}\n\nWorkspace:\n${scrub(env)}${toolsBlock}${headBlocks}\n`);
+  const commonplaceBlock=commonplaceText?`\n\n<commonplace_context>\n${scrub(commonplaceText)}\n</commonplace_context>`:'';
+  p += userTurn(`Task: ${scrub(task)}${contractBlock}\n\nWorkspace:\n${scrub(env)}${commonplaceBlock}${toolsBlock}${headBlocks}\n`);
 
   const livePaths = new Set(openPaths);
   // Union of everything ever shown live, so replayed edit bodies are slimmed
@@ -803,7 +806,7 @@ export function buildPrompt({
       : "";
     // REA owns summary and paging contracts. Character clipping here destroys
     // JSON rows and can hide the very facts the model requested.
-    const observation = fullObservation(turn.action, fullReadContext)
+    const observation = (turn.action?.a === 'query' && turn.queryTool === 'commonplace') || fullObservation(turn.action, fullReadContext)
       ? sourceObservation
       : reviewEnd !== null
       ? sourceObservation.slice(0, reviewEnd)

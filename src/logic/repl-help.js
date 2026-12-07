@@ -21,6 +21,7 @@ export function renderReplHelp({ cols = 80, heading = (s) => s, command = (s) =>
       [':max-turns [N]', 'Turns per request (this session).'],
       [':jev [on|off|status|ask]', 'Jev mode: live DiffusionGemma decisions + Jev API.'],
       [':rea [on|off|status]', 'REA add-on: reverse-engineering tools.'],
+      [':commonplace [install|on|off|status]', 'Install or use optional local knowledge memory.'],
       [':help  ?', 'Show this help.'],
       ['exit  quit  :q', 'Leave the session.'],
     ]),

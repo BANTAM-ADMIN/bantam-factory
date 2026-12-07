@@ -28,6 +28,13 @@ For a running Qwen4-35B-A3B server, including Heretic, start a chat with
 For images, start llama.cpp with the matching model's `--mmproj` file. In chat,
 choose `:eyes local` and include the path to an image in your project.
 
+For a multi-turn coding session, look for `qwen4-native` and
+`context extension (cache-fast)` on the startup banner. Use `:context extension`
+if a previous session selected another context mode. In extension mode Bantam can
+replay the model's original tool calls and reasoning on matching turns. The run
+summary shows how many prompt tokens the server reused. A fresh document or a
+compaction can still require reading a long prompt from the start.
+
 If Bantam starts the server for you, give each text and vision configuration
 its own entry in the JSON array at `BANTAM_MODELS` or the checkout's
 `.bantam/models.json`. For example, this entry calls a local vision launcher

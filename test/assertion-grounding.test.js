@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {assertionInput,groundingPrompt,reviewAssertionGrounding,undocumentedAssertionFields,assertionReviewProjection,coverageAssertions,publicRequirementQuote,updateAssertionRecovery,assertionRecoveryText,proposeAssertionCorrection} from '../src/assertion-grounding.js';
+import {assertionInput,groundingPrompt,reviewAssertionGrounding,undocumentedAssertionFields,assertionReviewProjection,coverageAssertions,standaloneCoverageHint,publicRequirementQuote,updateAssertionRecovery,assertionRecoveryText,proposeAssertionCorrection} from '../src/assertion-grounding.js';
 import {lintGrammar} from '../src/grammar-lint.js';
 const task='Appending returns a new buffer. Reading that buffer returns appended bytes. Reset then append must work.';
 const assertion='const next=append(empty(),"abc"); assert.equal(read(next),"abc");';
@@ -222,4 +222,28 @@ test('fixture provenance respects independent lexical blocks and shadowed names'
  assert.deepEqual(undocumentedAssertionFields(code,task),['debugBytes']);
  const shadow='const assert=require("assert");const input={debugBytes:1};{const input=empty();const cart=clone(input);assert.equal(cart.debugBytes,1);}';
  assert.deepEqual(undocumentedAssertionFields(shadow,task),['debugBytes']);
+});
+
+test('missing direct evidence gives a runnable hint and confers no coverage on compound checks', async () => {
+  const project = 'node public.test.js';
+  const check = 'node check-orders.mjs';
+  const run = (command, extras = {}) => ({shellExecution:{
+    executedCommand:command, generation:2, exitCode:0, ...extras,
+  }});
+  const turns = [run(project + ' && ' + check + ' && echo VERIFIED')];
+  const hint = standaloneCoverageHint(turns, 2, project);
+  assert.equal(hint, check);
+  assert.deepEqual(coverageAssertions(turns, 2, () => assertion), []);
+  for (const evidence of [run(project + ' || ' + check), run(project + '; ' + check),
+      run(check + ' | cat'), run(project + ' && ' + check, {exitCode:1}),
+      run(project + ' && ' + check, {generation:1})]) {
+    assert.equal(standaloneCoverageHint([evidence], 2, project), null);
+  }
+  const review = await reviewAssertionGrounding({...params,scope:'completion',assertion:null});
+  const state = updateAssertionRecovery([], {phase:'completion',generation:2,review});
+  const text = assertionRecoveryText(state, 2, {directCheck:hint});
+  assert.match(text, /no directly executed assertions/);
+  assert.ok(text.includes(check));
+  assert.doesNotMatch(text, /Correct the check/);
+  assert.deepEqual(coverageAssertions([...turns, run(check)], 2, () => assertion).map(x=>x.command), [check]);
 });

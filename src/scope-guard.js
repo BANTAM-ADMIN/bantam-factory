@@ -360,7 +360,15 @@ export function detectScopeViolations(before, after, spec = {}) {
 export function checkWorkspace(before, workspace, spec = {}) {
   const after = snapshotTree(workspace);
   const violations = detectScopeViolations(before, after, spec);
-  return { clean: violations.length === 0, violations };
+  return { clean: violations.length === 0, violations,
+    scope: {
+      checker: 'bantam/checkWorkspace',
+      protected: 'Test paths and runner/package-manager configuration; with editable prefixes, all other authored paths outside those prefixes too. Detects additions, modifications and deletions.',
+      editable: Array.isArray(spec.editable) ? spec.editable : null,
+      excluded: 'Generated/dependency/VCS paths excluded by isGeneratedPath. Unreadable paths ignored by snapshotTree. Symlink targets are hashed, not followed.',
+      before_files: before.size, after_files: after.size,
+      comparison: 'Final versus initial content/link hashes; does not attest intermediate states, functional correctness, or unchanged unprotected source files.',
+    } };
 }
 
 /**

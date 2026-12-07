@@ -11,6 +11,7 @@ export const MCP_USAGE = `bantam mcp — BANTAM as an MCP server for Claude Code
   bantam mcp serve  [--room DIR] [--mode llama|jev] [--port ${DEFAULT_PORT}] [--toolsets ${DEFAULT_TOOLSETS.join(",")}]
                     [--local-endpoint http://127.0.0.1:8085] [--stand-in-model luna] [--codex-lanes 1]
 
+  --studio-site DIR   public seed directory for the optional studio toolset
   --mode llama  (default) local jobs run BANTAM on the llama.cpp model; Jev starts on demand
                 and trades the GPU with it.
   --mode jev    DiffusionGemma starts with the server and stays awake; local jobs run BANTAM
@@ -96,9 +97,10 @@ export async function runMcpCli(argv, { out = console.log } = {}) {
         else if (entry.event === "jev_start_failed") out(`  ! Jev could not start: ${entry.error}`);
       };
       const server = await startMcpServer({ roomDir, port, toolsets, log, mode,
-        toolsetOptions: mode === "jev"
+        toolsetOptions: { studio: { workspace: flags["studio-site"] && path.resolve(flags["studio-site"]),
+          endpoint: flags["local-endpoint"] ?? process.env.BANTAM_ENDPOINT ?? "http://127.0.0.1:8080" }, ...(mode === "jev"
           ? { jobs: { standInModel, lanes }, jev: { localEndpoint: null, eager: true }, writer: {} }
-          : { jobs: { localEndpoint, lanes }, jev: { localEndpoint }, writer: { localEndpoint } } });
+          : { jobs: { localEndpoint, lanes }, jev: { localEndpoint }, writer: { localEndpoint } }) } });
       out(`  BANTAM MCP serving ${server.url}/mcp/<agent>  room ${roomDir}`);
       out(mode === "jev" ? `  mode: jev · DiffusionGemma stays awake · local jobs run on ${standInModel} (stand-in)` : `  mode: llama · local jobs on ${localEndpoint} · Jev on demand`);
       out(`  codex lanes: ${codexLanes}`);

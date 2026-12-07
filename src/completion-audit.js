@@ -41,7 +41,7 @@ export function stateAuditDeferral(reason, task = "") {
   return GENERAL_STATE_AUDIT_DEFERRAL;
 }
 
-const AUDIT_MESSAGE = `\n\n${COMPLETION_AUDIT_MARKER} Tests are green. Before done, compare the current implementation with every explicit task requirement. First exercise an ordinary valid call through each required public entrypoint. For a required CLI, launch the actual entry file and assert the child exit/output; imported API tests or a node -e argument surrogate do not prove CLI dispatch. Prioritize an observed task-valid failure over a review hypothesis; convert diagnostic output into assertions before repairing it. Trace each requirement to behavior in executed code; names, comments, declared helpers or constants, intent, and covered tests are not proof. Trace every explicitly named input class or edge case through every public or CLI entrypoint that can receive it; duplicated classifiers must agree on accept/reject behavior. Validate function-wide parameters before entering element loops so empty collections cannot bypass their preconditions, and make sure sparse collection slots are validated rather than silently skipped. When work is deduplicated but the contract requires one result per input, preserve any required value/reason identity while constructing an independent result record for each input; one shared wrapper object is not multiple results. Do not invent unnamed inputs or broaden the task. This checklist is not evidence of a defect: preserve working code and reject unsupported hypotheses with a focused assertion. Fix any demonstrated mismatch and re-run the tests.`;
+const AUDIT_MESSAGE = `\n\n${COMPLETION_AUDIT_MARKER} Tests are green. Compare the explicit task requirements with the implementation and executed verification. Close concrete gaps one small executable check at a time, using the existing test framework and dependencies. Include actual assertions and reuse compact shared fixtures; fixture catalogues are not tests. Exercise an ordinary valid call through each required public entrypoint. For a required CLI, launch the real entry file and assert its exit/output; an imported API or surrogate launch does not prove CLI dispatch. Cover the edge cases the task actually requires, without multiplying every fixture across every route or inventing input families. When deduplicated work requires per-input results, return an independent result record for each input. Prioritize observed failures over review hypotheses. This checklist is not evidence of a defect: preserve working code, fix demonstrated mismatches, and rerun the relevant checks. Complete remaining requested deliverables, then request done.`;
 const CONFIGURED_VERIFICATION_AUDIT_MESSAGE = AUDIT_MESSAGE.replace(
   "Tests are green.",
   "The trusted configured verification is green.",
@@ -314,7 +314,24 @@ export function completionAuditReanchor(task, observation) {
   if (!String(observation ?? "").includes(COMPLETION_AUDIT_MARKER)) return "";
   const assignment = String(task ?? "");
   if (!assignment.trim()) return "";
-  return "[completion-audit] POST-GREEN COMPLETION AUDIT: compare every explicit requirement in the original assignment with the current implementation and the verification actually performed. A passing supplied suite does not establish untested requirements. Use current source already visible; if the needed bytes are absent or stale, read_file the exact path and range. Resolve concrete gaps before done; do not infer correctness merely because a branch or comment names the requirement.";
+  return "[completion-audit] POST-GREEN COMPLETION AUDIT: compare every explicit requirement in the original assignment with current code and executed verification. Supplied-suite PASS does not cover untested requirements. Take one small executable check at a time. New tests must follow the configured runner's discovery rules and contain assertions; reuse shared fixtures instead of enumerating helpers. Use visible current source; if needed bytes are absent or stale, read_file the exact path and range. Resolve concrete gaps before done. Names, comments and branch labels do not prove behavior.";
+}
+
+// Invocation-frozen supplied tests show the actual imports, discovery shape
+// and assertion style. They are reference material, never permission to edit
+// an oracle or evidence that the worker's new tests have run.
+export function verificationStyleContext({ command, originals = [] } = {}) {
+  if (typeof command !== 'string' || !command.trim()) return '';
+  const candidates = originals.filter(row => Array.isArray(row) && typeof row[0] === 'string'
+    && typeof row[1] === 'string' && row[1].trim());
+  const preferred = /\b(?:unittest|pytest)\b/.test(command) ? /\.py$/
+    : /\bgo\s+test\b/.test(command) ? /\.go$/ : /\.[cm]?[jt]sx?$/;
+  const example = candidates.filter(([name]) => preferred.test(name))
+    .sort((a, b) => a[1].length - b[1].length || a[0].localeCompare(b[0]))[0];
+  const header = `[verification context] Configured command: ${JSON.stringify(command.slice(0, 500))}. Use its existing framework, discovery rules and dependencies. Add a small complete test with assertions and execute it; do not start an exhaustive fixture catalogue.`;
+  if (!example) return header + ' Read an existing project test if its framework or discovery style is not already visible.';
+  const [name, source] = example;
+  return `${header}\nSupplied test ${JSON.stringify(name)}${source.length > 1800 ? ' (excerpt)' : ''}: reference source for imports, discovery and assertions only. This grants no permission to change it and proves no new behavior.\n<supplied-test-example>\n${source.slice(0, 1800)}\n</supplied-test-example>`;
 }
 
 /** Did the model substantively engage with the specialized audit after it fired? */

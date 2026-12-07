@@ -21,7 +21,7 @@ import { formatLunaReserveNotice, lunaReserveModel, shouldOfferLunaReserve } fro
 import { buildChatBody, chatTransportFidelity, decomposeRenderedPrompt } from "./chat-transport.js";
 import { diffusionGemmaBudget, diffusionGemmaOutputTokens } from './diffusiongemma-budget.js';
 import { diffusionGemmaFinalText, diffusionGemmaActionSystem, completedDiffusionGemmaAction, completedDiffusionGemmaValue } from './diffusiongemma-output.js';
-import { qwen4ToolAction, qwen4ToolIssue, qwen4ToolMessages, qwen4Tools } from "./qwen4-tools.js";
+import { qwen4ToolAction, qwen4ToolIssue, qwen4ToolConversation, qwen4Tools, qwen4TurnMenu } from "./qwen4-tools.js";
 import { diffusionGemmaToolTurn } from './diffusiongemma-tools.js';
 
 const FALLBACK_ENDPOINT = "http://localhost:8085";
@@ -409,6 +409,11 @@ export class ModelClient {
     if (this.chatTransport && this.chatTransportReady === null && !this.apiMode && !this.codex) {
       await this.ensureChatTransport(prompt, { out: (t) => process.stderr.write(t) });
     }
+    if (opts.qwen4Native?.history && this.cachePrompt && this.profile.nativeTools && !this.apiMode && !this.codex) {
+      this.qwen4Menus ??= new Map();
+      const menu = await qwen4TurnMenu(this.endpoint, opts.qwen4Native.verbs, this.qwen4Menus);
+      requestOptions.qwen4Native = { ...opts.qwen4Native, menu };
+    }
     const request = this.buildRequest(prompt, requestOptions);
     if (this.diffusionGemma && opts.diffusionTools) {
       await this.ensureDiffusionGemma();
@@ -449,7 +454,19 @@ export class ModelClient {
     // A held-open chat session can vanish server-side (409 session_unavailable);
     // the retry must then carry the full transcript on a new id, not the delta.
     if (this.chatSessions) request.rebuild = () => this.buildRequest(prompt, requestOptions);
-    return this._executeRequest(request, requestOptions);
+    if (!request.qwen4Prefix || !requestOptions.qwen4Native.history.size) {
+      return this._executeRequest(request, requestOptions);
+    }
+    try {
+      return await this._executeRequest(request, requestOptions);
+    } catch (error) {
+      if (error.code !== "context_overflow" || requestOptions.signal?.aborted) throw error;
+      // The server rejected the prompt before generating. Retry the same legal
+      // actions without optional past reasoning or historical function menus.
+      requestOptions.qwen4Native.history.clear();
+      const compact = { ...requestOptions, qwen4Native: { ...requestOptions.qwen4Native, menu: null } };
+      return this._executeRequest(this.buildRequest(prompt, compact), compact);
+    }
   }
 
   /**
@@ -773,6 +790,7 @@ export class ModelClient {
     // works by just entering its URL.
     let url;
     let body;
+    let qwen4Prefix;
     let chatSession = null;
     let headers = { "Content-Type": "application/json" };
     if (this.codex) {
@@ -795,10 +813,14 @@ export class ModelClient {
       const { verbs, thinkMode } = opts.qwen4Native;
       const thinking = thinkMode !== 'off';
       url = `${this.endpoint}/v1/chat/completions`;
-      body = { messages: qwen4ToolMessages(prompt, verbs), tools: qwen4Tools(verbs), tool_choice: 'auto',
+      const conversation = qwen4ToolConversation(prompt, verbs, opts.qwen4Native.history, opts.qwen4Native.menu);
+      qwen4Prefix = conversation.prefix;
+      body = { messages: conversation.messages, tools: qwen4Tools(verbs),
+        // Free text can only become an action when the adapter can end the turn with it.
+        tool_choice: verbs.length && !verbs.includes('done') && !verbs.includes('respond') ? 'required' : 'auto',
         parallel_tool_calls: false, temperature, top_p: this.topP, top_k: this.topK,
         max_tokens: nPredict, reasoning_effort: thinking ? 'high' : 'none', cache_prompt: this.cachePrompt,
-        chat_template_kwargs: { enable_thinking: thinking }, ...(seed !== undefined ? { seed } : {}),
+        chat_template_kwargs: { enable_thinking: thinking, ...(qwen4Prefix ? { preserve_thinking: true } : {}), ...(opts.qwen4Native.menu ? { tools: [] } : {}) }, ...(seed !== undefined ? { seed } : {}),
         ...(thinking ? { reasoning_budget_tokens: thinkMode === 'always' ? 4096 : 1536 } : {}),
         ...(opts.presencePenalty ? { presence_penalty: opts.presencePenalty } : {}),
       };
@@ -933,6 +955,7 @@ export class ModelClient {
       stop: opts.qwen4Native ? [] : Array.isArray(stop) ? [...stop] : stop,
       cachePrompt: Boolean(body.cache_prompt),
       stream: Boolean(body.stream),
+      ...(qwen4Prefix ? { qwen4Prefix } : {}),
       ...(opts.qwen4Native && this.profile.nativeTools && !this.apiMode && !this.codex ? { qwen4Tools: opts.qwen4Native.verbs } : {}),
       ...(this.diffusionGemma && opts.agentAction ? { diffusionAction: true } : {}),
       ...(this.diffusionGemma && opts.diffusionValue ? { diffusionValue: true } : {}),
@@ -1076,6 +1099,11 @@ export class ModelClient {
       // The action history omits nullable optional fields. A bridge must
       // acknowledge that same normalized action, just like direct Codex, or
       // every next turn looks rewritten and loses its held-open session.
+      const message = data.choices?.[0]?.message;
+      if (request.qwen4Prefix && opts.qwen4Native?.history && result.content && !result.stoppedLimit
+          && message?.tool_calls?.length && message.tool_calls.every(call => call.id)) {
+        opts.qwen4Native.history.set(request.qwen4Prefix, { action: result.content, message, menu: opts.qwen4Native.menu });
+      }
       if (request.qwen4Tools && !result.content && !result.stoppedLimit) {
         result.toolCallIssue = qwen4ToolIssue(data, request.qwen4Tools);
       }
@@ -1464,6 +1492,7 @@ export class ModelClient {
       this._applyProfile(profile ? resolveProfile({ profile }) : this.localProfile);
     }
     this.endpoint = String(endpoint).replace(/\/$/, "");
+    this.qwen4Menus = undefined;
     this.apiUrl = null;
     this.apiMode = false;
     this.localRegistryProfile = profile;

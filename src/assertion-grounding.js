@@ -2,9 +2,10 @@
 // evidence: acceptance only permits the existing verification workflow to proceed.
 import crypto from 'node:crypto';
 import { CHATML_TEMPLATE, directAnswerPrefill } from './profiles.js';
-import { wordsForDirectCommand } from './verification-command.js';
+import { isConfiguredAuditCommand, wordsForDirectCommand } from './verification-command.js';
 import { parse } from 'acorn';
 import { contradictoryReviewArithmetic } from './review-arithmetic.js';
+import { successfulCheckCommands } from './verification-chain.js';
 import { permitsWholeAssertionCoverage } from './assertion-execution-scope.js';
 
 const hash = text => crypto.createHash('sha256').update(text).digest('hex');
@@ -41,6 +42,7 @@ export function updateAssertionRecovery(state=[], {phase,generation,command,revi
   const reason=String(review.reason??'');
   const record={scope,generation,command:String(command??'').slice(0,260),
     commandSha256:hash(String(command??'')),
+    ...(scope==='completion' && review.reasonCode==='no-direct-checks' ? {reasonCode:review.reasonCode} : {}),
     ...(executedFailure?{phase:'after-failed-execution',executedFailure:true,executionEvidence:false}:{}),
     ...(siteOnly?{authority:'assertion-site-only',
       ...(review.focusSite?{focusSite:{...review.focusSite}}:{}),
@@ -73,8 +75,31 @@ export function updateAssertionRecovery(state=[], {phase,generation,command,revi
   return [...(retained?[retained]:[]),record,...(completion?[completion]:[])];
 }
 
-export function assertionRecoveryText(state, generation) {
+// Suggest one direct rerun from a current, successful chain of checks. The
+// suggestion supplies no execution evidence and never changes the recorded command.
+export function standaloneCoverageHint(turns, generation, configured) {
+  for (let i = turns.length - 1; i >= 0; i--) {
+    const receipt = turns[i].shellExecution;
+    if (receipt?.generation !== generation || receipt.exitCode !== 0 || receipt.invalidated
+        || receipt.timedOut || receipt.aborted || receipt.interrupted || receipt.blocked || receipt.error
+        || receipt.bufferExceeded || typeof receipt.executedCommand !== 'string') continue;
+    const command = receipt.executedCommand.replace(/[ \t]+&&[ \t]+echo[ \t]+[a-zA-Z0-9_-]+[ \t]*$/, '');
+    const hint = successfulCheckCommands(command, configured).find(part =>
+      part.length <= 256 && permitsWholeAssertionCoverage(part) && !isConfiguredAuditCommand(part, configured));
+    if (hint) return hint;
+  }
+  return null;
+}
+
+export function assertionRecoveryText(state, generation, { directCheck = null } = {}) {
   if(!state?.length)return '';
+  if (state.every(record => record.reasonCode === 'no-direct-checks')) {
+    const next = directCheck ? 'Run this check by itself using shell: ' + JSON.stringify(directCheck) + '.'
+      : 'Use shell to run a standalone check script, or a direct interpreter call with an inline assertion.';
+    return '[assertion recovery: current decision]\nCompletion review received no directly executed assertions for the current files. '
+      + next + ' Use one command with its own exit status. Chaining checks, adding an echo, or using a heredoc does not give this reviewer a standalone assertion. '
+      + 'After it passes, request completion review again.';
+  }
   let records=state.map(r=>({...r,reviewedGeneration:r.generation,generation:undefined,
     ...(r.focusSite?{focusSite:{...r.focusSite,
       ...(r.focusSite.expression?.length>1200?{expression:reviewContextExcerpt(r.focusSite.expression,1200),
@@ -444,6 +469,9 @@ function assertionReviewRetryPrompt(prompt, template, think) {
 }
 
 export async function reviewAssertionGrounding({model,task,documents=[],assertion,scope='focused',focusSite=null,signal,timeoutMs=45000}) {
+  if (scope === 'completion' && assertion == null && focusSite === null)
+    return {verdict:'unknown',reasonCode:'no-direct-checks',
+      reason:'Completion review received no standalone assertion from a current successful execution. Run the focused check directly in its own shell action.'};
   if(!['focused','completion'].includes(scope)||typeof assertion!=='string'||assertion.length>(scope==='completion'?32000:16000)||!assertion.trim()
     ||typeof task!=='string'||task.length>12000||documents.some(d=>d.truncated)
     ||documents.reduce((n,d)=>n+String(d.text??'').length,0)>16000)

@@ -88,6 +88,7 @@ function choiceSchema(tools) {
     name: "studio_action",
     strict: true,
     schema: {
+      type: "object",
       anyOf: tools.map((t) => ({
         type: "object",
         properties: {

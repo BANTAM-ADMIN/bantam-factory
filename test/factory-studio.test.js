@@ -55,7 +55,9 @@ test("coordinator sees the remaining turns and actual model usage", async (t) =>
   const worker = {
     model: "fixture",
     contextTokens: 65536,
-    async generate({ messages }) {
+    async generate({ messages, responseSchema }) {
+      assert.equal(responseSchema.schema.type, "object");
+      assert.ok(responseSchema.schema.anyOf.length > 1);
       meters.push(JSON.parse(messages[1].content).meter);
       const choice =
         meters.length === 1

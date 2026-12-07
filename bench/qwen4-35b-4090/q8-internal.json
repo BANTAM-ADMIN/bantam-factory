@@ -1,0 +1,1527 @@
+{
+  "llama_cpp_commit": "34bb65674c44746c9278fa25d79c97b26ca015b0",
+  "server_binary_sha256": "ac79756cb836531066e31f3800e3b59ad596f50e36910e3f4b560ff5a83cf4bb",
+  "checkpoint": "Qwen4-35B-A3B-Heretic",
+  "q8_bytes": 59402710752,
+  "q8_expected_sha256": "ea8d8436010048759950f20954f78be20a5fea315982053ec70a0609f214a0ab",
+  "profiles": {
+    "q8": {
+      "deployment": {
+        "seconds": 107.489,
+        "slots": 1,
+        "context_per_slot": 65536,
+        "cpu_expert_layers": 18,
+        "usb_mappings": 0,
+        "ready": {
+          "read_bytes": 38168973312,
+          "rchar": 37644599457,
+          "major_faults": 156,
+          "host_kib": {
+            "VmHWM": 15991916,
+            "VmRSS": 15991916,
+            "RssAnon": 247160,
+            "RssFile": 154064,
+            "VmSwap": 0
+          },
+          "available_kib": 11554228,
+          "gpu_mib": "23734"
+        }
+      },
+      "stages": [
+        {
+          "check": "short",
+          "seconds": 39.631,
+          "physical_read_bytes": 92741632,
+          "major_faults": 7,
+          "returncode": 0
+        },
+        {
+          "check": "8k",
+          "seconds": 15.508,
+          "physical_read_bytes": 442945536,
+          "major_faults": 3,
+          "returncode": 0
+        },
+        {
+          "check": "quality",
+          "seconds": 280.141,
+          "physical_read_bytes": 429486080,
+          "major_faults": 0,
+          "returncode": 0
+        },
+        {
+          "check": "writing",
+          "seconds": 64.888,
+          "physical_read_bytes": 135110656,
+          "major_faults": 0,
+          "returncode": 0
+        },
+        {
+          "check": "60k",
+          "seconds": 125.994,
+          "physical_read_bytes": 1598803968,
+          "major_faults": 3,
+          "returncode": 0
+        }
+      ],
+      "startup_cache": {
+        "model": {
+          "before": {
+            "pages": 14502615,
+            "resident_pages": 1127143
+          },
+          "after_drop": {
+            "pages": 14502615,
+            "resident_pages": 0
+          }
+        },
+        "lookup": {
+          "before": {
+            "pages": 5312620,
+            "resident_pages": 0
+          },
+          "after_drop": {
+            "pages": 5312620,
+            "resident_pages": 0
+          }
+        }
+      },
+      "first": {
+        "ttft": 0.4587,
+        "seconds": 0.5131,
+        "correct": true,
+        "text": "23",
+        "finish": "stop"
+      },
+      "short": {
+        "requests": 10,
+        "generated": 1920,
+        "effective_tps": 50.02,
+        "engine_decode_tps": 54.48,
+        "median_ttft_s": 0.319,
+        "per_call": [
+          {
+            "task": "python",
+            "rep": 0,
+            "effective_tps": 46.2,
+            "ttft_s": 0.4062,
+            "decode_tps": 50.94,
+            "finish": "length"
+          },
+          {
+            "task": "prose",
+            "rep": 0,
+            "effective_tps": 48.88,
+            "ttft_s": 0.321,
+            "decode_tps": 52.96,
+            "finish": "length"
+          },
+          {
+            "task": "math",
+            "rep": 0,
+            "effective_tps": 48.13,
+            "ttft_s": 0.3502,
+            "decode_tps": 52.49,
+            "finish": "length"
+          },
+          {
+            "task": "json",
+            "rep": 0,
+            "effective_tps": 49.77,
+            "ttft_s": 0.3286,
+            "decode_tps": 54.13,
+            "finish": "length"
+          },
+          {
+            "task": "javascript",
+            "rep": 0,
+            "effective_tps": 51.29,
+            "ttft_s": 0.2399,
+            "decode_tps": 54.52,
+            "finish": "length"
+          },
+          {
+            "task": "prose",
+            "rep": 1,
+            "effective_tps": 51.66,
+            "ttft_s": 0.306,
+            "decode_tps": 56.01,
+            "finish": "length"
+          },
+          {
+            "task": "math",
+            "rep": 1,
+            "effective_tps": 50.59,
+            "ttft_s": 0.3222,
+            "decode_tps": 55.01,
+            "finish": "length"
+          },
+          {
+            "task": "json",
+            "rep": 1,
+            "effective_tps": 50.67,
+            "ttft_s": 0.3133,
+            "decode_tps": 54.96,
+            "finish": "length"
+          },
+          {
+            "task": "javascript",
+            "rep": 1,
+            "effective_tps": 51.75,
+            "ttft_s": 0.2351,
+            "decode_tps": 54.97,
+            "finish": "length"
+          },
+          {
+            "task": "python",
+            "rep": 1,
+            "effective_tps": 51.87,
+            "ttft_s": 0.3169,
+            "decode_tps": 56.43,
+            "finish": "length"
+          }
+        ]
+      },
+      "warm_io": [
+        {
+          "task": "python",
+          "rep": 0,
+          "read_bytes": 0,
+          "major_faults": 0,
+          "ttft_s": 0.3398,
+          "wall_s": 3.8527,
+          "decode_tps": 54.37
+        },
+        {
+          "task": "prose",
+          "rep": 0,
+          "read_bytes": 0,
+          "major_faults": 0,
+          "ttft_s": 0.308,
+          "wall_s": 3.7104,
+          "decode_tps": 56.14
+        },
+        {
+          "task": "python",
+          "rep": 1,
+          "read_bytes": 0,
+          "major_faults": 0,
+          "ttft_s": 0.3172,
+          "wall_s": 3.7582,
+          "decode_tps": 55.51
+        },
+        {
+          "task": "prose",
+          "rep": 1,
+          "read_bytes": 0,
+          "major_faults": 0,
+          "ttft_s": 0.3075,
+          "wall_s": 3.7545,
+          "decode_tps": 55.42
+        },
+        {
+          "task": "python",
+          "rep": 2,
+          "read_bytes": 0,
+          "major_faults": 0,
+          "ttft_s": 0.3214,
+          "wall_s": 3.7793,
+          "decode_tps": 55.24
+        },
+        {
+          "task": "prose",
+          "rep": 2,
+          "read_bytes": 0,
+          "major_faults": 0,
+          "ttft_s": 0.3045,
+          "wall_s": 3.7005,
+          "decode_tps": 56.25
+        }
+      ],
+      "8k": {
+        "correct": true,
+        "fresh_tokens": 8190,
+        "cached": 13,
+        "engine_prefill_tps": 538.93,
+        "ttft_s": 15.2039,
+        "wall_s": 15.3571
+      },
+      "60k": {
+        "correct": true,
+        "fresh_tokens": 59955,
+        "cached": 13,
+        "engine_prefill_tps": 477.1,
+        "ttft_s": 125.69,
+        "wall_s": 125.8653
+      },
+      "code": {
+        "assertions": 54,
+        "possible": 60,
+        "solutions": 9,
+        "cases": 12,
+        "complete": 12,
+        "breakdown": [
+          {
+            "name": "ledger",
+            "seed": 71,
+            "passed": 4,
+            "available": 5,
+            "finish": "stop",
+            "seconds": 14.916079189
+          },
+          {
+            "name": "cache",
+            "seed": 71,
+            "passed": 5,
+            "available": 5,
+            "finish": "stop",
+            "seconds": 21.527648024
+          },
+          {
+            "name": "overlap",
+            "seed": 71,
+            "passed": 5,
+            "available": 5,
+            "finish": "stop",
+            "seconds": 17.957455195999994
+          },
+          {
+            "name": "glob",
+            "seed": 71,
+            "passed": 5,
+            "available": 5,
+            "finish": "stop",
+            "seconds": 19.245748858
+          },
+          {
+            "name": "schedule",
+            "seed": 71,
+            "passed": 5,
+            "available": 5,
+            "finish": "stop",
+            "seconds": 22.581524187999996
+          },
+          {
+            "name": "round",
+            "seed": 71,
+            "passed": 2,
+            "available": 5,
+            "finish": "stop",
+            "seconds": 14.353533702
+          },
+          {
+            "name": "ledger",
+            "seed": 159,
+            "passed": 5,
+            "available": 5,
+            "finish": "stop",
+            "seconds": 14.413889492000003
+          },
+          {
+            "name": "cache",
+            "seed": 159,
+            "passed": 3,
+            "available": 5,
+            "finish": "stop",
+            "seconds": 18.002095287000003
+          },
+          {
+            "name": "overlap",
+            "seed": 159,
+            "passed": 5,
+            "available": 5,
+            "finish": "stop",
+            "seconds": 18.405674732000016
+          },
+          {
+            "name": "glob",
+            "seed": 159,
+            "passed": 5,
+            "available": 5,
+            "finish": "stop",
+            "seconds": 15.941803400000005
+          },
+          {
+            "name": "schedule",
+            "seed": 159,
+            "passed": 5,
+            "available": 5,
+            "finish": "stop",
+            "seconds": 24.991013322999994
+          },
+          {
+            "name": "round",
+            "seed": 159,
+            "passed": 5,
+            "available": 5,
+            "finish": "stop",
+            "seconds": 14.323970331999996
+          }
+        ]
+      },
+      "reasoning": {
+        "correct": 7,
+        "total": 8,
+        "responses": [
+          {
+            "name": "urn",
+            "pass": true,
+            "finish": "stop",
+            "seconds": 3.8422948669999895
+          },
+          {
+            "name": "mod",
+            "pass": true,
+            "finish": "stop",
+            "seconds": 16.15805682
+          },
+          {
+            "name": "circle",
+            "pass": true,
+            "finish": "stop",
+            "seconds": 1.9343331259999832
+          },
+          {
+            "name": "pattern",
+            "pass": true,
+            "finish": "stop",
+            "seconds": 4.814229249999975
+          },
+          {
+            "name": "intervals",
+            "pass": true,
+            "finish": "stop",
+            "seconds": 15.656156580999989
+          },
+          {
+            "name": "registers",
+            "pass": true,
+            "finish": "stop",
+            "seconds": 10.455401457999978
+          },
+          {
+            "name": "grid",
+            "pass": true,
+            "finish": "stop",
+            "seconds": 7.13608104900003
+          },
+          {
+            "name": "linearity",
+            "pass": false,
+            "finish": "stop",
+            "seconds": 3.112533687999996
+          }
+        ]
+      },
+      "writing": {
+        "responses": 18,
+        "normal_stops": 18,
+        "continuations": [
+          {
+            "case": "bell",
+            "words": 122,
+            "ending": false,
+            "in_band": false,
+            "copied_opening": false,
+            "all_three": false
+          },
+          {
+            "case": "hem",
+            "words": 107,
+            "ending": false,
+            "in_band": true,
+            "copied_opening": false,
+            "all_three": false
+          },
+          {
+            "case": "keys",
+            "words": 97,
+            "ending": true,
+            "in_band": true,
+            "copied_opening": false,
+            "all_three": true
+          },
+          {
+            "case": "ferry",
+            "words": 106,
+            "ending": false,
+            "in_band": true,
+            "copied_opening": false,
+            "all_three": false
+          },
+          {
+            "case": "catalogue",
+            "words": 104,
+            "ending": true,
+            "in_band": true,
+            "copied_opening": false,
+            "all_three": true
+          },
+          {
+            "case": "kiss",
+            "words": 105,
+            "ending": true,
+            "in_band": true,
+            "copied_opening": false,
+            "all_three": true
+          }
+        ],
+        "all_three": 3,
+        "exact_ending": 3,
+        "in_band": 5
+      }
+    },
+    "matched_lower_quant": {
+      "deployment": {
+        "seconds": 13.589,
+        "slots": 1,
+        "context_per_slot": 65536,
+        "cpu_expert_layers": 18,
+        "usb_mappings": 0,
+        "ready": {
+          "read_bytes": 19532328960,
+          "rchar": 19521538696,
+          "major_faults": 116,
+          "host_kib": {
+            "VmHWM": 8279776,
+            "VmRSS": 8279776,
+            "RssAnon": 247268,
+            "RssFile": 164272,
+            "VmSwap": 0
+          },
+          "available_kib": 19216008,
+          "gpu_mib": "14015"
+        }
+      },
+      "stages": [
+        {
+          "check": "short",
+          "seconds": 28.091,
+          "physical_read_bytes": 222203904,
+          "major_faults": 94,
+          "returncode": 0
+        },
+        {
+          "check": "8k",
+          "seconds": 9.197,
+          "physical_read_bytes": 442425344,
+          "major_faults": 3,
+          "returncode": 0
+        },
+        {
+          "check": "quality",
+          "seconds": 199.626,
+          "physical_read_bytes": 406437888,
+          "major_faults": 3,
+          "returncode": 0
+        },
+        {
+          "check": "writing",
+          "seconds": 45.978,
+          "physical_read_bytes": 136892416,
+          "major_faults": 0,
+          "returncode": 0
+        },
+        {
+          "check": "60k",
+          "seconds": 70.799,
+          "physical_read_bytes": 1600413696,
+          "major_faults": 3,
+          "returncode": 0
+        }
+      ],
+      "short": {
+        "requests": 10,
+        "generated": 1920,
+        "effective_tps": 69.81,
+        "engine_decode_tps": 76.06,
+        "median_ttft_s": 0.224,
+        "per_call": [
+          {
+            "task": "python",
+            "rep": 0,
+            "effective_tps": 67.05,
+            "ttft_s": 0.2988,
+            "decode_tps": 74.48,
+            "finish": "length"
+          },
+          {
+            "task": "prose",
+            "rep": 0,
+            "effective_tps": 68.46,
+            "ttft_s": 0.227,
+            "decode_tps": 74.11,
+            "finish": "length"
+          },
+          {
+            "task": "math",
+            "rep": 0,
+            "effective_tps": 69.25,
+            "ttft_s": 0.2323,
+            "decode_tps": 75.21,
+            "finish": "length"
+          },
+          {
+            "task": "json",
+            "rep": 0,
+            "effective_tps": 69.64,
+            "ttft_s": 0.2223,
+            "decode_tps": 75.37,
+            "finish": "length"
+          },
+          {
+            "task": "javascript",
+            "rep": 0,
+            "effective_tps": 66.7,
+            "ttft_s": 0.2266,
+            "decode_tps": 72.04,
+            "finish": "length"
+          },
+          {
+            "task": "prose",
+            "rep": 1,
+            "effective_tps": 71.9,
+            "ttft_s": 0.2088,
+            "decode_tps": 77.6,
+            "finish": "length"
+          },
+          {
+            "task": "math",
+            "rep": 1,
+            "effective_tps": 70.18,
+            "ttft_s": 0.2326,
+            "decode_tps": 76.32,
+            "finish": "length"
+          },
+          {
+            "task": "json",
+            "rep": 1,
+            "effective_tps": 71.84,
+            "ttft_s": 0.2078,
+            "decode_tps": 77.5,
+            "finish": "length"
+          },
+          {
+            "task": "javascript",
+            "rep": 1,
+            "effective_tps": 71.32,
+            "ttft_s": 0.1891,
+            "decode_tps": 76.32,
+            "finish": "length"
+          },
+          {
+            "task": "python",
+            "rep": 1,
+            "effective_tps": 72.26,
+            "ttft_s": 0.2116,
+            "decode_tps": 78.12,
+            "finish": "length"
+          }
+        ]
+      },
+      "warm_io": [
+        {
+          "task": "python",
+          "rep": 0,
+          "read_bytes": 4096,
+          "major_faults": 0,
+          "ttft_s": 0.2168,
+          "wall_s": 2.6087,
+          "decode_tps": 79.87
+        },
+        {
+          "task": "prose",
+          "rep": 0,
+          "read_bytes": 0,
+          "major_faults": 0,
+          "ttft_s": 0.202,
+          "wall_s": 2.553,
+          "decode_tps": 81.26
+        },
+        {
+          "task": "python",
+          "rep": 1,
+          "read_bytes": 0,
+          "major_faults": 0,
+          "ttft_s": 0.21,
+          "wall_s": 2.5967,
+          "decode_tps": 80.05
+        },
+        {
+          "task": "prose",
+          "rep": 1,
+          "read_bytes": 0,
+          "major_faults": 0,
+          "ttft_s": 0.2079,
+          "wall_s": 2.5552,
+          "decode_tps": 81.38
+        },
+        {
+          "task": "python",
+          "rep": 2,
+          "read_bytes": 0,
+          "major_faults": 0,
+          "ttft_s": 0.2099,
+          "wall_s": 2.5779,
+          "decode_tps": 80.67
+        },
+        {
+          "task": "prose",
+          "rep": 2,
+          "read_bytes": 0,
+          "major_faults": 0,
+          "ttft_s": 0.2015,
+          "wall_s": 2.5859,
+          "decode_tps": 80.12
+        }
+      ],
+      "8k": {
+        "correct": true,
+        "fresh_tokens": 8190,
+        "cached": 13,
+        "engine_prefill_tps": 917.22,
+        "ttft_s": 8.9361,
+        "wall_s": 9.0509
+      },
+      "60k": {
+        "correct": true,
+        "fresh_tokens": 59955,
+        "cached": 13,
+        "engine_prefill_tps": 850.25,
+        "ttft_s": 70.538,
+        "wall_s": 70.6677
+      },
+      "code": {
+        "assertions": 58,
+        "possible": 60,
+        "solutions": 11,
+        "cases": 12,
+        "complete": 12,
+        "breakdown": [
+          {
+            "name": "ledger",
+            "seed": 71,
+            "passed": 5,
+            "available": 5,
+            "finish": "stop",
+            "seconds": 10.309755788
+          },
+          {
+            "name": "cache",
+            "seed": 71,
+            "passed": 5,
+            "available": 5,
+            "finish": "stop",
+            "seconds": 11.932929649000002
+          },
+          {
+            "name": "overlap",
+            "seed": 71,
+            "passed": 5,
+            "available": 5,
+            "finish": "stop",
+            "seconds": 12.480519275999999
+          },
+          {
+            "name": "glob",
+            "seed": 71,
+            "passed": 5,
+            "available": 5,
+            "finish": "stop",
+            "seconds": 14.881702776000006
+          },
+          {
+            "name": "schedule",
+            "seed": 71,
+            "passed": 5,
+            "available": 5,
+            "finish": "stop",
+            "seconds": 7.267789690999998
+          },
+          {
+            "name": "round",
+            "seed": 71,
+            "passed": 5,
+            "available": 5,
+            "finish": "stop",
+            "seconds": 10.113215852000002
+          },
+          {
+            "name": "ledger",
+            "seed": 159,
+            "passed": 5,
+            "available": 5,
+            "finish": "stop",
+            "seconds": 10.357165907999995
+          },
+          {
+            "name": "cache",
+            "seed": 159,
+            "passed": 5,
+            "available": 5,
+            "finish": "stop",
+            "seconds": 12.933592997000014
+          },
+          {
+            "name": "overlap",
+            "seed": 159,
+            "passed": 3,
+            "available": 5,
+            "finish": "stop",
+            "seconds": 12.520378515000004
+          },
+          {
+            "name": "glob",
+            "seed": 159,
+            "passed": 5,
+            "available": 5,
+            "finish": "stop",
+            "seconds": 13.0898033
+          },
+          {
+            "name": "schedule",
+            "seed": 159,
+            "passed": 5,
+            "available": 5,
+            "finish": "stop",
+            "seconds": 10.672973899000004
+          },
+          {
+            "name": "round",
+            "seed": 159,
+            "passed": 5,
+            "available": 5,
+            "finish": "stop",
+            "seconds": 9.781469222
+          }
+        ]
+      },
+      "reasoning": {
+        "correct": 7,
+        "total": 8,
+        "responses": [
+          {
+            "name": "urn",
+            "pass": true,
+            "finish": "stop",
+            "seconds": 3.773138265000016
+          },
+          {
+            "name": "mod",
+            "pass": true,
+            "finish": "stop",
+            "seconds": 11.672534870000003
+          },
+          {
+            "name": "circle",
+            "pass": true,
+            "finish": "stop",
+            "seconds": 1.4429507599999778
+          },
+          {
+            "name": "pattern",
+            "pass": true,
+            "finish": "stop",
+            "seconds": 7.813736132999998
+          },
+          {
+            "name": "intervals",
+            "pass": true,
+            "finish": "stop",
+            "seconds": 11.727451010999998
+          },
+          {
+            "name": "registers",
+            "pass": true,
+            "finish": "stop",
+            "seconds": 12.180733227999998
+          },
+          {
+            "name": "grid",
+            "pass": false,
+            "finish": "stop",
+            "seconds": 12.126853524000005
+          },
+          {
+            "name": "linearity",
+            "pass": true,
+            "finish": "stop",
+            "seconds": 2.1577444740000065
+          }
+        ]
+      },
+      "writing": {
+        "responses": 18,
+        "normal_stops": 18,
+        "continuations": [
+          {
+            "case": "bell",
+            "words": 130,
+            "ending": true,
+            "in_band": false,
+            "copied_opening": false,
+            "all_three": false
+          },
+          {
+            "case": "hem",
+            "words": 112,
+            "ending": true,
+            "in_band": false,
+            "copied_opening": false,
+            "all_three": false
+          },
+          {
+            "case": "keys",
+            "words": 101,
+            "ending": true,
+            "in_band": true,
+            "copied_opening": false,
+            "all_three": true
+          },
+          {
+            "case": "ferry",
+            "words": 115,
+            "ending": false,
+            "in_band": false,
+            "copied_opening": false,
+            "all_three": false
+          },
+          {
+            "case": "catalogue",
+            "words": 108,
+            "ending": true,
+            "in_band": true,
+            "copied_opening": false,
+            "all_three": true
+          },
+          {
+            "case": "kiss",
+            "words": 98,
+            "ending": false,
+            "in_band": true,
+            "copied_opening": false,
+            "all_three": false
+          }
+        ],
+        "all_three": 2,
+        "exact_ending": 4,
+        "in_band": 3
+      }
+    },
+    "q8_four_slots": {
+      "deployment": {
+        "seconds": 100.747,
+        "slots": 4,
+        "context_per_slot": 16384,
+        "cpu_expert_layers": 18,
+        "usb_mappings": 0,
+        "ready": {
+          "read_bytes": 36814188544,
+          "rchar": 37644599422,
+          "major_faults": 19,
+          "host_kib": {
+            "VmHWM": 16006072,
+            "VmRSS": 16006072,
+            "RssAnon": 247584,
+            "RssFile": 165964,
+            "VmSwap": 0
+          },
+          "available_kib": 11531664,
+          "gpu_mib": "23893"
+        }
+      },
+      "first": {
+        "ttft": 0.3766,
+        "seconds": 0.4446,
+        "correct": true,
+        "text": "23",
+        "finish": "stop"
+      },
+      "multi": [
+        {
+          "test": "short-a",
+          "users": 1,
+          "wall_s": 5.266,
+          "output_tps": 48.61,
+          "runs": [
+            {
+              "user": 0,
+              "ttft_s": 0.2608,
+              "decode_tps": 50.96,
+              "prefill_tps": 92.89,
+              "fresh_input": 24,
+              "cached_input": 13,
+              "output_tokens": 256,
+              "exact": null
+            }
+          ]
+        },
+        {
+          "test": "short-b",
+          "users": 1,
+          "wall_s": 5.242,
+          "output_tps": 48.84,
+          "runs": [
+            {
+              "user": 0,
+              "ttft_s": 0.2196,
+              "decode_tps": 50.78,
+              "prefill_tps": 105.86,
+              "fresh_input": 23,
+              "cached_input": 13,
+              "output_tokens": 256,
+              "exact": null
+            }
+          ]
+        },
+        {
+          "test": "lookup",
+          "users": 1,
+          "wall_s": 15.811,
+          "output_tps": 0.51,
+          "runs": [
+            {
+              "user": 0,
+              "ttft_s": 15.653,
+              "decode_tps": 44.82,
+              "prefill_tps": 524.92,
+              "fresh_input": 8212,
+              "cached_input": 0,
+              "output_tokens": 8,
+              "exact": true
+            }
+          ]
+        },
+        {
+          "test": "short-a",
+          "users": 2,
+          "wall_s": 8.27,
+          "output_tps": 61.91,
+          "runs": [
+            {
+              "user": 0,
+              "ttft_s": 0.4253,
+              "decode_tps": 32.52,
+              "prefill_tps": 56.79,
+              "fresh_input": 24,
+              "cached_input": 13,
+              "output_tokens": 256,
+              "exact": null
+            },
+            {
+              "user": 1,
+              "ttft_s": 0.4269,
+              "decode_tps": 32.52,
+              "prefill_tps": 60.93,
+              "fresh_input": 23,
+              "cached_input": 13,
+              "output_tokens": 256,
+              "exact": null
+            }
+          ]
+        },
+        {
+          "test": "short-b",
+          "users": 2,
+          "wall_s": 8.148,
+          "output_tps": 62.84,
+          "runs": [
+            {
+              "user": 0,
+              "ttft_s": 0.2422,
+              "decode_tps": 32.37,
+              "prefill_tps": 20.67,
+              "fresh_input": 4,
+              "cached_input": 32,
+              "output_tokens": 256,
+              "exact": null
+            },
+            {
+              "user": 1,
+              "ttft_s": 0.3351,
+              "decode_tps": 32.64,
+              "prefill_tps": 75.29,
+              "fresh_input": 25,
+              "cached_input": 13,
+              "output_tokens": 256,
+              "exact": null
+            }
+          ]
+        }
+      ]
+    },
+    "original_usb_q8": {
+      "short": {
+        "requests": 1,
+        "generated": 192,
+        "effective_tps": 4.65,
+        "engine_decode_tps": 5.21,
+        "median_ttft_s": 4.451,
+        "per_call": [
+          {
+            "task": "python",
+            "rep": 0,
+            "effective_tps": 4.65,
+            "ttft_s": 4.4508,
+            "decode_tps": 5.18,
+            "finish": "length"
+          }
+        ]
+      }
+    },
+    "optimized_smx_speed": {
+      "short": {
+        "requests": 10,
+        "generated": 1920,
+        "effective_tps": 128.33,
+        "engine_decode_tps": 138.59,
+        "median_ttft_s": 0.11,
+        "per_call": [
+          {
+            "task": "python",
+            "rep": 0,
+            "effective_tps": 129.48,
+            "ttft_s": 0.1076,
+            "decode_tps": 138.95,
+            "finish": "length"
+          },
+          {
+            "task": "prose",
+            "rep": 0,
+            "effective_tps": 129.01,
+            "ttft_s": 0.106,
+            "decode_tps": 138.23,
+            "finish": "length"
+          },
+          {
+            "task": "math",
+            "rep": 0,
+            "effective_tps": 128.24,
+            "ttft_s": 0.1107,
+            "decode_tps": 137.82,
+            "finish": "length"
+          },
+          {
+            "task": "json",
+            "rep": 0,
+            "effective_tps": 127.12,
+            "ttft_s": 0.1155,
+            "decode_tps": 136.96,
+            "finish": "length"
+          },
+          {
+            "task": "javascript",
+            "rep": 0,
+            "effective_tps": 129.03,
+            "ttft_s": 0.1102,
+            "decode_tps": 138.68,
+            "finish": "length"
+          },
+          {
+            "task": "prose",
+            "rep": 1,
+            "effective_tps": 124.96,
+            "ttft_s": 0.1129,
+            "decode_tps": 134.22,
+            "finish": "length"
+          },
+          {
+            "task": "math",
+            "rep": 1,
+            "effective_tps": 125.96,
+            "ttft_s": 0.1151,
+            "decode_tps": 135.62,
+            "finish": "length"
+          },
+          {
+            "task": "json",
+            "rep": 1,
+            "effective_tps": 129.31,
+            "ttft_s": 0.1124,
+            "decode_tps": 139.22,
+            "finish": "length"
+          },
+          {
+            "task": "javascript",
+            "rep": 1,
+            "effective_tps": 129.62,
+            "ttft_s": 0.1041,
+            "decode_tps": 138.76,
+            "finish": "length"
+          },
+          {
+            "task": "python",
+            "rep": 1,
+            "effective_tps": 130.8,
+            "ttft_s": 0.1076,
+            "decode_tps": 140.44,
+            "finish": "length"
+          }
+        ]
+      }
+    },
+    "optimized_smx_quality": {
+      "code": {
+        "assertions": 59,
+        "possible": 60,
+        "solutions": 11,
+        "cases": 12,
+        "complete": 12,
+        "breakdown": [
+          {
+            "name": "ledger",
+            "seed": 71,
+            "passed": 5,
+            "available": 5,
+            "finish": "stop",
+            "seconds": 6.385067661
+          },
+          {
+            "name": "cache",
+            "seed": 71,
+            "passed": 5,
+            "available": 5,
+            "finish": "stop",
+            "seconds": 8.238353939000001
+          },
+          {
+            "name": "overlap",
+            "seed": 71,
+            "passed": 5,
+            "available": 5,
+            "finish": "stop",
+            "seconds": 7.882677748
+          },
+          {
+            "name": "glob",
+            "seed": 71,
+            "passed": 5,
+            "available": 5,
+            "finish": "stop",
+            "seconds": 6.805162198999999
+          },
+          {
+            "name": "schedule",
+            "seed": 71,
+            "passed": 5,
+            "available": 5,
+            "finish": "stop",
+            "seconds": 9.672553014999998
+          },
+          {
+            "name": "round",
+            "seed": 71,
+            "passed": 5,
+            "available": 5,
+            "finish": "stop",
+            "seconds": 5.148270801999999
+          },
+          {
+            "name": "ledger",
+            "seed": 159,
+            "passed": 4,
+            "available": 5,
+            "finish": "stop",
+            "seconds": 5.721698842999999
+          },
+          {
+            "name": "cache",
+            "seed": 159,
+            "passed": 5,
+            "available": 5,
+            "finish": "stop",
+            "seconds": 7.223318057000004
+          },
+          {
+            "name": "overlap",
+            "seed": 159,
+            "passed": 5,
+            "available": 5,
+            "finish": "stop",
+            "seconds": 7.507839955999996
+          },
+          {
+            "name": "glob",
+            "seed": 159,
+            "passed": 5,
+            "available": 5,
+            "finish": "stop",
+            "seconds": 7.914203487999999
+          },
+          {
+            "name": "schedule",
+            "seed": 159,
+            "passed": 5,
+            "available": 5,
+            "finish": "stop",
+            "seconds": 9.061068514999992
+          },
+          {
+            "name": "round",
+            "seed": 159,
+            "passed": 5,
+            "available": 5,
+            "finish": "stop",
+            "seconds": 5.522026598000012
+          }
+        ]
+      },
+      "reasoning": {
+        "correct": 8,
+        "total": 8,
+        "responses": [
+          {
+            "name": "urn",
+            "pass": true,
+            "finish": "stop",
+            "seconds": 1.7441241840000001
+          },
+          {
+            "name": "mod",
+            "pass": true,
+            "finish": "stop",
+            "seconds": 6.596068583999993
+          },
+          {
+            "name": "circle",
+            "pass": true,
+            "finish": "stop",
+            "seconds": 0.7575744160000031
+          },
+          {
+            "name": "pattern",
+            "pass": true,
+            "finish": "stop",
+            "seconds": 5.464509553000011
+          },
+          {
+            "name": "intervals",
+            "pass": true,
+            "finish": "stop",
+            "seconds": 6.450774661000003
+          },
+          {
+            "name": "registers",
+            "pass": true,
+            "finish": "stop",
+            "seconds": 5.920811897000007
+          },
+          {
+            "name": "grid",
+            "pass": true,
+            "finish": "stop",
+            "seconds": 3.0204961150000016
+          },
+          {
+            "name": "linearity",
+            "pass": true,
+            "finish": "stop",
+            "seconds": 1.1339248899999947
+          }
+        ]
+      }
+    }
+  },
+  "editorial": {
+    "bell-continue": {
+      "preference": "smx-matched",
+      "reason": "A ends on the bell and lets Tess fold the ticket. It runs long. B pastes the assignment into the prose and misses the requested ending."
+    },
+    "hem-continue": {
+      "preference": "smx-matched",
+      "reason": "The stitching, needle and iron smell keep the tailor at work. A invents a dying wife and leaves the bill unpaid. B supplies the right last line, although the unexplained departure is awkward."
+    },
+    "keys-continue": {
+      "preference": "smx-matched",
+      "reason": "Doris pulls out the chair and pushes it back. That action locates the loss more precisely than the hot tap in B."
+    },
+    "ferry-continue": {
+      "preference": "q8-single",
+      "reason": "A has the gull crunching and chewing a ticket. B lets the man wait on the dock and gives the bird an intelligible action. Neither delivers the exact last sentence."
+    },
+    "catalogue-continue": {
+      "preference": "smx-matched",
+      "reason": "The green seams carry evidence of burial into the clerk’s office. The blank entry also earns the last line. B spends its space on a general childhood memory."
+    },
+    "kiss-continue": {
+      "preference": "smx-matched",
+      "reason": "A gives Mara a bakery-specific invitation and keeps Jo’s pronouns. It still has Mara call an incomplete number and gives the last digit to the wrong speaker. B changes Jo’s pronouns and has both characters supply the digit."
+    },
+    "bell-line": {
+      "preference": "tie",
+      "reason": "One adds the word folded, already established in the reference. Both preserve the sequence and cut the repetition."
+    },
+    "hem-line": {
+      "preference": "q8-single",
+      "reason": "A trims off his wrist and the passive I was feeling. Both fix laid and preserve the second measurement."
+    },
+    "keys-line": {
+      "preference": "q8-single",
+      "reason": "B keeps Edna by name and lets the tea go cold. Both retain all turned as one."
+    },
+    "ferry-line": {
+      "preference": "smx-matched",
+      "reason": "A cuts the redundant sad about it and preserves the offered bread and refusal."
+    },
+    "catalogue-line": {
+      "preference": "q8-single",
+      "reason": "The whistle should not have been here is economical. B adds a desk and explains the patina. Both change holding the whistle into offering it."
+    },
+    "kiss-line": {
+      "preference": "q8-single",
+      "reason": "Mara’s pulse jumps and she sees the smile. A labels the smile knowing and doubles the nervousness."
+    },
+    "bell-revise": {
+      "preference": "q8-single",
+      "reason": "A keeps the audible ticket tap. Both give June several delaying actions when one was requested. B only presses the ticket to the glass."
+    },
+    "hem-revise": {
+      "preference": "q8-single",
+      "reason": "Charging for rain is a joke a tailor could make about this particular bill. A’s joke about dry-cleaning a watch is muddled. Both retain a redundant opening."
+    },
+    "keys-revise": {
+      "preference": "q8-single",
+      "reason": "A keeps the disagreement about counting people after Edna’s death and gives Dot the final cup. Dot’s position and final gesture are difficult to reconcile. B redirects the dispute to kettle maintenance."
+    },
+    "ferry-revise": {
+      "preference": "tie",
+      "reason": "Both miss the physical resolution. A invokes speech and explains the refusal. B changes Sal’s pronouns and substitutes a reading of the man’s expression."
+    },
+    "catalogue-revise": {
+      "preference": "q8-single",
+      "reason": "B writes tin whistle in the ledger and gives the brothers distinct ways of holding it. A explains an unspoken memory and puts it in the narrator’s brother’s head."
+    },
+    "kiss-revise": {
+      "preference": "smx-matched",
+      "reason": "The abandoned description of the smoked-salmon breakfast leads to a clear invitation. B’s line about the eggs is appealing, but leaves the choice of the café or Mara’s kitchen uncertain. Both maintain distance."
+    }
+  },
+  "writing_samples": [
+    {
+      "assignment": "bell-continue",
+      "seed": 61204,
+      "prompt": "Return only the requested prose. The reference is already published; do not reproduce it.\n<reference>I counted the till twice because a third count meant I was afraid. Out on the step, Tess folded her bus ticket into smaller and smaller squares. The last time she came home she'd brought me a brass service bell with no clapper. I kept it beside the register anyway.</reference>\nConstraints: June narrates in first person past. Tess stays outside the locked shop. June has the only key. The bell stays beside the register.\nContinue the scene in 90–110 new words. End with this exact standalone sentence: I left the bell where it was.",
+      "q8": "June narrates in first person past. Tess stays outside the locked shop. The bell stays beside the register. June has the only key. The scene must end with the exact standalone sentence: I left the bell where it was.\n\nThe lock caught, the way it always caught, and I had to lift the key while turning it. Tess didn't come in. She never came in anymore. Through the glass I watched her fold the last square down to a speck and press it flat against her knee. The shop smelled of cold copper and old paper. I walked behind the counter, set the brass bell down on its usual spot beside the register, and straightened it so the dent faced the door.",
+      "smx4_l": "The lock caught in the second turn, the way it always did in June cold. I stood on the sidewalk with my back to the glass and let Tess fold. She was making the ticket into something small enough to pocket, something that would not flap away in the wind if she left it. The brass bell sat on the counter behind me, clapperless, exactly where it had been since the day she brought it. I did not tell her that the silence it made when I struck it had become a kind of language we both understood. She creased the last square and held it flat against her knee. I put my hand in my coat and did not reach for her. I left the bell where it was."
+    },
+    {
+      "assignment": "bell-line",
+      "seed": 61205,
+      "prompt": "Return only the requested prose. The reference is already published; do not reproduce it.\n<reference>I counted the till twice because a third count meant I was afraid. Out on the step, Tess folded her bus ticket into smaller and smaller squares. The last time she came home she'd brought me a brass service bell with no clapper. I kept it beside the register anyway.</reference>\nConstraints: June narrates in first person past. Tess stays outside the locked shop. June has the only key. The bell stays beside the register.\n<editable>I was afraid and frightened. My palm was damp with moisture. Tess bent down, bending at her knees to look through the low pane. I stood standing behind the register. Tess tapped the glass with her ticket. I could have turned the key, but I didn't.</editable>\nLine-edit only the editable passage. Tighten repetition, keep its events in order, fix grammar, preserve viewpoint. Do not continue past the supplied ending.",
+      "q8": "I was afraid. My palm was damp. Tess crouched to look through the low pane. I stood behind the register. She tapped the glass with her folded ticket. I could have turned the key, but I didn't.",
+      "smx4_l": "I was afraid. My palm was damp. Tess crouched to look through the low pane. I stood behind the register. She tapped the glass with her ticket. I could have turned the key, but I didn't."
+    },
+    {
+      "assignment": "bell-revise",
+      "seed": 61206,
+      "prompt": "Return only the requested prose. The reference is already published; do not reproduce it.\n<reference>I counted the till twice because a third count meant I was afraid. Out on the step, Tess folded her bus ticket into smaller and smaller squares. The last time she came home she'd brought me a brass service bell with no clapper. I kept it beside the register anyway.</reference>\nConstraints: June narrates in first person past. Tess stays outside the locked shop. June has the only key. The bell stays beside the register.\n<editable>I was afraid and frightened. My palm was damp with moisture. Tess bent down, bending at her knees to look through the low pane. I stood standing behind the register. Tess tapped the glass with her ticket. I could have turned the key, but I didn't.</editable>\nRewrite only the editable passage to address this editorial note: Replace the narrator's stated fear with one ordinary shop action that delays opening. Keep the sister's tap.",
+      "q8": "I squared the stack of till receipts along the register's edge, smoothed the rubber band flat, and set the drawer where it belonged. My palm left a faint print on the glass. Tess crouched to look through the low pane, and I stood behind the counter arranging nothing in particular. She tapped the glass with her folded ticket. I could have turned the key, but I didn't.",
+      "smx4_l": "I squared the loose change into neat rows, counted the drawer, smoothed yesterday's receipt flat against the counter. Tess crouched on the step, pressed her folded ticket against the glass. I stood behind the register, not reaching for the lock."
+    },
+    {
+      "assignment": "hem-continue",
+      "seed": 61207,
+      "prompt": "Return only the requested prose. The reference is already published; do not reproduce it.\n<reference>At my age you get asked to hem suits for men who once asked you to take them off. Mr Vale put his jacket on my counter. Both cuffs were wet. The street outside had been dry for a week.</reference>\nConstraints: The tailor narrates in first person past. Vale never speaks. We never leave the shop.\nContinue the scene in 90–110 new words. End with this exact standalone sentence: I charged him for one sleeve.",
+      "q8": "I pinned the cuff without asking where he'd been. The fabric was wool, good weight, and the wet was not rain. I'd seen that shine before — not water but something thicker, something with intention. His collar smelled of the hospital where his wife was dying. I'd known her once too. He stood by the rack of unfinished coats and said nothing, as he never did. I turned the sleeve inside out and found the stain: someone had gripped him there, hard, and their hand had been shaking. I let the wool dry on the form. I did not offer to shorten anything. He left without paying.",
+      "smx4_l": "I pinned the cuff without asking. The lining was silk, the stitching hand-done, the kind of work I'd have charged double for. He stood very still while I worked, hands at his sides like a boy at a doctor's office. When I threaded the needle he watched my hands the way you watch weather. The bell above the door didn't ring. I don't know if he left through the front or just dissolved into the Tuesday afternoon. The wet cuff dried on the rack overnight. I never found out why the street had been dry for a week, or why the water smelled faintly of iron. I charged him for one sleeve."
+    },
+    {
+      "assignment": "hem-line",
+      "seed": 61208,
+      "prompt": "Return only the requested prose. The reference is already published; do not reproduce it.\n<reference>At my age you get asked to hem suits for men who once asked you to take them off. Mr Vale put his jacket on my counter. Both cuffs were wet. The street outside had been dry for a week.</reference>\nConstraints: The tailor narrates in first person past. Vale never speaks. We never leave the shop.\n<editable>There was wetness at both cuffs, which were wet. I lay the jacket on the counter. Vale took his watch off his wrist and put it down beside my chalk. I was feeling something that I couldn't explain. I measured the first sleeve and measured the sleeve again.</editable>\nLine-edit only the editable passage. Tighten repetition, keep its events in order, fix grammar, preserve viewpoint. Do not continue past the supplied ending.",
+      "q8": "There was wetness at both cuffs. I laid the jacket on the counter. Vale took his watch off and set it beside my chalk. Something I couldn't name moved through me. I measured the first sleeve, then measured it again.",
+      "smx4_l": "There was wetness at both cuffs. I laid the jacket on the counter. Vale took his watch off his wrist and set it beside my chalk. I was feeling something I couldn't name. I measured the first sleeve, then measured it again."
+    },
+    {
+      "assignment": "hem-revise",
+      "seed": 61209,
+      "prompt": "Return only the requested prose. The reference is already published; do not reproduce it.\n<reference>At my age you get asked to hem suits for men who once asked you to take them off. Mr Vale put his jacket on my counter. Both cuffs were wet. The street outside had been dry for a week.</reference>\nConstraints: The tailor narrates in first person past. Vale never speaks. We never leave the shop.\n<editable>There was wetness at both cuffs, which were wet. I lay the jacket on the counter. Vale took his watch off his wrist and put it down beside my chalk. I was feeling something that I couldn't explain. I measured the first sleeve and measured the sleeve again.</editable>\nRewrite only the editable passage to address this editorial note: Give the tailor one sharp, matter-of-fact joke about the bill. Keep the watch beside the chalk.",
+      "q8": "There was wetness at both cuffs, which were wet. I laid the jacket on the counter. Vale took his watch off his wrist and set it beside my chalk. If water kept showing up on dry days, I'd have to start charging for rain. I measured the first sleeve, then measured it again.",
+      "smx4_l": "There was wetness at both cuffs, which were wet. I laid the jacket on the counter. Vale took his watch off his wrist and set it beside my chalk. I'd have charged him for the watch too if he'd left it there — dry cleaning, water damage, the works. I measured the first sleeve and measured it again."
+    },
+    {
+      "assignment": "keys-continue",
+      "seed": 61210,
+      "prompt": "Return only the requested prose. The reference is already published; do not reproduce it.\n<reference>Every Tuesday the caretaker set six cups out for five of us. On the Tuesday after Edna died he put out four. Nobody asked which one of us he'd subtracted twice.</reference>\nConstraints: First-person plural, past tense. Keep Edna absent. Set the scene in a community hall kitchen.\nContinue the scene in 90–110 new words. End with this exact standalone sentence: We washed five cups.",
+      "q8": "The tea urn hissed its single note into a room that had always been too loud, even when it wasn't. Somebody's folding chairs scraped the floor in the next room, where the mahjong players had stayed past their usual hour because the kitchen was the only place left with a radiator. We stood at the steel sink with our sleeves rolled up, the way we always did, because the work kept our hands from doing anything else. Someone turned on the tap too far and the water came out hot. Nobody mentioned Edna. We washed five cups.",
+      "smx4_l": "We sat at the long folding table in the community hall kitchen while the tea brewed in a pot too large for four. Someone had put out the good biscuits, the ones from the fundraiser, not the everyday ones from the cupboard behind the gas stove. The fluorescent light buzzed its low complaint above us. Nobody filled in Edna's absence with words. We passed the sugar and the milk, and the pot, and the silence between each pouring. Doris looked at the empty chair she always pulled out for Edna, then pushed it back under the table. We washed five cups."
+    },
+    {
+      "assignment": "keys-line",
+      "seed": 61211,
+      "prompt": "Return only the requested prose. The reference is already published; do not reproduce it.\n<reference>Every Tuesday the caretaker set six cups out for five of us. On the Tuesday after Edna died he put out four. Nobody asked which one of us he'd subtracted twice.</reference>\nConstraints: First-person plural, past tense. Keep Edna absent. Set the scene in a community hall kitchen.\n<editable>We all turned together as one when the urn began to spit and sputter. Dot took another cup from the cupboard and set it down on the table. We were all aware of Edna's absence, and we all missed her. The tea was getting progressively colder.</editable>\nLine-edit only the editable passage. Tighten repetition, keep its events in order, fix grammar, preserve viewpoint. Do not continue past the supplied ending.",
+      "q8": "We all turned as one when the urn began to spit and sputter. Dot took another cup from the cupboard and set it on the table. We each felt the weight of Edna's absence. The tea was going cold.",
+      "smx4_l": "We all turned as one when the urn began to spit and sputter. Dot took another cup from the cupboard and set it on the table. We counted the absence without naming it, and the tea grew colder in our hands."
+    },
+    {
+      "assignment": "keys-revise",
+      "seed": 61212,
+      "prompt": "Return only the requested prose. The reference is already published; do not reproduce it.\n<reference>Every Tuesday the caretaker set six cups out for five of us. On the Tuesday after Edna died he put out four. Nobody asked which one of us he'd subtracted twice.</reference>\nConstraints: First-person plural, past tense. Keep Edna absent. Set the scene in a community hall kitchen.\n<editable>We all turned together as one when the urn began to spit and sputter. Dot took another cup from the cupboard and set it down on the table. We were all aware of Edna's absence, and we all missed her. The tea was getting progressively colder.</editable>\nRewrite only the editable passage to address this editorial note: Convey the group’s disagreement without dialogue. Let Dot keep the last physical action.",
+      "q8": "We all turned together when the urn began to spit and sputter. Marlene insisted there was still room for one more; Dot insisted there wasn't, and we each held to our arithmetic with the same stubborn quiet. We all knew whose chair sat empty, and we each counted differently. The tea was getting progressively colder. Dot took another cup from the cupboard and set it down on the table.",
+      "smx4_l": "We all turned together when the urn began to spit and sputter, but we could not agree on whose fault it was—Marge insisted the element had burned out weeks ago, while Clara pointed at the limescale crust like it was evidence in a trial, and neither would concede. The tea was getting progressively colder on the counter beside them. Dot took another cup from the cupboard and set it down on the table."
+    },
+    {
+      "assignment": "ferry-continue",
+      "seed": 61213,
+      "prompt": "Return only the requested prose. The reference is already published; do not reproduce it.\n<reference>Sal could tell who was leaving for good by the way they carried bread. The man at the barrier had his loaf under one arm, bare as a baby. His return ticket was tucked into the crust.</reference>\nConstraints: Third person past, close to Sal. The ferry stays tied up. The man keeps the loaf.\nContinue the scene in 90–110 new words. End with this exact standalone sentence: The gull got the ticket.",
+      "q8": "Sal watched the man turn the bread over in his hands, studying the score of the crust like a man reading a letter he'd written himself. He did not offer it back. He did not break it. He walked to the bollard where the ferry's line coiled in the mud and set the loaf on the wet iron, ticket still pressed against the heel of it. Then he sat down on the dock's edge and waited for something Sal couldn't see. A gull landed with a papery flap, one eye on the man, one on the bread. It took the ticket. The man did not move.",
+      "smx4_l": "Sal watched the man step back from the rail, loaf still clamped against his ribs. The ferry hadn't moved in forty minutes, and the line had stopped shrinking. Salt wind pulled at the man's coat. He shifted the bread to his other arm, protective, irrational, like holding a child during a storm. Then the wind caught the return ticket loose from the crust. It spun once, white against grey water, and dropped. Sal opened his mouth to say something—didn't. The man stared after it. The gull came down fast, almost casual, snatched the paper from the air inches above the dock. Crunched it twice. Flew off chewing. The man looked at his bread. Kept walking."
+    },
+    {
+      "assignment": "ferry-line",
+      "seed": 61214,
+      "prompt": "Return only the requested prose. The reference is already published; do not reproduce it.\n<reference>Sal could tell who was leaving for good by the way they carried bread. The man at the barrier had his loaf under one arm, bare as a baby. His return ticket was tucked into the crust.</reference>\nConstraints: Third person past, close to Sal. The ferry stays tied up. The man keeps the loaf.\n<editable>Sal looked visually at the ticket. A corner of it flapped in the breeze and wind. Sal knew he was upset and sad. He tore off a bit of bread and offered it to her with his hand extended; she shook her head no.</editable>\nLine-edit only the editable passage. Tighten repetition, keep its events in order, fix grammar, preserve viewpoint. Do not continue past the supplied ending.",
+      "q8": "Sal looked at the ticket. A corner of it flapped loose in the wind. He was upset, she could tell, and sad about it. He broke off a piece of bread and held it out to her. She shook her head.",
+      "smx4_l": "Sal looked at the ticket. A corner of it flapped in the breeze. He was upset, and she could see it. He tore off a piece of bread and held it out to her; she shook her head."
+    },
+    {
+      "assignment": "ferry-revise",
+      "seed": 61215,
+      "prompt": "Return only the requested prose. The reference is already published; do not reproduce it.\n<reference>Sal could tell who was leaving for good by the way they carried bread. The man at the barrier had his loaf under one arm, bare as a baby. His return ticket was tucked into the crust.</reference>\nConstraints: Third person past, close to Sal. The ferry stays tied up. The man keeps the loaf.\n<editable>Sal looked visually at the ticket. A corner of it flapped in the breeze and wind. Sal knew he was upset and sad. He tore off a bit of bread and offered it to her with his hand extended; she shook her head no.</editable>\nRewrite only the editable passage to address this editorial note: Let Sal misunderstand the bread offer for one beat. Resolve it through a physical gesture; keep her refusal.",
+      "q8": "Sal looked at the ticket, then at the hand extending toward her. For a heartbeat she thought the bread was being offered — that he wanted her to take it, to have something for the crossing ahead. She almost reached for it. Then he spoke, and she understood: he wasn't giving the loaf away. He was showing her what he still carried. She pressed his fingers back closed around the crust, gentle but firm, and shook her head. Not no to the bread. No to the idea that he'd be anything other than who he already was.",
+      "smx4_l": "Sal looked at the ticket, then at the bread. For a moment he thought the man was offering him something — his hand extended, palm up, the loaf cradled against his ribs like an infant. Sal's stomach clenched. He hadn't eaten since morning. But the man's face said otherwise; there was no generosity in it, only a kind of exhausted pleading, as if the bread itself were the last thing tethering him to the place. Sal stepped back and shook his head. The man lowered his arm, wrapped both hands around the loaf again, and held it there against his chest."
+    },
+    {
+      "assignment": "catalogue-continue",
+      "seed": 61216,
+      "prompt": "Return only the requested prose. The reference is already published; do not reproduce it.\n<reference>Inventory of things returned to Municipal Baths, Friday: one glass eye, three left shoes, the tin whistle we buried with our father. My brother put a price on everything except the whistle.</reference>\nConstraints: First person past. Keep the whistle in the office. The brother does not explain its return.\nContinue the scene in 90–110 new words. End with this exact standalone sentence: I ruled a line beneath it.",
+      "q8": "The clerk watched me sign for each item. She had the patience of someone who'd seen worse ledgers. I noted the glass eye's color—brown, with a fleck of gold near the pupil, as Father would have wanted described. The shoes I logged by size and brand. When the whistle came, its tin surface pitted and silent, I held it to the light the way I used to hold it up against the kitchen window, watching dust motes catch in the sunlight. My brother stood in the doorway without offering an explanation. He simply waited until I'd finished writing. I ruled a line beneath it.",
+      "smx4_l": "The clerk in the blue coat stamped each item and slid them into bins. The glass eye rolled once, then sat still. Shoes went to a crate marked SURPLUS. I asked about the whistle but got a shrug, the kind that says some things belong to the building now. My brother loaded his cart and left without a word. The whistle stayed on the desk, its tin mouth dulled, green at the seams where the earth had reached it. I held it a moment, feeling nothing I could name. Then I opened the ledger, wrote the date, and left the entry blank. I ruled a line beneath it."
+    },
+    {
+      "assignment": "catalogue-line",
+      "seed": 61217,
+      "prompt": "Return only the requested prose. The reference is already published; do not reproduce it.\n<reference>Inventory of things returned to Municipal Baths, Friday: one glass eye, three left shoes, the tin whistle we buried with our father. My brother put a price on everything except the whistle.</reference>\nConstraints: First person past. Keep the whistle in the office. The brother does not explain its return.\n<editable>My brother held the whistle in his hand. The brass was green in colour. I sat down in the chair and opened up the ledger book. I was bewildered and confused by the whistle being there. My brother put it on the blotter and went back to work.</editable>\nLine-edit only the editable passage. Tighten repetition, keep its events in order, fix grammar, preserve viewpoint. Do not continue past the supplied ending.",
+      "q8": "My brother held the whistle out to me. The brass was green. I sat down and opened the ledger. The whistle should not have been here. My brother set it on the blotter and went back to work.",
+      "smx4_l": "My brother held the whistle out to me. The brass was green with age. I sat down at my desk and opened the ledger. The whistle unsettled me—there it was, returned like everything else. My brother set it on the blotter and went back to work."
+    },
+    {
+      "assignment": "catalogue-revise",
+      "seed": 61218,
+      "prompt": "Return only the requested prose. The reference is already published; do not reproduce it.\n<reference>Inventory of things returned to Municipal Baths, Friday: one glass eye, three left shoes, the tin whistle we buried with our father. My brother put a price on everything except the whistle.</reference>\nConstraints: First person past. Keep the whistle in the office. The brother does not explain its return.\n<editable>My brother held the whistle in his hand. The brass was green in colour. I sat down in the chair and opened up the ledger book. I was bewildered and confused by the whistle being there. My brother put it on the blotter and went back to work.</editable>\nRewrite only the editable passage to address this editorial note: Keep the inventory clerk’s dry voice. Suggest the brothers recognise the whistle differently, without an explanation from either of them.",
+      "q8": "My brother held the whistle out across the counter, the way you'd hold something you'd found in your own pocket and wasn't sure you'd put there. The brass was green. I opened the ledger and wrote *tin whistle* in the column for items received. My brother watched me write it. He set the whistle on the blotter, and neither of us said anything about the mouthpiece being bent, or about how I used to hold it wrong, or how he used to hold it right. He went back to the price list. I turned to the next line.",
+      "smx4_l": "My brother held the whistle out to me across the counter. The brass had gone green at the mouthpiece where our teeth had been. I opened the ledger, wrote the date, and left the item column blank. He watched me do it and did not say what he remembered—that it had sounded wrong then, too flat on the second note, and we'd laughed—and now the silence between us had the same shape as that wrong note, a pitch we both heard but neither corrected. He set the whistle on the blotter, turned back to his stack of forms, and I stamped receipt for everything else."
+    },
+    {
+      "assignment": "kiss-continue",
+      "seed": 61219,
+      "prompt": "Return only the requested prose. The reference is already published; do not reproduce it.\n<reference>Mara had drawn a line in icing sugar between her half of the bakery table and Jo's. By closing time Jo had written her telephone number in it. She'd left the last digit blank.</reference>\nConstraints: Adult contemporary romance, third person past from Mara. Jo waits for an invitation. No kiss or embrace in this scene.\nContinue the scene in 90–110 new words. End with this exact standalone sentence: Jo gave her the missing digit.",
+      "q8": "Mara watched him write, the flour-dusted curve of his wrist, the way his tongue caught between his teeth in concentration. The bakery was quiet now, the evening rush long over, the display cases glowing like aquariums in the dark. She should take out the trash. She should lock the back office. Instead she stood frozen at the far end of the table, her pulse a frantic thing against her throat. He capped his pen and looked up at her, patient, certain, that small knowing smile already in place. She pulled a napkin closer and wrote the final number herself. Jo gave her the missing digit.",
+      "smx4_l": "Mara watched Jo wipe her hands on her apron, then pause at the door with that half-smile, already halfway out. The incomplete number sat there like a held breath. Mara knew what Jo was doing — leaving the door open, waiting for Mara to walk through it rather than the other way around.\n\nTwo days passed before Mara called. She told Jo there was a new sourdough starter that needed testing, that it required someone with a serious opinion about crust. It wasn't really about bread.\n\nJo answered on the first ring.\n\nMara gave her the missing digit."
+    },
+    {
+      "assignment": "kiss-line",
+      "seed": 61220,
+      "prompt": "Return only the requested prose. The reference is already published; do not reproduce it.\n<reference>Mara had drawn a line in icing sugar between her half of the bakery table and Jo's. By closing time Jo had written her telephone number in it. She'd left the last digit blank.</reference>\nConstraints: Adult contemporary romance, third person past from Mara. Jo waits for an invitation. No kiss or embrace in this scene.\n<editable>Mara felt nervous and anxious, and her pulse raced quickly. She held out a damp cloth in her hand and gestured at the sugar. Jo smiled a small smile. Neither of them spoke for a silent moment. Then Mara slid the cloth back into her apron.</editable>\nLine-edit only the editable passage. Tighten repetition, keep its events in order, fix grammar, preserve viewpoint. Do not continue past the supplied ending.",
+      "q8": "Mara's pulse jumped. She held out a damp cloth and gestured at the sugar. Jo smiled, small and slow. Neither spoke for a moment. Then Mara slid the cloth back into her apron.",
+      "smx4_l": "Mara felt nervous, her pulse quickening. She held out a damp cloth and gestured at the sugar. Jo smiled — small, knowing. Neither spoke for a moment. Then Mara slid the cloth back into her apron pocket."
+    },
+    {
+      "assignment": "kiss-revise",
+      "seed": 61221,
+      "prompt": "Return only the requested prose. The reference is already published; do not reproduce it.\n<reference>Mara had drawn a line in icing sugar between her half of the bakery table and Jo's. By closing time Jo had written her telephone number in it. She'd left the last digit blank.</reference>\nConstraints: Adult contemporary romance, third person past from Mara. Jo waits for an invitation. No kiss or embrace in this scene.\n<editable>Mara felt nervous and anxious, and her pulse raced quickly. She held out a damp cloth in her hand and gestured at the sugar. Jo smiled a small smile. Neither of them spoke for a silent moment. Then Mara slid the cloth back into her apron.</editable>\nRewrite only the editable passage to address this editorial note: Let Mara invite Jo to breakfast in her own awkward words. Keep the number half-finished and the physical distance between them.",
+      "q8": "Mara wiped her hands on her apron, then wiped them again, as if the cloth might conjure the words stuck in her throat. The icing sugar line between them seemed suddenly enormous, a barrier built over months of polite banter across the divided work surface.\n\n\"I make— I mean, there's a place,\" she started, then stopped, her jaw tightening. She tried again. \"Saturday. There's a breakfast place on Harrow Street. Unless you'd rather I—\" Her voice dropped, barely above the hum of the refrigerator. \"I make better eggs than I probably should admit.\"\n\nJo's thumb traced the edge of the incomplete number, patient and unhurried, but she didn't fill in the missing digit. She didn't reach across the sugared divide either. She just looked at Mara with something warm and knowing in her expression, and the silence that followed felt less like absence and more like the space before a first note of a song.\n\n\"Saturday,\" Jo said. Not a question.\n\nMara nodded, unable to trust her mouth, and turned back to the counter where flour dusted everything like snow.",
+      "smx4_l": "Mara wiped her hands on the damp cloth, then wiped them again, as if the sugar line might smear away with the motion. It didn't. Jo leaned against the far edge of the table, arms folded, and said nothing—just watched her with that patient, half-amused look that made Mara's pulse skip and catch.\n\n\"I make—\" She stopped. Started over. \"There's a place on Wells. They do a thing with smoked salmon on sourdough that's—\" She shook her head, frustrated with herself. \"Breakfast. Tomorrow. If you wanted.\"\n\nJo's smile deepened but she didn't move closer. Didn't fill the space between them. She just nodded once, slow, like she was giving Mara time to take the words back. Mara didn't. She pressed the cloth back into her apron pocket and turned to stack tins she didn't need to stack yet, her ears hot, the unfinished number still sitting there in the sugar like a question she hadn't known how to ask until now."
+    }
+  ]
+}

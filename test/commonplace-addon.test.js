@@ -8,6 +8,8 @@ import {COMMONPLACE_SOURCE,commonplaceAddonDir,commonplaceInstalled,findCommonpl
 import {createCommonplaceTool,commonplaceEnabled} from '../src/commonplace.js';
 import {ADDONS} from '../src/addons.js';
 
+const supportedRuntime = {platform:'linux', nodeVersion:'22.0.0'};
+
 function fixture(t){
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'bantam-commonplace-addon-'));
   t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
@@ -55,7 +57,7 @@ test('the process runner captures command output and propagates failure',async()
 
 test('fresh install pins code, installs CPU dependencies, verifies the pack and configures access without enabling it',async t=>{
   const {env}=fixture(t),calls=[],logs=[];
-  const result=await installCommonplace({env,run:runner(calls),log:s=>logs.push(s),platform:'linux',nodeVersion:'22.0.0'});
+  const result=await installCommonplace({...supportedRuntime,env,run:runner(calls),log:s=>logs.push(s)});
   assert.equal(result.reused,false);assert.equal(commonplaceInstalled(env).installed,true);
   assert.equal(commonplaceEnabled(undefined,env),false);
   const settings=JSON.parse(fs.readFileSync(env.COMMONPLACE_CONFIG));
@@ -78,7 +80,7 @@ test('existing configured checkout is reused with zero subprocesses, credential 
   const {dir,env}=fixture(t),root=path.join(dir,'existing/Commonplace');ready(root);
   const saved=JSON.stringify({url:'http://127.0.0.1:18486',tokenFile:path.join(root,'.commonplace/token'),captureJobs:false});
   write(env.COMMONPLACE_CONFIG,saved);
-  const result=await installCommonplace({env,run:()=>assert.fail('No download or installation allowed'),platform:'linux',nodeVersion:'22.0.0'});
+  const result=await installCommonplace({...supportedRuntime,env,run:()=>assert.fail('No download or installation allowed')});
   assert.equal(result.root,root);assert.equal(result.reused,true);
   assert.equal(fs.readFileSync(env.COMMONPLACE_CONFIG,'utf8'),saved);
   assert.equal(fs.readFileSync(path.join(root,'.commonplace/store/memory.sqlite'),'utf8'),'PRIVATE-NOTE-PRESERVE');
@@ -86,7 +88,7 @@ test('existing configured checkout is reused with zero subprocesses, credential 
 
 test('a source-identity mismatch stops before npm/pip or connection writes',async t=>{
   const {env}=fixture(t),calls=[];
-  await assert.rejects(installCommonplace({env,run:runner(calls,{commit:'0'.repeat(40)}),log(){}}),/pinned identity/);
+  await assert.rejects(installCommonplace({...supportedRuntime,env,run:runner(calls,{commit:'0'.repeat(40)}),log(){}}),/pinned identity/);
   assert.ok(!calls.some(c=>c.file==='npm'||c.args.includes('pip')));
   assert.equal(fs.existsSync(env.COMMONPLACE_CONFIG),false);
   assert.equal(fs.existsSync(path.join(commonplaceAddonDir(env),'.install.lock')),false);
@@ -95,11 +97,11 @@ test('a source-identity mismatch stops before npm/pip or connection writes',asyn
 
 test('dependency failure leaves a retryable pinned checkout and no new connection settings',async t=>{
   const {env}=fixture(t),calls=[];
-  await assert.rejects(installCommonplace({env,run:runner(calls,{fail:c=>c.file==='npm'}),log(){}}),/Fixture step failed/);
+  await assert.rejects(installCommonplace({...supportedRuntime,env,run:runner(calls,{fail:c=>c.file==='npm'}),log(){}}),/Fixture step failed/);
   assert.equal(fs.existsSync(env.COMMONPLACE_CONFIG),false);
   assert.equal(fs.existsSync(path.join(commonplaceAddonDir(env),'.install.lock')),false);
   const resumed=[];
-  const result=await installCommonplace({env,run:runner(resumed),log(){}});
+  const result=await installCommonplace({...supportedRuntime,env,run:runner(resumed),log(){}});
   assert.equal(result.reused,false);assert.ok(!resumed.some(c=>c.args[0]==='clone'));
   assert.equal(commonplaceInstalled(env).installed,true);
 });
@@ -109,7 +111,7 @@ test('a verified existing pack and existing writable store are not downloaded or
   write(path.join(root,'.commonplace/config.json'),'{}');
   write(path.join(root,'.commonplace/store/memory.sqlite'),'PRIVATE-NOTE-PRESERVE');
   const pack=path.join(commonplaceAddonDir(env),'Commonplace-Knowledge');write(path.join(pack,'manifest.json'),'{}');
-  const calls=[];await installCommonplace({env,run:runner(calls),log(){}});
+  const calls=[];await installCommonplace({...supportedRuntime,env,run:runner(calls),log(){}});
   assert.ok(calls.some(c=>c.args.includes('--verify-only')));
   assert.ok(!calls.some(c=>c.args[0]==='scripts/download_pack.py'));
   assert.ok(!calls.some(c=>c.args[0]==='scripts/prepare_store.py'&&!c.args.includes('--verify-only')));
@@ -119,21 +121,21 @@ test('a verified existing pack and existing writable store are not downloaded or
 test('an interrupted managed pack download resumes; an invalid supplied pack is left alone',async t=>{
   const {dir,env}=fixture(t),pack=path.join(commonplaceAddonDir(env),'Commonplace-Knowledge');
   write(path.join(pack,'manifest.json'),'{}');const calls=[];
-  await installCommonplace({env,run:runner(calls,{fail:c=>c.args.includes('--verify-only')}),log(){}});
+  await installCommonplace({...supportedRuntime,env,run:runner(calls,{fail:c=>c.args.includes('--verify-only')}),log(){}});
   assert.ok(calls.some(c=>c.args[0]==='scripts/download_pack.py'));
   const other={...env,COMMONPLACE_CONFIG:path.join(dir,'other.json'),BANTAM_ADDONS_DIR:path.join(dir,'other-addons'),BANTAM_COMMONPLACE_PACK:pack};
   const invalid=[];
-  await assert.rejects(installCommonplace({env:other,run:runner(invalid,{fail:c=>c.args.includes('--verify-only')}),log(){}}),/supplied knowledge pack/);
+  await assert.rejects(installCommonplace({...supportedRuntime,env:other,run:runner(invalid,{fail:c=>c.args.includes('--verify-only')}),log(){}}),/supplied knowledge pack/);
   assert.ok(!invalid.some(c=>c.args[0]==='scripts/download_pack.py'));
 });
 
 test('platform, Python and concurrent-install errors do not enable or configure the add-on',async t=>{
   const {env}=fixture(t);
-  await assert.rejects(installCommonplace({env,platform:'win32'}),/supports Linux/);
-  await assert.rejects(installCommonplace({env,nodeVersion:'20.0.0'}),/Node.js 22/);
-  await assert.rejects(installCommonplace({env,run:async()=>{throw new Error('Missing executable');}}),/Python 3.12/);
+  await assert.rejects(installCommonplace({...supportedRuntime,env,platform:'win32'}),/supports Linux/);
+  await assert.rejects(installCommonplace({...supportedRuntime,env,nodeVersion:'20.0.0'}),/Node.js 22/);
+  await assert.rejects(installCommonplace({...supportedRuntime,env,run:async()=>{throw new Error('Missing executable');}}),/Python 3.12/);
   write(path.join(commonplaceAddonDir(env),'.install.lock'),'999999\n');
-  await assert.rejects(installCommonplace({env,run:async()=>''}),/Another Commonplace installation/);
+  await assert.rejects(installCommonplace({...supportedRuntime,env,run:async()=>''}),/Another Commonplace installation/);
   assert.equal(fs.existsSync(env.COMMONPLACE_CONFIG),false);
   assert.equal(commonplaceEnabled(undefined,env),false);
 });

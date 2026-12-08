@@ -447,7 +447,11 @@ export async function runPlan(steps, worker, options = {}) {
     }
   }
   const pool = new KeyedTaskPool(options);
-  const work = steps.map((step) => pool.run(step.key, () => worker(step.payload, step.key)));
+  const firstByKey = new Map();
+  const work = steps.map((step) => {
+    if (!firstByKey.has(step.key)) firstByKey.set(step.key, pool.run(step.key, () => worker(step.payload, step.key)));
+    return firstByKey.get(step.key);
+  });
   const results = await Promise.all(work.map((promise, index) => promise.then(
     (value) => ({ key: steps[index].key, status: "fulfilled", value }),
     (reason) => ({ key: steps[index].key, status: "rejected", reason }),

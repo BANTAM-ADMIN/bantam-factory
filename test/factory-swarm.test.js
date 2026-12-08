@@ -1300,3 +1300,76 @@ test("the planner corrects an example that observes a known-good module before i
   assert.equal(calls,2);
   assert.equal(plan.modules[0].handoffExample,examples[1]);
 });
+
+test("reconcile transfers verified files, rechecks dependent originals, and preserves the preferred passing candidate", async t => {
+  const fx = fixture(t);
+  const base = path.join(fx.root, "base"), peer = path.join(fx.root, "peer");
+  for (const [dir, alpha, beta, join] of [[base, "bad", "base-b", "base-j"], [peer, "good", "bad", "peer-j"]]) {
+    fs.mkdirSync(dir);
+    for (const [id, source] of Object.entries({alpha, beta, join})) fs.writeFileSync(path.join(dir, id + ".mjs"), source);
+  }
+  const verifier = async (dir, _, __, options) => {
+    const id = checkName(options);
+    const value = name => fs.readFileSync(path.join(dir, name + ".mjs"), "utf8");
+    if (id === "alpha" || id === "beta") return value(id) === "bad" ? failed : passed;
+    if (id === "join") return value("alpha") === "good" ? passed : failed;
+    return value("alpha") === "good" && value("beta") === "base-b" ? passed : failed;
+  };
+  let output = "";
+  const run = (first, second, dest) => runFactoryCommand(["factory", "swarm", "reconcile", "plan.json", first, second, "--output", dest, "--json"],
+    {cwd:fx.root, env:{}, verifier, stdout:{write:v=>{output=v;}}, stderr:{write:v=>{output=v;}}});
+  assert.equal(await run(base, peer, "review"), 0);
+  const result = JSON.parse(output);
+  assert.equal(result.strategy, "mixed");
+  assert.deepEqual(result.adopted, ["alpha"]);
+  assert.equal(result.checks.base.owners.join.check.pass, false);
+  assert.equal(result.checks.mixed.owners.join.check.pass, true);
+  assert.equal(fs.readFileSync(path.join(result.candidate, "join.mjs"), "utf8"), "base-j");
+  assert.equal(fs.readFileSync(path.join(base, "alpha.mjs"), "utf8"), "bad");
+  assert.equal(result.hashes.alpha, createHash("sha256").update("good").digest("hex"));
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(fx.root, "review/result.json"))), result);
+  assert.equal(await run(result.candidate, peer, "review-2"), 0);
+  assert.equal(JSON.parse(output).strategy, "base");
+  assert.deepEqual(Object.keys(JSON.parse(output).checks), ["base"]);
+  assert.equal(await run(base, peer, "review"), 2);
+  assert.match(output, /already exists/);
+  assert.equal(await run(base, peer, path.join(base, "nested")), 2);
+  fs.symlinkSync(path.join(peer, "alpha.mjs"), path.join(peer, "extra.mjs"));
+  assert.equal(await run(base, peer, "invalid"), 2);
+});
+
+test("reconcile holds an incompatible combination and uses a complete peer only after release passes", async t => {
+  const fx = fixture(t);
+  fx.modules[0].handoffExample = 'assert.ok(api.value);';
+  fx.savePlan();
+  for (const dir of ["base", "peer"]) {
+    fs.mkdirSync(path.join(fx.root, dir));
+    for (const m of fx.modules) fs.writeFileSync(path.join(fx.root, dir, m.id + ".mjs"), dir);
+  }
+  let allowPeer = false, interrupted = false;
+  const verifier = async (dir, _, __, options) => {
+    const id = checkName(options);
+    if (interrupted) return {status:"infrastructure",pass:false,detail:"Docker unavailable"};
+    const get = name => fs.readFileSync(path.join(dir, name + ".mjs"), "utf8");
+    if (id.includes('public handoff for alpha')) return get("alpha") === "peer" ? passed : failed;
+    if (id === "hidden final sentinel") return allowPeer && get("join") === "peer" ? passed : failed;
+    return passed;
+  };
+  let text = "";
+  const execute = dest => runFactoryCommand(["factory","swarm","reconcile","plan.json","base","peer","--output",dest,"--json"],
+    {cwd:fx.root,env:{},verifier,stdout:{write:v=>{text=v;}},stderr:{write:v=>{text=v;}}});
+  assert.equal(await execute("held"), 1);
+  const held = JSON.parse(text);
+  assert.equal(held.candidate, null);
+  assert.equal(held.checks.base.owners.alpha.handoff.pass, false);
+  assert.equal(held.checks.mixed.release.pass, false);
+  assert.deepEqual(fs.readdirSync(path.join(fx.root,"held")), ["result.json"]);
+  allowPeer = true;
+  assert.equal(await execute("fallback"), 0);
+  assert.equal(JSON.parse(text).strategy, "peer");
+  assert.deepEqual(JSON.parse(text).adopted.sort(), ["alpha","beta","join"]);
+  interrupted = true;
+  assert.equal(await execute("offline"), 2);
+  assert.match(text, /infrastructure/);
+  assert.equal(fs.existsSync(path.join(fx.root,"offline")), false);
+});

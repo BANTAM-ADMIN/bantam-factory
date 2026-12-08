@@ -10,6 +10,7 @@ import { readModelRegistry } from "./model-launcher.js";
 import { normalizeThinkMode, THINK_MODES } from "./thinking.js";
 import { FactoryStore } from "./factory/store.js";
 import { proposeSwarmPlan, runFactorySwarm } from "./factory/swarm-cell.js";
+import { reconcileSwarmCandidates } from "./factory/swarm-reconcile.js";
 import { auditFactoryTraveler, factoryFrameAt, projectFactorySupervisor } from "./factory/traveler.js";
 import { formatFactoryFloor, formatFactoryLiveness, projectFactoryLiveness } from "./factory/supervisor.js";
 import { collectFactoryReportEvidence, writeFactoryReport } from "./factory/html-report.js";
@@ -161,6 +162,17 @@ export async function runFactoryCommand(argv, {
       return 2;
     }
     const reviewFile = review === undefined ? null : path.resolve(cwd, review);
+    if (swarmAction === "reconcile") {
+      try {
+        if (args._.length !== 6 || typeof args.output !== "string" || !args.output.trim())
+          throw Error("expected <plan.json> <base-dir> <peer-dir> --output <new-dir>");
+        const [file, baseDir, peerDir] = args._.slice(3).map(p => path.resolve(cwd, p));
+        const result = await reconcileSwarmCandidates({ file, baseDir, peerDir, output: path.resolve(cwd, args.output), signal, verifier });
+        const summary = result.candidate ? `verified ${result.strategy} · ${result.candidate}` : "held · see result.json in " + args.output;
+        stdout.write((args.json ? JSON.stringify(result, null, 2) : summary) + "\n");
+        return result.status === "verified" ? 0 : 1;
+      } catch (error) { stderr.write("factory swarm reconcile: " + error.message + "\n"); return 2; }
+    }
     if (args._[2] === "plan" && args._.length === 4) {
       try {
         const reference = args["reference-module"];
@@ -971,6 +983,7 @@ bantam factory build "<task>" --verify "<command>" [--cell general|keyed-lifecyc
 bantam factory settings image-worker [local|codex|off] [--cui-root CUI_DIR] [--comfy-config FILE]
 bantam factory swarm studio "<goal>" [--workspace PUBLIC_SITE] [--history-mode rolling|editable] [--image-worker local|codex|off] [--cui-root CUI_DIR] [--comfy-config FILE] [--endpoint URL] [--max-turns N]
 bantam factory swarm plan "<task>" [--shared-example TEXT] [--review-file FILE] [--reference-module FILE | --checks-dir DIR] [--endpoint URL]
+bantam factory swarm reconcile <plan.json> <base-dir> <peer-dir> --output <new-dir> [--json]
 bantam factory swarm run <plan.json> [--slots N] [--endpoint URL] [--n-predict N] [--review-owner ID --review-file FILE [--review-edits]] [--reuse-from JOB] [--job-id ID] [--factory-home DIR] [--json]
 bantam factory cohort run <fixture-dir> --yes [--id ID] [--model sol|luna] [--effort LEVEL] [--order native,bantam,factory] [--factory-home DIR] [--json]
 bantam factory cohort show <cohort-id> [--factory-home DIR] [--json]

@@ -1,3 +1,5 @@
+#!/usr/bin/env node
+// Run from the candidate workspace with BANTAM_CALLER_CASES set to a JSON array.
 // This file runs inside the verifier. Only an error originating in the
 // unchanged dependency on the baseline establishes a preservation obligation.
 import path from "node:path";

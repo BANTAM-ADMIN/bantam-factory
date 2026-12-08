@@ -341,7 +341,7 @@ function readPublicReview(file) {
 
 // A proposal declares interfaces. Test files and release authority belong to the operator.
 export async function proposeSwarmPlan({ task, sharedExample = null, referenceModule = null, checksDir = null, reviewFile = null,
-  endpoint = "http://127.0.0.1:8080", signal, worker, verifier = runFactoryVerifier }) {
+  endpoint = "http://127.0.0.1:8080", signal, worker, verifier }) {
   if (typeof task !== "string" || !task.trim()) throw Error("supply a task for the swarm planner");
   if (sharedExample !== null && (typeof sharedExample !== "string" || !sharedExample.trim()))
     throw Error("shared example must describe an observable result");
@@ -686,13 +686,22 @@ function promptFor(m, byId, feedback, peerSummary, responseIssue) {
   ];
 }
 
-export async function checkSources(sources, check, verifier, scratch, signal, publicCheck = false) {
+function verifySwarmCheck(work, command, timeout, options) {
+  // Mount only this check's staging tree. The candidate directory remains the test's cwd.
+  return runFactoryVerifier(path.dirname(work), "cd ./work && " + command, timeout, options);
+}
+
+export async function checkSources(sources, check, verifier = verifySwarmCheck, scratch, signal, publicCheck = false) {
   const dir = fs.mkdtempSync(path.join(scratch, "check-"));
   try {
     const work = path.join(dir, "work");
     fs.mkdirSync(work);
-    for (const [id, source] of sources) fs.writeFileSync(path.join(work, id + ".mjs"), source);
-    // Keep the checker outside the candidate. The Factory verifier mounts this one operand read-only.
+    for (const [id, source] of sources) {
+      const file = id + ".mjs";
+      fs.writeFileSync(path.join(work, file), source);
+      // Node resolves relative imports from the checker. Both routes must load the same module instance.
+      fs.symlinkSync(path.join("work", file), path.join(dir, file));
+    }
     const test = path.join(dir, "check.test.mjs");
     fs.writeFileSync(test, check);
     const quoted = "'" + test.replaceAll("'", "'\\''") + "'";
@@ -803,7 +812,7 @@ export async function runFactorySwarm({
   maxTokens = 1200,
   signal,
   worker,
-  verifier = runFactoryVerifier,
+  verifier,
 }) {
   if (reviewEdits && (!reviewOwner || !reviewFile || !reuseFrom))
     throw Error("--review-edits requires --review-owner ID, --review-file FILE and --reuse-from JOB");

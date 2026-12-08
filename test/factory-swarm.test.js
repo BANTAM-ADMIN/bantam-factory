@@ -42,6 +42,38 @@ function runFixtureCheck(dir, options) {
   return {pass: result.status === 0, status: result.status === 0 ? "pass" : "fail", detail: result.stdout};
 }
 
+test("swarm checks can import the same candidate module relative to the check or the working directory", async (t) => {
+  const fx = fixture(t);
+  for (const id of ["alpha", "beta"]) {
+    fs.writeFileSync(path.join(fx.root, id + ".check"), [
+      "import assert from 'node:assert/strict';",
+      "import fs from 'node:fs';",
+      "import { resolve } from 'node:path';",
+      "import { pathToFileURL } from 'node:url';",
+      `import * as relative from './${id}.mjs';`,
+      `const fromCwd = await import(pathToFileURL(resolve('${id}.mjs')));`,
+      "assert.strictEqual(relative, fromCwd);",
+      `assert.deepEqual(fs.readdirSync('.'), ['${id}.mjs']);`,
+      "assert.equal(fs.existsSync(new URL('./join.mjs', import.meta.url)), false);",
+    ].join("\n"));
+  }
+  const check = [
+    "import assert from 'node:assert/strict';",
+    "import { token } from './alpha.mjs';",
+    "import { joined } from './join.mjs';",
+    "assert.strictEqual(token, joined);",
+  ].join("\n");
+  for (const id of ["join", "final"]) fs.writeFileSync(path.join(fx.root, id + ".check"), check);
+  const worker = client(async call => reply(owner(call) === "join"
+    ? "export { token as joined } from './alpha.mjs';" : "export const token = {};"));
+  const verifier = process.env.BANTAM_LIVE_SANDBOX_TEST === "1"
+    ? undefined : (dir, _cmd, _ms, options) => runFixtureCheck(dir, options);
+  const result = await runFactorySwarm({ ...fx, worker, verifier, jobId: "relative-imports" });
+  assert.equal(result.status, "released", JSON.stringify(result.held));
+  assert.equal(result.generatedCalls, 3);
+  assert.deepEqual(fs.readdirSync(result.candidate).sort(), ["alpha.mjs", "beta.mjs", "join.mjs"]);
+});
+
 test("schedules siblings together and releases only after verified dependencies and the integration check", async (t) => {
   const fx = fixture(t);
   const done = new Set();

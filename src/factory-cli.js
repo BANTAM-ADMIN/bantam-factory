@@ -21,7 +21,6 @@ import { formatFactoryShadowSchedule, projectFactoryShadowSchedule } from "./fac
 import {
   applyFactoryCodingCell,
   runFactoryCodingCell,
-  runFactoryVerifier,
 } from "./factory/coding-cell.js";
 import { buildFactoryPerformanceReport, formatFactoryPerformance } from "./factory/performance.js";
 import { runLifecycleFactoryCell } from "./factory/lifecycle-cell.js";
@@ -49,7 +48,7 @@ export async function runFactoryCommand(argv, {
   stderr = process.stderr,
   model = undefined,
   runAgentFn = undefined,
-  verifier = runFactoryVerifier,
+  verifier,
   runLifecycleCohortFn = runLifecycleCohort,
   startFloorServerFn = startFactoryFloorServer,
   startYardServerFn = startFactoryYardServer,

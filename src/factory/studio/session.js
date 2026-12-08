@@ -36,6 +36,7 @@ const action = object(
       "scroll",
       "reload",
       "probe",
+      "resume",
     ),
     entry: string(),
     width: number(320, 1600),
@@ -45,6 +46,7 @@ const action = object(
     key: string(16),
     text: string(1000),
     expression: string(3000),
+    probeWaitMs: number(100, 12000),
     delta: number(-1600, 1600),
     holdMs: number(0, 2000),
     waitMs: number(0, 2500),
@@ -95,7 +97,7 @@ export const studioTools = [
   {
     name: "studio_browser",
     description:
-      "Control a persistent network-isolated Chromium. Open, look, click a screenshot coordinate, press/hold a key, enter text, scroll or reload. Use probe with JavaScript to inspect DOM or application state inside the candidate page. The last expression may be a Promise, including an async function that imports a project module. Returns its resolved JSON result and a screenshot. Default 960x640.",
+      "Control persistent offline Chromium at 960x640 by default. Open, look, click coordinates, press/hold a key, enter text, scroll or reload. A probe evaluates JavaScript in the page, can import a project module, and returns JSON and a screenshot. probeWaitMs sets how long to wait this turn (100–12000 ms, default 3000). If probeStatus is pending or ready, use action resume to collect that same computation. Open or reload to discard an unfinished probe.",
     inputSchema: action,
   },
   {
@@ -119,6 +121,10 @@ function readText(site, name) {
 }
 function browserAction(args) {
   const a = { ...args };
+  if (a.probeWaitMs !== undefined && !["probe", "resume"].includes(a.action))
+    throw Error("probeWaitMs applies to probe and resume");
+  if (a.action === "resume" && a.expression !== undefined)
+    throw Error("resume collects the original expression");
   for (const field of {
     click: ["x", "y"],
     key: ["key"],
@@ -143,6 +149,7 @@ export class StudioSession {
     this.config = config;
     this.goal = goal;
     this.probes = [];
+    this.pendingProbe = false;
     this.signal = signal;
     this.browser = new StudioBrowser(this.site);
     this.busy = false;
@@ -312,6 +319,14 @@ export class StudioSession {
       fs.rmSync(stage, { recursive: true, force: true });
     }
   }
+  async resetPlaytest() {
+    this.interactions = 0;
+    this.probes = [];
+    if (this.pendingProbe) {
+      await this.browser.close();
+      this.pendingProbe = false;
+    }
+  }
   async perform(tool, args, signal = this.signal) {
     const spec = this.tools.find((t) => t.name === tool);
     if (!spec) throw Error("Unavailable tool: " + tool);
@@ -341,8 +356,7 @@ export class StudioSession {
       }
       if (tool === "studio_build") {
         const r = await this.build(args.assignments, signal);
-        this.interactions = 0;
-        this.probes = [];
+        await this.resetPlaytest();
         return r;
       }
       if (tool === "studio_media") {
@@ -352,8 +366,7 @@ export class StudioSession {
           this.config,
           signal,
         );
-        this.interactions = 0;
-        this.probes = [];
+        await this.resetPlaytest();
         return r;
       }
       const a = browserAction(args);
@@ -364,16 +377,22 @@ export class StudioSession {
         path.join(this.dir, relative),
         Buffer.from(frame.data, "base64"),
       );
-      if (a.action === "probe" && frame.probe !== undefined) {
-        this.probes = [...this.probes, { expression: a.expression, result: frame.probe }].slice(-2);
-      }
-      if (["click", "key", "text", "scroll"].includes(a.action))
+      const expression = frame.probeExpression ?? a.expression;
+      this.pendingProbe = ["pending", "ready", "expired"].includes(frame.probeStatus);
+      if (frame.probeStatus === "error") throw Error(frame.probeError);
+      if (frame.probe !== undefined && expression)
+        this.probes = [...this.probes, { expression, result: frame.probe }].slice(-2);
+      if (frame.actionApplied !== false && ["click", "key", "text", "scroll"].includes(a.action))
         this.interactions++;
       return {
         frame: relative,
         width: frame.width,
         height: frame.height,
         errors: frame.errors,
+        ...(frame.probeStatus && { probeStatus: frame.probeStatus }),
+        ...(frame.nextAction && { nextAction: frame.nextAction }),
+        ...(frame.probeError && { error: frame.probeError }),
+        ...(frame.actionApplied === false && { actionApplied: false }),
         ...(frame.probe !== undefined && { probe: frame.probe }),
         image: { type: "image", mimeType: frame.mimeType, data: frame.data },
       };

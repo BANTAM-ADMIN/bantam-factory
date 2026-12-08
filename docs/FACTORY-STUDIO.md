@@ -5,8 +5,21 @@ For a module build with executable release checks or an independent second imple
 Qwen coordinates a static web project, delegates source files to parallel model
 slots, commissions assets, and playtests the result. It sees the pixels after
 each browser action and can use them to decide what to change.
-For behavior that a screenshot cannot establish, a browser probe evaluates a
-JavaScript in the candidate page and returns the value of the last expression, awaiting a Promise for up to three seconds. A probe can import a project module or read a local fixture.
+A browser probe evaluates JavaScript in the candidate page and returns the value
+of the last expression. It can import a project module or wait for an observable
+change, such as a receipt appearing after a form submission.
+
+A probe waits up to three seconds on its first call by default. For a known
+delay, set `probeWaitMs` to 100–12000 milliseconds. If the computation is still
+running, Studio returns a fresh screenshot and `probeStatus: "pending"`. Send
+`{"action":"resume"}` to collect the original result. `look` can inspect a frame
+while it runs. Collect or discard the probe before sending new input. A blocked
+input reports `actionApplied: false`. If the
+20-second execution deadline expires, open or reload the page to start fresh.
+An action already applied to application storage may persist across reload.
+
+Rebuild the browser image with the command below when upgrading an existing
+installation to use resumable probes and the included color emoji font.
 
 ## Choose the image worker
 

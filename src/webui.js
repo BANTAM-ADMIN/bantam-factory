@@ -1492,15 +1492,19 @@ $("modelBtn").onclick = () => {
 $("moreBtn").onclick = () => {
   $("optionsDialog").showModal();
 };
-let savedImageWorker, savedComfyConfig;
+let savedImageWorker, savedComfyConfig, savedModelingWorker;
 $("imageWorker").onchange = () => { $("comfyConfigField").hidden = $("imageWorker").value !== "local"; };
 $("settingsBtn").onclick = async () => {
   $("imageWorker").disabled = true;
+  $("modelingWorker").disabled = true;
   $("comfyConfigField").hidden = true;
   $("settingsDialog").showModal();
   sidebar(false);
   try {
-    const settings = await api("settings/image-worker");
+    const [settings, modeling] = await Promise.all([api("settings/image-worker"), api("settings/modeling-worker")]);
+    savedModelingWorker = modeling.worker;
+    $("modelingWorker").value = savedModelingWorker;
+    $("modelingWorker").disabled = false;
     savedImageWorker = settings.worker;
     savedComfyConfig = settings.comfyConfig || "";
     $("comfyConfig").value = savedComfyConfig;
@@ -1549,6 +1553,11 @@ $("saveSettings").onclick = async () => {
       if (configChanged) savedComfyConfig = comfyConfig;
       if (state.running && state.ready) await rawCommand(":image " + (worker === "local" ? "comfyui" : worker));
       savedImageWorker = worker;
+    }
+    const modelingWorker = $("modelingWorker").value;
+    if (!$("modelingWorker").disabled && modelingWorker !== savedModelingWorker) {
+      await api("settings/modeling-worker", { worker: modelingWorker });
+      savedModelingWorker = modelingWorker;
     }
     storage.set("verify", $("verifyCmd").value);
     storage.set("maxTurns", $("maxTurns").value);

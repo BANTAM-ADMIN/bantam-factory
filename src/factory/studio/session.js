@@ -3,6 +3,7 @@ import path from "node:path";
 import { createHash } from "node:crypto";
 import { StudioBrowser } from "./browser.js";
 import { sitePath, projectFiles } from "./files.js";
+import { modelAsset, ScultaWorker } from "./modeling.js";
 import { makeStudioMedia } from "./media.js";
 import { validateArgs } from "../../mcp/schema.js";
 
@@ -111,6 +112,22 @@ export const studioTools = [
     inputSchema: object({ items: array(mediaItem, 8) }, ["items"]),
   },
 ];
+const modelView = enumOf("iso", "quad", "front", "back", "left", "right", "top");
+const modelTools = [
+  {
+    name: "studio_model",
+    description: "Build or revise a 3D model. Supply its lowercase name and COMPLETE Sculta-Pipe source. Start with the studio_model_view guide. Apply materials to a mesh, e.g. ball = sphere(1) | color(0.2,0.6,0.8). Every named mesh is included in the assembly. Keep one copy per visible part; an additional named union of those parts duplicates their surfaces. Each build returns a GLB, part measurements and the rendered image for your next decision. Rebuild the same name with revised source after visual inspection.",
+    inputSchema: object({ name: string(48), source: string(16000), view: modelView }, ["name", "source"]),
+  },
+  {
+    name: "studio_model_view",
+    description: "guide returns Sculta syntax and a working example. preview re-renders an existing named model from a different view. blender opens its geometry in installed Blender and returns an editable .blend and a CPU camera render (single view). Supply the exact model name for preview or blender.",
+    inputSchema: object({ action: enumOf("guide", "preview", "blender"), name: string(48), view: modelView }, ["action"]),
+  },
+];
+export function availableStudioTools(config) {
+  return ["sculta", "sculta-blender"].includes(config.modelingWorker) ? [...studioTools, ...modelTools] : studioTools;
+}
 const digest = (s) => createHash("sha256").update(s).digest("hex");
 const sourceReply = {
   name: "source_file",
@@ -154,6 +171,9 @@ export class StudioSession {
     this.worker = worker;
     this.config = config;
     this.goal = goal;
+    this.sculta = new ScultaWorker();
+    this.models = new Map();
+    this.modelPreview = false;
     this.probes = [];
     this.pendingProbe = false;
     this.frameMissing = false;
@@ -167,7 +187,7 @@ export class StudioSession {
     fs.mkdirSync(path.join(dir, "frames"), { recursive: true });
   }
   get tools() {
-    return studioTools;
+    return availableStudioTools(this.config);
   }
   async infer(options, signal = this.signal) {
     this.usage.calls++;
@@ -327,6 +347,7 @@ export class StudioSession {
     }
   }
   async resetPlaytest() {
+    this.modelPreview = false;
     this.interactions = 0;
     this.probes = [];
     if (this.pendingProbe) {
@@ -365,6 +386,15 @@ export class StudioSession {
         const r = await this.build(args.assignments, signal);
         await this.resetPlaytest();
         return r;
+      }
+      if (tool === "studio_model" || tool === "studio_model_view") {
+        const result = await modelAsset(this, tool === "studio_model" ? { ...args, action: "build" } : args, signal);
+        if (result.image) {
+          await this.resetPlaytest();
+          this.frameMissing = false;
+          this.modelPreview = true;
+        }
+        return result;
       }
       if (tool === "studio_media") {
         const r = await makeStudioMedia(
@@ -412,6 +442,7 @@ export class StudioSession {
     }
   }
   close() {
+    this.sculta.close();
     return this.browser.close();
   }
 }

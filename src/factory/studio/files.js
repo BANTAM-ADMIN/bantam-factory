@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 
-const textTypes = new Set([".html", ".css", ".js", ".mjs", ".json", ".svg"]);
+const textTypes = new Set([".html", ".css", ".js", ".mjs", ".json", ".svg", ".sculta"]);
 const types = new Set([
   ...textTypes,
   ".png",
@@ -18,6 +18,8 @@ const types = new Set([
   ".mp4",
   ".webm",
   ".wasm",
+  ".glb",
+  ".blend",
   ".txt",
 ]);
 export function sitePath(root, name, { textOnly = false } = {}) {

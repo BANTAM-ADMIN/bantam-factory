@@ -51,6 +51,51 @@ control changes name or context, becomes disabled, or is covered, Studio returns
 may expose its own action to continue. A control’s accessible name comes from the candidate
 application. Verify what the click did by inspecting the resulting UI or state.
 
+## Model in 3D with Sculta and Blender
+
+Choose **Settings → Studio 3D modeling → Sculta + Blender** to give new
+Studio jobs and Studio MCP participants the modeling tools. **Sculta** enables
+geometry and preview rendering alone. The default is **Off**. The terminal can
+save the same preference or override it for a single job.
+
+```bash
+bantamfactory factory settings modeling-worker sculta-blender
+bantamfactory factory swarm studio \
+  "Model a desk lamp. Inspect the preview, adjust its shade, then deliver a Blender scene." \
+  --modeling-worker sculta-blender
+```
+
+Sculta runs locally through the optional `sculta-3d` npm package. For a checkout
+installed without optional packages, run `npm ci --include=optional`. For the
+Blender handoff, install Blender with its glTF importer and Cycles CPU renderer
+and put `blender` on PATH, or set `BANTAM_BLENDER_BIN` to its executable path.
+The handoff has been tested with Blender 4.0.2.
+
+- `studio_model_view` with `{"action":"guide"}` returns the installed language
+  reference and a working example.
+- `studio_model` takes a short asset name, complete Sculta-Pipe source, and an
+  optional camera view. Qwen receives actual preview pixels, named parts,
+  dimensions and mesh checks. To revise, it submits the updated source under
+  the same name. Every named mesh appears in the exported scene. Keep one
+  copy of each component to avoid coincident surfaces. Each caller has its own
+  warm geometry engine.
+- `studio_model_view` with `{"action":"preview","name":"lamp","view":"quad"}`
+  shows another view of the last successful build. With `"action":"blender"`
+  it imports the accepted GLB into local Blender, frames it with a camera and
+  lights, saves an editable scene, and returns a CPU-rendered PNG. Select
+  `iso`, `front`, `back`, `left`, `right` or `top` for Blender.
+  Qwen authors geometry in Sculta-Pipe. Bantam runs its own Blender import
+  and rendering script. This workflow uses the CPU while the LLM stays on its GPU.
+
+Each successful action returns paths below the candidate’s `assets/models/`.
+Earlier revisions remain available if a subsequent edit fails. Open the returned
+`scene.blend` in Blender to edit individual meshes and materials. The included
+`source.sculta` reproduces the geometry and `model.glb` is ready to load as a
+web asset. The name shortcut lasts for the Studio session. A later job can read
+the saved source and submit it to `studio_model` again. A standalone model
+can finish after Qwen reviews the render. A web project still requires a browser
+playtest. See the [Sculta project](https://github.com/wrong-nebula/sculta).
+
 ## Choose the image worker
 
 Open **Settings → Image worker**, choose **Local**, **Codex** or **Off**, and
@@ -138,7 +183,7 @@ read-only mount of the candidate. The job prints the candidate's `site` path.
 Its parent directory contains `events.jsonl`, screenshot files in `frames/`,
 and `result.json`. A `reviewed` result records Qwen's own playtest. Use the
 event log and frames to inspect its actions and observations. To finish as
-reviewed, the coordinator must send a browser click, key, text, or scroll action
+reviewed for a web project, the coordinator must send a browser click, key, text, or scroll action
 on the current build. A probe can then verify the resulting application state.
 The coordinator sees the remaining turns, per-slot context window, last prompt
 size and elapsed time. The job also records cumulative input and output tokens
@@ -160,6 +205,6 @@ bantamfactory mcp serve --room /path/to/room --toolsets studio \
 ```
 
 Each named MCP caller gets its own candidate and persistent browser. The tools
-are `studio_files`, `studio_build`, `studio_media` and `studio_browser`. Browser
-actions return native MCP image content. To keep the shared room tools too,
+are `studio_files`, `studio_build`, `studio_media` and `studio_browser`. Enabling the modeling worker adds `studio_model` and `studio_model_view`. Browser
+and model previews return native MCP image content. To keep the shared room tools too,
 pass `--toolsets room,studio`. For client connection commands, see [Bantam MCP](MCP.md).

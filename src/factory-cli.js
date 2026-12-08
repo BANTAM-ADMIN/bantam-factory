@@ -79,7 +79,7 @@ export async function runFactoryCommand(argv, {
     "station-ref", "task-family", "status", "evidence", "limits", "reason",
     "condition", "code", "ttl", "slots", "quota", "capabilities", "max-p95", "max-cost",
     "source-home", "catalog", "expected", "n-predict", "edge-id",
-    "ladder", "require", "reuse-from", "review-owner", "review-edits", "cui-root", "comfy-config", "image-worker", "history-mode", "acceptance-test",
+    "ladder", "require", "reuse-from", "review-owner", "review-edits", "cui-root", "comfy-config", "image-worker", "modeling-worker", "history-mode", "acceptance-test",
   ]).has(key));
   if (unknown) {
     stderr.write(`factory: unknown option --${unknown}\n`);
@@ -129,6 +129,14 @@ export async function runFactoryCommand(argv, {
   const root = resolveFactoryHome({ cwd, env, explicit: args["factory-home"] });
   const store = new FactoryStore(root);
 
+  if (subcommand === "settings" && args._[2] === "modeling-worker") {
+    try {
+      const { saveModelingWorker, modelingWorkerPreference } = await import("./logic/modeling-worker-setting.js");
+      if (args._.length > 4) throw Error("expected one modeling worker name");
+      stdout.write((args._[3] === undefined ? modelingWorkerPreference() : saveModelingWorker(args._[3])) + "\n");
+      return 0;
+    } catch (e) { stderr.write(e.message + "\n"); return 2; }
+  }
   if (subcommand === "settings" && args._[2] === "image-worker") {
     try {
       const { saveImageWorker, imageWorkerPreference } = await import("./logic/image-worker-setting.js");
@@ -158,7 +166,7 @@ export async function runFactoryCommand(argv, {
         task: args._[3], root, endpoint: args.endpoint, jobId: args["job-id"], signal,
         contextMode: args["history-mode"],
         workspace: args.workspace && path.resolve(cwd, args.workspace),
-        config: studioConfig(env, { comfyConfig: args["comfy-config"] && path.resolve(cwd, args["comfy-config"]), cuiRoot: args["cui-root"] && path.resolve(cwd, args["cui-root"]), codex: args.codex, worker: args["image-worker"] }),
+        config: studioConfig(env, { modelingWorker: args["modeling-worker"], comfyConfig: args["comfy-config"] && path.resolve(cwd, args["comfy-config"]), cuiRoot: args["cui-root"] && path.resolve(cwd, args["cui-root"]), codex: args.codex, worker: args["image-worker"] }),
         maxTurns: args["max-turns"] === undefined ? 32 : Number(args["max-turns"]),
         onStep: step => stderr.write("studio " + step.turn + " " + step.tool + (step.observed.error ? " · " + step.observed.error : "") + "\n"),
       });
@@ -1020,8 +1028,9 @@ export function factoryUsage() {
   return `bantam factory engineer <job-id> [--json]
 bantam factory claims [--verify] [--require C0..C6] [--ladder FILE] [--json]
 bantam factory build "<task>" --verify "<command>" [--cell general|keyed-lifecycle] [--think auto|always|off (general cell; default auto)] [--focused-verify "<command>"] [--editable PATH[,PATH...]] [--preserve-tests] [--allow-error-channel-change] [--handoff-file PATH [--handoff-probe CHECK.mjs]] [--public-verify "<command>"] [--codex --model sol|luna --effort LEVEL] [--workspace DIR] [--max-turns N] [--job-id ID] [--factory-home DIR] [--json]
+bantam factory settings modeling-worker [off|sculta|sculta-blender]
 bantam factory settings image-worker [local|codex|off] [--cui-root CUI_DIR] [--comfy-config FILE]
-bantam factory swarm studio "<goal>" [--workspace PUBLIC_SITE] [--history-mode rolling|editable] [--image-worker local|codex|off] [--cui-root CUI_DIR] [--comfy-config FILE] [--endpoint URL] [--max-turns N]
+bantam factory swarm studio "<goal>" [--workspace PUBLIC_SITE] [--history-mode rolling|editable] [--modeling-worker off|sculta|sculta-blender] [--image-worker local|codex|off] [--cui-root CUI_DIR] [--comfy-config FILE] [--endpoint URL] [--max-turns N]
 bantam factory swarm plan "<task>" [--shared-example TEXT] [--review-file FILE] [--reference-module FILE | --checks-dir DIR] [--endpoint URL]
 bantam factory swarm reconcile <plan.json> <base-dir> <peer-dir> --output <new-dir> [--acceptance-test FILE] [--json]
 bantam factory swarm pair <plan.json> [--slots TOTAL] [--acceptance-test FILE] [--n-predict N] [--endpoint URL] [--job-id ID] [--factory-home DIR] [--json]

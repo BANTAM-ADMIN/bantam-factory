@@ -254,6 +254,14 @@ test("settings persist for terminal, web and live studio requests; off blocks me
     "x-bantam-token": "studio-test",
     "content-type": "application/json",
   };
+  const modelingUrl = url.replace("image-worker", "modeling-worker");
+  assert.equal((await fetch(modelingUrl)).status, 401);
+  for (const worker of ["sculta-blender", "sculta", "off"]) {
+    const result = await fetch(modelingUrl, { method: "POST", headers, body: JSON.stringify({ worker }) });
+    assert.deepEqual(await result.json(), { worker });
+    assert.deepEqual(await (await fetch(modelingUrl, { headers })).json(), { worker });
+    assert.equal(cfg.modelingWorker, worker);
+  }
   for (const worker of ["local", "codex", "off"]) {
     const reply = await fetch(url, {
       method: "POST",

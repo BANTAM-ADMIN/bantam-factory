@@ -336,6 +336,12 @@
         <input id="comfyConfig" placeholder="/path/to/comfyui.json" />
         <p class="field-note">Leave blank to use your registered CUI renderer.</p>
       </div>
+      <label for="modelingWorker">Studio 3D modeling</label>
+      <select id="modelingWorker" disabled>
+        <option value="off">Off</option>
+        <option value="sculta">Sculta</option>
+        <option value="sculta-blender">Sculta + Blender</option>
+      </select>
       <label for="verifyCmd">Verification command</label
       ><input id="verifyCmd" placeholder="e.g. npm test" /><label for="maxTurns"
         >Turns per request</label

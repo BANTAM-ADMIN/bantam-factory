@@ -1434,6 +1434,51 @@ test("reconcile transfers verified files, rechecks dependent originals, and pres
   assert.equal(await run(base, peer, "invalid"), 2);
 });
 
+test("reconcile reads accepted owner files from finished jobs, including integration holds", async t => {
+  const fx = fixture(t);
+  const verifier = async (dir, _command, _timeout, options) => {
+    const check = checkName(options);
+    if (check === "hidden final sentinel")
+      return fs.readFileSync(path.join(dir, "alpha.mjs"), "utf8") === "peer-alpha" ? passed : failed;
+    if (check === "alpha" && fs.readFileSync(path.join(dir, "alpha.mjs"), "utf8") === "partial-alpha")
+      return failed;
+    return passed;
+  };
+  const build = jobId => runFactorySwarm({
+    ...fx, jobId, verifier, worker: client(async call => reply(jobId + "-" + owner(call))),
+  });
+  const base = await build("base"), peer = await build("peer");
+  assert.equal(base.status, "held");
+  assert.equal(base.candidate, null);
+  assert.equal(peer.status, "released");
+  const dir = id => path.join(fx.root, "swarm", id);
+  let output;
+  const reconcile = (id, target) => runFactoryCommand(
+    ["factory", "swarm", "reconcile", fx.file, dir(id), dir("peer"), "--output", target, "--json"],
+    { cwd: fx.root, env: {}, verifier, stdout: {write: v => {output = v;}}, stderr: {write: v => {output = v;}} },
+  );
+  // The sidecar summary and editable candidate tree cannot override the released journal artifacts.
+  fs.writeFileSync(path.join(dir("base"), "result.json"), "{}");
+  fs.writeFileSync(path.join(peer.candidate, "alpha.mjs"), "changed after release");
+  assert.equal(await reconcile("base", "handoff"), 0);
+  const verified = JSON.parse(output);
+  assert.equal(verified.strategy, "peer");
+  assert.equal(fs.readFileSync(path.join(verified.candidate, "alpha.mjs"), "utf8"), "peer-alpha");
+  assert.equal((await build("partial")).status, "held");
+  assert.equal(await reconcile("partial", "no-partial"), 2);
+  assert.match(output, /no accepted file for alpha/);
+  const store = new FactoryStore(fx.root);
+  store.create({jobId: "in-progress", routeRef: "route:swarm", initialProductRevision: "tree:initial"});
+  fs.mkdirSync(dir("in-progress"));
+  fs.writeFileSync(path.join(dir("in-progress"), "result.json"), "{}");
+  assert.equal(await reconcile("in-progress", "no-running"), 2);
+  assert.match(output, /has not finished/);
+  fs.writeFileSync(store.blobs.pathFor(base.owners.alpha.artifactRef), "{}");
+  assert.equal(await reconcile("base", "no-corrupt"), 2);
+  assert.match(output, /hash mismatch/);
+  for (const dest of ["no-partial", "no-corrupt"]) assert.equal(fs.existsSync(path.join(fx.root, dest)), false);
+});
+
 test("reconcile holds an incompatible combination and uses a complete peer only after release passes", async t => {
   const fx = fixture(t);
   fx.modules[0].handoffExample = 'assert.ok(api.value);';

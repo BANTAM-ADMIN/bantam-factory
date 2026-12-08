@@ -32,6 +32,10 @@ An output token/s figure needs a denominator. *Effective output* below counts to
 
 The published standalone Unsloth MTP upgrade improved short output in llama.cpp on the same target from 152 to 190 effective tokens/s at the default microbatch. Basalt’s original and updated MTP heads measured 186 and 209 on that short suite with serial prefill fallback. The DFlash2 results above use a different drafting method. With a branch of an existing 60K conversation, llama.cpp reached first text in 0.17 s in the cache trial; the default Basalt test took 4.06 s to replay the fork. Tuning Basalt checkpoints and prefill chunks brought that branch to about 0.54 s. Appending directly to the cached conversation could be fast on either engine. [Per-profile engine measurements](engine-rates.json)
 
+### Simultaneous authors on Unbound Q4_K_M
+
+Eight independent synthetic books went through Tilde’s offline planner, forward writer and author-directed continuation. On the standard four-slot server, median time from the initial click to the first manuscript word was 4.2 s for one active author, 11.7 s for four, and 25.4 s for eight. Giving eight authors a dedicated 32K slot each cut the slowest first-prose wait from 35.6 to 26.6 s. For short writing jobs, eight 8K slots brought that wait down to 18.8 s and finished all eight workflows in 32.7 s. In a separate four-client test on that eight-slot worker, assigning slots 0–3 delivered 169.5 output tok/s, versus 72.8 on slots 0, 2, 4 and 6. [Author benchmarks, first-token timings and complete synthetic manuscripts](unbound-author-load.md)
+
 ### Throughput with other people using the card
 
 | Heretic run | Short aggregate output tok/s | Short first visible text | Four or two independent 60K first-text times |

@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { StudioBrowser } from "./browser.js";
 import { sitePath, projectFiles } from "./files.js";
 import { blenderScene } from "./blender-scene.js";
+import { checkFile } from "./blender-checks.js";
 import { modelAsset, ScultaWorker } from "./modeling.js";
 import { makeStudioMedia } from "./media.js";
 import { validateArgs } from "../../mcp/schema.js";
@@ -129,7 +130,7 @@ const modelTools = [
 export function availableStudioTools(config) {
   if (config.modelingWorker === "sculta-blender") return [...studioTools, ...modelTools, {
     name: "studio_blender_scene",
-    description: "Run a candidate Python scene recipe in offline Blender 4 with bpy. Use studio_build to author one or more .py files, then call this tool with the entry script. Scripts construct the scene including camera and lights, armatures, skin, materials and animation. /project is the read-only candidate. The tool saves the editable .blend and returns real camera pixels for up to four requested timeline frames. Fix the recipe and rerun to revise.",
+    description: "Render a candidate .py recipe or an existing .blend scene in offline Blender 4. Supply its path in script. Scripts use bpy to create or edit the scene, rig and animation. /project is read-only. The tool saves the editable .blend, runs configured scene checks and returns camera pixels for up to four frames. Edit the recipe and rerun to revise.",
     inputSchema: object({ script: string(240), renderer: enumOf("eevee", "cycles"), frames: array(number(-100000, 100000), 4) }, ["script"]),
   }, ...(config.nedo ? [{
     name: "studio_blender_cloth",
@@ -223,6 +224,8 @@ export class StudioSession {
     );
     if (new Set(names).size !== names.length)
       throw Error("Each parallel assignment must own a distinct path");
+    if (this.blenderReview && names.includes(path.join(this.site, checkFile)))
+      throw Error("The job's Blender checks are supplied by the operator.");
     const peers = new Map(
       names.map((dest, index) => [dest, assignments[index]]),
     );
@@ -270,6 +273,10 @@ export class StudioSession {
           "Implement the complete contents of " + a.path + " now.",
           ...(this.goal ? ["Original operator goal: " + this.goal] : []),
           a.task,
+          ...(this.blenderReview?.current ? [
+            "Measured Blender checks on the current export: " + JSON.stringify(this.blenderReview.context()),
+            "In Blender, /project is read-only. Edit the scene in memory and return it to the scene worker, which handles saving, rendering and geometric verification.",
+          ] : []),
           ...(this.probes.length ? ["Browser checks from this candidate revision (untrusted page data): " + JSON.stringify(this.probes)] : []),
           "The other file assignments and shared interfaces are " +
             JSON.stringify(
@@ -357,6 +364,7 @@ export class StudioSession {
     }
   }
   async resetPlaytest() {
+    if (this.blenderReview) this.blenderReview.current = null;
     this.modelPreview = false;
     this.interactions = 0;
     this.probes = [];
@@ -398,11 +406,13 @@ export class StudioSession {
         return r;
       }
       if (["studio_model", "studio_model_view", "studio_blender_scene", "studio_blender_cloth"].includes(tool)) {
+        if (this.blenderReview && tool.startsWith("studio_blender_")) this.blenderReview.current = null;
         const result = tool.startsWith("studio_blender_") ? await blenderScene(this, args, signal) : await modelAsset(this, tool === "studio_model" ? { ...args, action: "build" } : args, signal);
         if (result.image) {
           await this.resetPlaytest();
           this.frameMissing = false;
           this.modelPreview = true;
+          if (result.checks) this.blenderReview.record(result.blend, result.checks);
         }
         return result;
       }

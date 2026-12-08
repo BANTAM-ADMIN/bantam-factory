@@ -9,7 +9,7 @@ export const studioContextEdit = {
       keepTurns: {
         type: "array",
         maxItems: 160,
-        items: { type: "integer", minimum: 1 },
+        items: { type: "integer", minimum: 0 },
       },
       notes: { type: "string", maxLength: 6000 },
     },

@@ -78,7 +78,7 @@ test("held pair compares both projects and reworks only the named owner without 
     if (request.responseSchema?.name === "peer_review") {
       assert.ok(prompt.includes(code(0)) && prompt.includes(code(2)));
       assert.deepEqual(request.responseSchema.schema.properties.entry.enum, ["gamma"]);
-      return stop({ entry: "gamma", owner: "alpha", test: "assert unit value", expected: "alpha is one", correction: "Use the unit value for alpha" });
+      return stop({ entry: "gamma", owner: "alpha", test: "assert unit value", expected: "alpha is one. " + "文".repeat(1600), correction: "Use the unit value for alpha" });
     }
     const corrected = ownerOf(request) === "alpha" && prompt.includes("Use the unit value");
     return stop({ source: code(corrected ? 1 : 0) });
@@ -88,6 +88,8 @@ test("held pair compares both projects and reworks only the named owner without 
   assert.equal(j.initialHandoff.strategy, null);
   assert.equal(j.review.owner, "alpha");
   assert.equal(j.review.entry, "gamma");
+  assert.match(j.review.review, /assert unit value/);
+  assert.ok(Buffer.byteLength(j.review.review) < 16384);
   assert.equal(j.review.repairedTeam.pass, true);
   assert.equal(j.repair.generatedCalls, 1);
   assert.equal(j.handoff.strategy, "base");

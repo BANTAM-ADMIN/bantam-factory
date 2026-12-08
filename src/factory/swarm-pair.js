@@ -130,7 +130,7 @@ async function requestPeerReview({ plan, teamDir, soloDir, checks, worker, maxTo
   const startingPoints = failures.length ? failures : ids.filter(id => !dependencies.has(id));
   const gates = side => ({ failedOwners: failedOwners(side), integration: side.release?.status, acceptance: side.acceptance?.status });
   const messages = [
-    { role: "system", content: "Trace the public behavior that can fail across these implementations. If individual checks pass, exercise an end-to-end interaction through the indicated entry points. Use only stated APIs and outcomes. Select an entry module for an executable Node ES module test, and separately select the team owner responsible. Import the entry by its relative .mjs filename. Supply input setup, await asynchronous results, and assert the expected observable output with node:assert/strict. Do not infer private fields, counters or timing guarantees. Give the writer a concrete expected result and correction. The verifier will run this test against both projects." },
+    { role: "system", content: "Trace the public behavior that can fail across these implementations. If individual checks pass, exercise an end-to-end interaction through the indicated entry points. Use only stated APIs and outcomes. Select an entry module for an executable Node ES module test, and separately select the team owner responsible. Import the entry by its relative .mjs filename. Supply input setup, await asynchronous results, and assert the expected observable output with node:assert/strict. Do not infer private fields, counters or timing guarantees. Write one short test and one sentence each for the expected result and correction. The verifier will run the test against both projects." },
     { role: "user", content: JSON.stringify({ assignment: publicAssignment(plan), startingPoints,
       gates: {team:gates(checks.base), solo:gates(checks.peer)}, team: project(team), solo: project(solo) }) },
   ];
@@ -153,20 +153,26 @@ async function requestPeerReview({ plan, teamDir, soloDir, checks, worker, maxTo
     if (reply.finish === "stop") {
       try { note = JSON.parse(reply.content); } catch { /* Ask for a complete review on retry. */ }
     }
-    const valid = ids.includes(note?.owner) && responseSchema.schema.properties.entry.enum.includes(note.entry) && ["test", "expected", "correction"].every(k =>
-      typeof note[k] === "string" && note[k].trim() && note[k].isWellFormed() && Buffer.byteLength(note[k]) <= (k === "test" ? 6000 : 1800));
+    const valid = ids.includes(note?.owner) && responseSchema.schema.properties.entry.enum.includes(note.entry) &&
+      ["test", "expected", "correction"].every(k => typeof note[k] === "string" && note[k].trim() && note[k].isWellFormed()) &&
+      Buffer.byteLength(note.test) <= 10000;
     let feedback = "Return every requested field, including a complete executable test.";
+    if (note) receipt.proposal = note;
     if (valid) {
-      receipt.proposal = note;
       receipt.team = await replayProbe(plan, team, note.entry, note.test, verifier, signal);
       if (receipt.team.status === "fail" && /ERR_ASSERTION/.test(receipt.team.detail)) {
         receipt.solo = await replayProbe(plan, solo, note.entry, note.test, verifier, signal);
-        const direction = [note.expected, note.correction, "Executed public reproduction:", note.test,
-          "Team assertion output:", receipt.team.detail.slice(0, 1800), "Solo replay status: " + receipt.solo.status].join("\n");
+        // Keep the executed test intact. Only explanatory prose and diagnostics can be shortened.
+        const excerpt = (text, bytes) => Buffer.from(text).subarray(0, bytes).toString("utf8");
+        const direction = [excerpt(note.expected, 1000), excerpt(note.correction, 2200), "Executed public reproduction:", note.test,
+          "Team assertion output:", excerpt(receipt.team.detail, 1800), "Solo replay status: " + receipt.solo.status].join("\n");
         return { ...review, entry: note.entry, owner: note.owner, review: direction };
       }
       feedback = "The proposed test produced no failing assertion on the team. Use the public contract to construct a discriminating assertion. Previous proposal and its actual result: " +
         JSON.stringify({owner:note.owner, test:note.test, status:receipt.team.status, detail:receipt.team.detail?.slice(0,1200)});
+    } else {
+      receipt.issue = reply.finish === "length" ? "output-limit" : "invalid review fields";
+      feedback += " Use an allowed entry and owner ID. Keep the executable test under 10000 UTF-8 bytes.";
     }
     messages.push({ role: "user", content: feedback });
   }

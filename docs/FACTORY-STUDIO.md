@@ -120,13 +120,13 @@ bantamfactory factory settings nedo
 
 The setting exposes `studio_blender_cloth` in new Blender-enabled jobs and MCP sessions. The environment variables `BANTAM_NEDO_ROOT` and `BANTAM_NEDO_PYTHON` can override the saved paths. Use `factory settings nedo off` to clear the saved configuration.
 
-Model the garment in metres as one open, single-layer surface. Put its attachment vertices in a named vertex group. Give the moving body a named collection of closed, low-poly collision meshes driven by the same rig as the visible skin. Hidden-from-render proxies work. Keep the garment topology stable and place it clear of the body in the initial pose. Use 2–120 frames, up to 6,000 garment vertices and 12,000 total collider vertices per frame. For example, a character with a skirt could use the following call, substituting the actual returned scene path.
+Model the garment in metres as one open, single-layer surface. Put its attachment vertices in a named vertex group. Give the moving body a named collection of closed, low-poly collision meshes driven by the same rig as the visible skin. Hidden-from-render proxies work. Keep the garment topology stable and place it clear of the body in the initial pose. Use 2–480 frames, up to 6,000 garment vertices and 12,000 total collider vertices per frame. Multiply each vertex count by the number of frames. The complete take can contain up to 720,000 garment samples and 1,440,000 collider samples. For example, a character with a skirt could use the following call, substituting the actual returned scene path.
 
 ```json
 {"blend":"assets/scenes/<revision>/scene.blend","garment":"Skirt","pins":"Waist","colliders":"Colliders","frames":[1,13,25]}
 ```
 
-Blender samples the evaluated colliders each frame. NeDO simulates the garment and its attachments on CUDA. Studio stores the result as a separate mesh with animated shape keys, retains the hidden source garment, and preserves the body rig and actions. The scene plays offline in Blender. The tool returns the solver's step count, elapsed time, worst reported penetration and edge stretch at its check intervals. Inspect the camera frames as well as those measurements. Changing the body motion or pattern requires a fresh bake from the source scene.
+The optional `fabric` field selects `light`, `medium` (default), or `structured`. These presets vary areal density, stretching, bending, and friction. The Blender material controls appearance separately. Blender samples the evaluated colliders each frame. NeDO simulates the garment and its attachments on CUDA. Studio stores the result as a separate mesh with animated shape keys, retains the hidden source garment, and preserves the body rig and actions. The scene plays offline in Blender. The tool returns the solver's step count, elapsed time, worst reported penetration and edge stretch at its check intervals. Inspect the camera frames as well as those measurements. Changing the body motion or pattern requires a fresh bake from the source scene.
 
 ## Choose the image worker
 

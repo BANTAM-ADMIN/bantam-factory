@@ -49,13 +49,15 @@ def prepare(args):
         raise ValueError("Choose a collection of body collision meshes separate from the garment")
     start, end = scene.frame_start, scene.frame_end
     fps = scene.render.fps / scene.render.fps_base
-    if not (1 <= end-start <= 119 and 1 <= fps <= 60):
-        raise ValueError("Use 2–120 timeline frames and 1–60 fps for a clothing bake")
+    if not (1 <= end-start <= 479 and 1 <= fps <= 60):
+        raise ValueError("Use 2–480 timeline frames and 1–60 fps for a clothing bake")
     scene.frame_set(start)
     graph = bpy.context.evaluated_depsgraph_get()
     rest, faces = geometry(garment, graph)
     if len(rest) != len(garment.data.vertices) or not 3 <= len(rest) <= 6000:
         raise ValueError("Use a single-layer simulation mesh with stable vertex order and at most 6,000 vertices")
+    if len(rest) * (end-start+1) > 720000:
+        raise ValueError("Reduce garment resolution or duration to at most 720,000 vertex samples")
     if not len(faces) or not np.isfinite(rest).all():
         raise ValueError("The garment must have finite triangle geometry")
     pins = np.array([v.index for v in garment.data.vertices if any(g.group == group and g.weight > 0 for g in v.groups)], dtype=np.int32)
@@ -85,6 +87,8 @@ def prepare(args):
         coords = np.concatenate(points)
         if not bodies:
             body_faces = np.concatenate(triangles)
+            if len(coords) * (end-start+1) > 1440000:
+                raise ValueError("Reduce collider resolution or duration to at most 1,440,000 vertex samples")
         if not 3 <= len(coords) <= 12000 or not len(body_faces) or not np.isfinite(coords).all():
             raise ValueError("Use finite, low-poly body colliders with up to 12,000 total vertices")
         bodies.append(coords)

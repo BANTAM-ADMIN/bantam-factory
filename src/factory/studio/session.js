@@ -133,8 +133,8 @@ export function availableStudioTools(config) {
     inputSchema: object({ script: string(240), renderer: enumOf("eevee", "cycles"), frames: array(number(-100000, 100000), 4) }, ["script"]),
   }, ...(config.nedo ? [{
     name: "studio_blender_cloth",
-    description: "Bake NeDO garment motion into an existing candidate .blend. Supply the garment mesh name, attachment vertex group name and collection of low-poly animated collision meshes. The scene must use metre units and a 2–120 frame timeline. Returns an editable scene, solver diagnostics and camera pixels. Use frames to inspect multiple poses.",
-    inputSchema: object({ blend: string(240), garment: string(96), pins: string(96), colliders: string(96), renderer: enumOf("eevee", "cycles"), frames: array(number(-100000,100000),4) }, ["blend","garment","pins","colliders"]),
+    description: "Bake NeDO garment motion into an existing candidate .blend. Supply the garment mesh name, attachment vertex group name and collection of low-poly animated collision meshes. The scene must use metre units and a 2–480 frame timeline within the vertex-sample budget. Returns an editable scene, solver diagnostics and camera pixels. Use frames to inspect multiple poses.",
+    inputSchema: object({ blend: string(240), garment: string(96), pins: string(96), colliders: string(96), fabric: enumOf("light", "medium", "structured"), renderer: enumOf("eevee", "cycles"), frames: array(number(-100000,100000),4) }, ["blend","garment","pins","colliders"]),
   }] : [])];
   return config.modelingWorker === "sculta" ? [...studioTools, ...modelTools] : studioTools;
 }

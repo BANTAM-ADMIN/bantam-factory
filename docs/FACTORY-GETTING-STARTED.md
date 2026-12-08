@@ -263,6 +263,25 @@ run or revise a plan, choose a new job ID and name the earlier one.
   --reuse-from shift-first --job-id shift-rechecked
 ```
 
+To compare two completed implementations of the same plan, give the preferred
+candidate first and the alternative second. Each directory must contain exactly
+the plan’s named `.mjs` files. Use a fresh output directory under an existing
+parent. Reconciliation uses Docker and can run with the model offline.
+
+```sh
+./bin/bantamfactory factory swarm reconcile plan.json ./team/candidate ./solo/candidate \
+  --output ./handoff --json
+```
+
+Bantam checks the base candidate first. If it fails, Bantam tries peer files
+with passing owner checks, processing dependencies before their consumers.
+The assembled candidate must pass every owner check, runnable handoff example,
+and the release check. If the combination fails and the entire peer passes,
+Bantam selects the peer. A verified result is written to `handoff/candidate/`.
+`handoff/result.json` records the checks, selected strategy, adopted owners,
+and SHA-256 hashes of the verified files. Exit code 0 means verified, 1 means
+held, and 2 means an input or verification error.
+
 For feedback on one module, pass its owner id and a nonempty UTF-8 file of
 up to 16 KiB when running the saved plan.
 

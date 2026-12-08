@@ -43,7 +43,7 @@ const handoffGlobals = new Set([
      Storage localStorage sessionStorage`.split(/\s+/).filter(name => name in globalThis),
 ]);
 
-function readPlan(file) {
+export function readSwarmPlan(file) {
   return normalizePlan(load(file), name => {
     if (typeof name !== "string" || !name.trim()) throw Error("each module and the final release need a Node test file");
     return fs.readFileSync(path.resolve(path.dirname(file), name), "utf8");
@@ -151,7 +151,7 @@ function validateHandoffExample(id, example) {
     throw Error("handoffExample for " + id + " must exercise api and assert an observable result");
 }
 
-function handoffTest(id, example) {
+export function handoffTest(id, example) {
   return [
     'import assert from "node:assert/strict";',
     'import test from "node:test";',
@@ -686,7 +686,7 @@ function promptFor(m, byId, feedback, peerSummary, responseIssue) {
   ];
 }
 
-async function checkSources(sources, check, verifier, scratch, signal, publicCheck = false) {
+export async function checkSources(sources, check, verifier, scratch, signal, publicCheck = false) {
   const dir = fs.mkdtempSync(path.join(scratch, "check-"));
   try {
     const work = path.join(dir, "work");
@@ -710,6 +710,17 @@ async function checkSources(sources, check, verifier, scratch, signal, publicChe
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+}
+
+export function swarmDependencies(owner, byId, sourceFor) {
+  const sources = new Map();
+  function add(id) {
+    if (sources.has(id)) return;
+    byId.get(id).deps.forEach(add);
+    sources.set(id, sourceFor(id));
+  }
+  owner.deps.forEach(add);
+  return sources;
 }
 
 function ownerInputs(m, byId) {
@@ -800,7 +811,7 @@ export async function runFactorySwarm({
     throw Error("swarm run requires --review-owner and --review-file together");
   if (reviewOwner !== null && (typeof reviewOwner !== "string" || !identifier.test(reviewOwner)))
     throw Error("--review-owner requires a module id");
-  const plan = readPlan(file);
+  const plan = readSwarmPlan(file);
   const byId = new Map(plan.modules.map(m => [m.id, m]));
   if (reviewOwner !== null && !byId.has(reviewOwner)) throw Error("unknown --review-owner " + reviewOwner + " in the swarm plan");
   const requestedReview = reviewOwner === null ? null : readPublicReview(reviewFile);
@@ -913,18 +924,8 @@ export async function runFactorySwarm({
     writer.append("station.released", { stationAttempt: attempt, productRevision: output });
     return { artifactRef, output, evidence };
   }
-  function dependencySources(m) {
-    const out = new Map();
-    function add(id) {
-      if (out.has(id)) return;
-      byId.get(id).deps.forEach(add);
-      out.set(id, artifacts.get(id).source);
-    }
-    m.deps.forEach(add);
-    return out;
-  }
   async function runOwner(m) {
-    const sources = dependencySources(m);
+    const sources = swarmDependencies(m, byId, id => artifacts.get(id).source);
     const targetedReuse = m.id === reviewOwner && Boolean(reuseFrom);
     const editBase = targetedReuse ? reviewBase : null;
     const suppliedPeers = targetedReuse ? peerSummary : "";

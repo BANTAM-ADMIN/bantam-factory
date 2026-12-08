@@ -57,7 +57,8 @@ export class StudioBrowser {
         "--cap-drop=ALL",
         "--security-opt=no-new-privileges",
         "--memory=768m",
-        "--pids-limit=160",
+        // Chromium threads count toward this limit. A 24-CPU playtest peaked at 177.
+        "--pids-limit=256",
         "--tmpfs",
         "/tmp:rw,size=192m",
         "-i",
@@ -90,7 +91,7 @@ export class StudioBrowser {
       this.pending = null;
       try {
         const r = JSON.parse(line);
-        if (r.error || !r.data) throw Error(r.error || "Missing screenshot");
+        if (r.error || (!r.data && !r.frameError)) throw Error(r.error || "Missing screenshot");
         p.resolve(r);
       } catch (e) {
         p.reject(e);

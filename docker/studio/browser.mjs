@@ -4,6 +4,7 @@ import fs from "node:fs/promises";
 import { createReadStream } from "node:fs";
 import path from "node:path";
 import { Script } from "node:vm";
+import { captureStudioViewport } from "./capture.mjs";
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
@@ -110,7 +111,10 @@ const pending = new Map(),
 let seq = 0,
   buf = "",
   session;
-chrome.once("exit", () => process.exit(1));
+chrome.once("exit", (code, signal) => {
+  console.error("Studio Chromium exited with " + (signal ?? "code " + code));
+  process.exit(1);
+});
 chrome.stdio[4].setEncoding("utf8");
 chrome.stdio[4].on("data", (chunk) => {
   buf += chunk;
@@ -120,7 +124,7 @@ chrome.stdio[4].on("data", (chunk) => {
     const p = pending.get(m.id);
     if (p) {
       pending.delete(m.id);
-      if (m.error) p.reject(Error(m.error.message));
+      if (m.error) p.reject(Error(p.method + ": " + m.error.message));
       else p.resolve(m.result);
     }
     if (m.method === "Runtime.exceptionThrown" && errors.length < 20)
@@ -140,6 +144,7 @@ function send(method, params = {}, sessionId = session, timeoutMs = 10000) {
       reject(Error(method + " timed out"));
     }, timeoutMs);
     pending.set(id, {
+      method,
       resolve(value) {
         clearTimeout(timer);
         resolve(value);
@@ -172,9 +177,55 @@ const keys = {
   ArrowLeft: 37,
   Backspace: 8,
 };
+// Keep one evaluation per page so another tool turn can collect its original result.
+let activeProbe;
+let missedFrames = 0;
+function startProbe(expression) {
+  let code = "(\n" + expression + "\n)";
+  try { new Script(code); } catch { code = expression; }
+  const source = JSON.stringify(code + "\n//# sourceURL=" + origin + "/studio-probe.js");
+  const operation = { expression, status: "pending" };
+  operation.completion = send("Runtime.evaluate", {
+    expression: `(async () => String(JSON.stringify(await eval(${source})) ?? "undefined").slice(0, 4096))()`,
+    awaitPromise: true, returnByValue: true, timeout: 4500,
+  }, session, 20000).then(({ result, exceptionDetails }) => {
+    if (exceptionDetails) {
+      operation.status = "error";
+      operation.error = String(exceptionDetails.exception?.description || exceptionDetails.text).slice(0, 600);
+    } else {
+      operation.status = "complete";
+      operation.value = result.value;
+    }
+  }, error => {
+    // The renderer can still have timers queued. Require a fresh document before further input.
+    operation.status = "expired";
+    operation.error = error.message;
+  });
+  return operation;
+}
+
+function probeProgress() {
+  if (activeProbe.status === "expired")
+    return { probeStatus: "expired", nextAction: "Open or reload the page before starting another action.", probeError: activeProbe.error };
+  return { probeStatus: activeProbe.status === "pending" ? "pending" : "ready",
+    nextAction: "Use resume to collect the original probe, or reload to discard it." };
+}
+
+async function collectProbe(waitMs) {
+  let timer;
+  try {
+    await Promise.race([activeProbe.completion, new Promise(resolve => { timer = setTimeout(resolve, waitMs); })]);
+  } finally { clearTimeout(timer); }
+  if (["pending", "expired"].includes(activeProbe.status)) return probeProgress();
+  if (activeProbe.status === "error") return { probeStatus: "error", probeError: activeProbe.error };
+  return { probe: activeProbe.value, probeStatus: "complete" };
+}
+
 async function act(a) {
-  let probe;
-  if (a.action === "open") {
+  let observation = {};
+  if (activeProbe && !["resume", "open", "reload", "look"].includes(a.action)) {
+    observation = { ...probeProgress(), actionApplied: false };
+  } else if (a.action === "open") {
     width = a.width;
     height = a.height;
     errors.length = 0;
@@ -188,31 +239,18 @@ async function act(a) {
     if (url.origin !== origin) throw Error("Open a project entry");
     const result = await send("Page.navigate", { url: url.href });
     if (result.errorText) throw Error(result.errorText);
-  } else if (a.action === "probe") {
-    // Parse here only. All execution, including local module imports, stays inside the page.
-    let code = "(\n" + a.expression + "\n)";
-    try { new Script(code); } catch { code = a.expression; }
-    const source = JSON.stringify(code + "\n//# sourceURL=" + origin + "/studio-probe.js");
-    const { result, exceptionDetails } = await send("Runtime.evaluate", {
-      expression: `(async () => {
-        let timer;
-        try {
-          const deadline = new Promise((_, reject) => { timer = setTimeout(() => reject(Error("Browser probe exceeded 3 seconds")), 3000); });
-          const value = await Promise.race([eval(${source}), deadline]);
-          return String(JSON.stringify(value) ?? "undefined").slice(0, 4096);
-        } finally { clearTimeout(timer); }
-      })()`,
-      awaitPromise: true,
-      returnByValue: true,
-      timeout: 4500,
-    });
-    if (exceptionDetails)
-      throw Error(
-        String(
-          exceptionDetails.exception?.description || exceptionDetails.text,
-        ).slice(0, 600),
-      );
-    probe = result.value;
+    activeProbe = undefined;
+  } else if (a.action === "probe" || a.action === "resume") {
+    const waitMs = a.probeWaitMs ?? 3000;
+    if (!Number.isInteger(waitMs) || waitMs < 100 || waitMs > 12000)
+      throw Error("probeWaitMs must be between 100 and 12000");
+    if (a.action === "probe") activeProbe = startProbe(a.expression);
+    if (!activeProbe) throw Error("No browser probe to resume");
+    observation = await collectProbe(waitMs);
+    if (a.action === "resume" && observation.probeStatus === "complete")
+      observation.probeExpression = activeProbe.expression;
+  } else if (a.action === "look" && activeProbe) {
+    observation = probeProgress();
   } else if (a.action === "click") {
     if (a.x < 0 || a.x >= width || a.y < 0 || a.y >= height)
       throw Error("Click outside viewport");
@@ -254,31 +292,28 @@ async function act(a) {
       deltaX: 0,
       deltaY: a.delta,
     });
-  else if (a.action === "reload")
+  else if (a.action === "reload") {
     await send("Page.reload", { ignoreCache: true });
-  else if (a.action !== "look") throw Error("Unknown browser action");
+    activeProbe = undefined;
+  } else if (a.action !== "look") throw Error("Unknown browser action");
   await delay(a.waitMs ?? 250);
-  const options = { format: "jpeg", quality: 78, captureBeyondViewport: false };
-  let shot;
-  try {
-    shot = await send("Page.captureScreenshot", options, session, 4000);
-  } catch {
-    // The compositor can miss an idle headless surface. Capture the viewport
-    // without dispatching the click/key a second time or resetting the session.
-    shot = await send(
-      "Page.captureScreenshot",
-      { ...options, fromSurface: false },
-      session,
-      4000,
-    );
+  const shot = await captureStudioViewport(send, session);
+  if (["complete", "error"].includes(observation.probeStatus)) activeProbe = undefined;
+  missedFrames = shot.frameError ? missedFrames + 1 : 0;
+  if (shot.frameError) {
+    observation.actionApplied ??= true;
+    const recovery = missedFrames > 1
+      ? "Frame capture is still failing. Open or reload the page to restore the viewport."
+      : "Use look to retry the screenshot without repeating the action.";
+    observation.nextAction = [observation.nextAction, recovery].filter(Boolean).join(" ");
   }
   return {
-    data: shot.data,
+    ...(shot.data ? { data: shot.data } : { frameError: shot.frameError }),
     mimeType: "image/jpeg",
     width,
     height,
     errors: errors.slice(),
-    probe,
+    ...observation,
   };
 }
 for await (const line of createInterface({ input: process.stdin })) {

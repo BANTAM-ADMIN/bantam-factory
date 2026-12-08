@@ -10,6 +10,7 @@ import {
   studioConfig,
 } from "../src/factory/studio/coordinator.js";
 import { createStudioToolset } from "../src/mcp/toolsets/studio.js";
+import { captureStudioViewport } from "../docker/studio/capture.mjs";
 import { withStudioCodexImageSlot } from "../src/factory/studio/media.js";
 import {
   editStudioHistory,
@@ -416,6 +417,108 @@ test("a coordinator can retrieve an exact source passage beyond its first page",
     "function",
   );
 });
+
+test("capture retries bring the same page forward and report a missing screenshot independently", async () => {
+  const methods = [];
+  let recover = true;
+  const send = async (method, params) => {
+    methods.push(method);
+    if (method === "Page.bringToFront") return {};
+    if (recover && params.fromSurface === false) return { data: "pixels" };
+    throw Error("Internal error");
+  };
+  assert.deepEqual(await captureStudioViewport(send, "page"), { data: "pixels" });
+  assert.deepEqual(methods, ["Page.captureScreenshot", "Page.bringToFront", "Page.captureScreenshot", "Page.captureScreenshot"]);
+  recover = false;
+  const result = await captureStudioViewport(send, "page");
+  assert.match(result.frameError, /Page.captureScreenshot.*Internal error/);
+  assert.equal(result.data, undefined);
+});
+
+test("a pending Studio probe retains its expression and cannot count a blocked click as a playtest", async t => {
+  const session = await openStudio({ root: temp(t), worker: { model: "test" } });
+  const frame = { data: "eA==", mimeType: "image/jpeg", width: 960, height: 640, errors: [] };
+  const replies = [
+    { probeStatus: "pending", nextAction: "Use resume" },
+    { probeStatus: "ready", actionApplied: false },
+    { probeStatus: "complete", probe: "42", probeExpression: "original()" },
+    { probeStatus: "pending" },
+    { probeStatus: "error", probeError: "fixture exception" },
+  ];
+  session.browser.frame = async () => ({ ...frame, ...replies.shift() });
+  const perform = args => session.perform("studio_browser", args);
+  await perform({ action: "probe", expression: "original()" });
+  assert.equal(session.pendingProbe, true);
+  assert.equal((await perform({ action: "click", x: 1, y: 1 })).actionApplied, false);
+  assert.equal(session.interactions, 0);
+  assert.deepEqual(session.probes, []);
+  await perform({ action: "resume", probeWaitMs: 500 });
+  assert.deepEqual(session.probes, [{ expression: "original()", result: "42" }]);
+  assert.equal(session.pendingProbe, false);
+  await perform({ action: "probe", expression: "rejected()" });
+  await assert.rejects(perform({ action: "resume" }), /fixture exception/);
+  assert.equal(session.pendingProbe, false);
+  assert.equal(session.probes.length, 1);
+  await assert.rejects(perform({ action: "resume", expression: "other()" }), /original expression/);
+  replies.push({ data: undefined, actionApplied: true, frameError: "Page.captureScreenshot: Internal error",
+    nextAction: "Use look" });
+  const click = await perform({ action: "click", x: 1, y: 1, probeWaitMs: 300 });
+  assert.equal(click.image, undefined);
+  assert.equal(click.frame, undefined);
+  assert.equal(click.actionApplied, true);
+  assert.equal(session.interactions, 1);
+  assert.equal(session.frameMissing, true);
+  replies.push({});
+  assert.ok((await perform({ action: "look" })).image.data);
+  assert.equal(session.frameMissing, false);
+});
+
+test("a real browser resumes the original async probe and reload discards outstanding work",
+  { skip: process.env.BANTAM_TEST_STUDIO_BROWSER !== "1" }, async t => {
+    const session = await openStudio({ root: temp(t), worker: { model: "test" } });
+    t.after(() => session.close());
+    fs.writeFileSync(path.join(session.site, "index.html"), "<button onclick='window.clicks++'>Issue</button><script>window.clicks=0</script>");
+    const perform = args => session.perform("studio_browser", args);
+    await perform({ action: "open" });
+    const expression = "new Promise(resolve => { document.querySelector('button').click(); setTimeout(() => resolve(window.clicks), 1600) })";
+    const first = await perform({ action: "probe", expression, probeWaitMs: 100 });
+    assert.equal(first.probeStatus, "pending");
+    assert.ok(first.image.data && fs.existsSync(path.join(session.dir, first.frame)));
+    const second = await perform({ action: "probe", expression, probeWaitMs: 100 });
+    assert.equal(second.actionApplied, false);
+    assert.equal((await perform({ action: "resume" })).probe, "1");
+    assert.equal(session.probes.at(-1).expression, expression);
+    await assert.rejects(perform({ action: "resume" }), /No browser probe/);
+    await perform({ action: "probe", expression: "new Promise(() => {})", probeWaitMs: 100 });
+    await perform({ action: "reload" });
+    assert.equal((await perform({ action: "probe", expression: "window.clicks" })).probe, "0");
+  });
+
+test("Studio Chromium renders distinct color emoji for visual playtests",
+  { skip: process.env.BANTAM_TEST_STUDIO_BROWSER !== "1" }, async t => {
+    const session = await openStudio({ root: temp(t), worker: { model: "test" } });
+    t.after(() => session.close());
+    fs.writeFileSync(path.join(session.site, "index.html"), "<title>Glyph test</title>");
+    await session.perform("studio_browser", { action: "open" });
+    const { probe } = await session.perform("studio_browser", { action: "probe", expression: `(() => {
+      const canvas = document.createElement('canvas');
+      canvas.width = canvas.height = 64;
+      const ctx = canvas.getContext('2d');
+      ctx.font = '42px sans-serif';
+      const glyphs = new Set();
+      let colored = 0;
+      for (const symbol of ['🦊', '🦉', '🦋']) {
+        ctx.clearRect(0, 0, 64, 64);
+        ctx.fillText(symbol, 2, 48);
+        glyphs.add(canvas.toDataURL());
+        const pixels = ctx.getImageData(0, 0, 64, 64).data;
+        if (pixels.some((r, i) => i % 4 === 0 && pixels[i + 3] > 128 &&
+          Math.max(r, pixels[i + 1], pixels[i + 2]) - Math.min(r, pixels[i + 1], pixels[i + 2]) > 30)) colored++;
+      }
+      return {distinct: glyphs.size, colored};
+    })()` });
+    assert.deepEqual(JSON.parse(probe), { distinct: 3, colored: 3 });
+  });
 
 test(
   "MCP returns native pixels from persistent offline browsers with separate caller state",

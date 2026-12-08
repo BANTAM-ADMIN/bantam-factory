@@ -393,7 +393,7 @@ export function stateAuditProbePassed(action, {
   if (typeof operatorProbeSource === "string") {
     return hasSemanticAssertion(operatorProbeSource) && probeCoversTaskObligations(operatorProbeSource, task);
   }
-  if (isInlineEvalProbe(command)) {
+  if (isInlineEvalProbe(action.c)) {
     return hasSemanticAssertion(command) && probeCoversTaskObligations(command, task);
   }
   if (!isTestCommand(command)) return false;

@@ -286,7 +286,7 @@ export function snapshotTree(root, { include = null } = {}) {
   return out;
 }
 
-function underEditable(rel, editable) {
+export function underEditable(rel, editable) {
   return editable.some((prefix) => {
     const pre = prefix.replace(/\/$/, "");
     return rel === pre || rel.startsWith(pre + "/");

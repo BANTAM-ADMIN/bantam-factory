@@ -54,6 +54,11 @@ JavaScript check in the input workspace. When a focused assertion is required,
 the supervisor can execute that check with its original bytes through the
 ordinary shell and assertion checks. A failed check returns to the worker.
 
+Pass `--editable src` to limit a general build to that directory, or
+`--editable src/lib.js,tests/lib.test.js` to name individual files.
+The worker sees the permitted paths and can run inline checks. Final inspection
+compares the candidate with the starting tree before running the verifier.
+
 Use your project's test command. `--focused-verify` gives the worker feedback;
 `--verify` checks the final candidate. The factory copies existing project
 inputs and a real `node_modules` directory; it does not install the project's

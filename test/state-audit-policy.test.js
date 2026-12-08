@@ -140,6 +140,18 @@ EOF`,
   );
 });
 
+test("state audit accepts an interpreter reading its own standard input without an explicit dash", () => {
+  const body = "import assert from 'node:assert/strict';\nassert.equal(5 - 1, 4);";
+  const call = (command, observation = "exit 0") =>
+    stateAuditProbePassed({ a: "shell", c: command }, { observation });
+  const command = "node --input-type=module <<'CHECK'\n" + body + "\nCHECK";
+  assert.equal(call(command), true);
+  assert.equal(call(command, "exit 1"), false);
+  assert.equal(call(command.replace("node --input-type=module", "node check.mjs")), false);
+  assert.equal(call(command + "\necho done"), false);
+  assert.equal(call(command.replace("assert.equal(5 - 1, 4);", "").replace("import assert from 'node:assert/strict';", "console.log('done');")), false);
+});
+
 test("successful heredoc lifecycle proof resolves the audit without a done deferral", async (t) => {
   const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "bantam-state-heredoc-"));
   t.after(() => fs.rmSync(workspace, { recursive: true, force: true }));

@@ -83,6 +83,77 @@ describe("BANTAMFACTORY isolated coding cell", () => {
       assert.equal(received, focusedVerificationScript ?? "node verify.js");
     }
   });
+  it("checks a general build's declared editable paths before running its final verifier", async () => {
+    const { workspace, factoryRoot } = fixture();
+    const output = sink(), errors = sink();
+    fs.writeFileSync(path.join(workspace, "original.txt"), "keep");
+    let inspections = 0;
+    const exit = await runFactoryCommand(["factory", "build", "change old to new",
+      "--editable", "value.txt", "--verify", "node verify.js", "--json",
+      "--factory-home", factoryRoot], {
+      cwd: workspace, stdout: output, stderr: errors,
+      runAgentFn: async options => {
+        const result = await successfulAgent()(options);
+        fs.renameSync(path.join(options.workspace, "original.txt"), path.join(options.workspace, "notes.txt"));
+        return result;
+      },
+      verifier: async () => { inspections++; return { pass: true, status: "pass" }; },
+    });
+    assert.equal(exit, 1, errors.text());
+    const job = JSON.parse(output.text());
+    const manifest = JSON.parse(fs.readFileSync(job.manifest, "utf8"));
+    assert.deepEqual(manifest.editablePaths, ["value.txt"]);
+    assert.deepEqual(manifest.finalInspection.paths, ["notes.txt", "original.txt"]);
+    assert.equal(inspections, 0);
+    await assert.rejects(applyFactoryCodingCell({ manifestPath: job.manifest }), /not released/);
+  });
+
+  it("allows declared files and subtrees, including new tests, and restores other shell writes", async () => {
+    const { workspace, factoryRoot } = fixture();
+    fs.mkdirSync(path.join(workspace, "checks"));
+    fs.mkdirSync(path.join(workspace, "docs"));
+    fs.writeFileSync(path.join(workspace, "docs", "keep"), "original");
+    fs.symlinkSync("../docs", path.join(workspace, "checks", "linked"), "dir");
+    const built = await runFactoryCodingCell({
+      workspace, root: factoryRoot, task: "change old to new and add a check", editablePaths: ["value.txt", "checks/"],
+      verificationScript: "node verify.js",
+      runAgentFn: async options => {
+        assert.equal(options.editGuard("value.txt"), null);
+        assert.equal(options.editGuard("checks/new.test.js"), null);
+        assert.equal(options.editGuard("/app/checks/new.test.js"), null);
+        assert.equal(options.editGuard("checks-old/new.js"), "out-of-scope");
+        assert.equal(options.editGuard("checks/linked/note"), "out-of-scope");
+        fs.symlinkSync("../docs/missing", path.join(options.workspace, "checks", "missing"));
+        assert.equal(options.editGuard("checks/missing"), "out-of-scope");
+        fs.unlinkSync(path.join(options.workspace, "checks", "missing"));
+        const before = options.shellScopeGuard.capture();
+        fs.writeFileSync(path.join(options.workspace, "checks", "new.test.js"), "// check");
+        fs.writeFileSync(path.join(options.workspace, "report"), "scratch");
+        const rolled = options.shellScopeGuard.rollback(before);
+        assert.deepEqual(rolled.violations.map(v => v.path), ["report"]);
+        assert.equal(fs.existsSync(path.join(options.workspace, "report")), false);
+        assert.equal(fs.existsSync(path.join(options.workspace, "checks", "new.test.js")), true);
+        return successfulAgent()(options);
+      },
+    });
+    assert.equal(built.manifest.status, "released");
+  });
+
+  it("rejects an empty or non-relative editable declaration before starting the worker", async () => {
+    const { workspace, factoryRoot } = fixture();
+    for (const value of [[], [""], ["../outside"], ["/outside"], ["C:/elsewhere"]]) {
+      await assert.rejects(runFactoryCodingCell({
+        workspace, root: factoryRoot, task: "change old to new", editablePaths: value, verificationScript: "node verify.js",
+      }), /editable/);
+    }
+    for (const value of ["", "src,,docs"]) {
+      const errors = sink();
+      assert.equal(await runFactoryCommand(["factory", "build", "change old to new", "--verify", "node verify.js",
+        "--editable", value], { cwd: workspace, stdout: sink(), stderr: errors }), 2);
+      assert.match(errors.text(), /--editable/);
+    }
+  });
+
   it("contains typed and legacy controller stops even when completion and verification claim success", async () => {
     const cases = [
       { controllerStop: { kind: "progress-gate", turn: 12 } },

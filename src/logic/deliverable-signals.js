@@ -125,12 +125,20 @@ export function isDeliverableRun(cmd, { editedNames } = {}) {
 // baseline suite sat red on its edit. Probe streaks feed the same auto-verify
 // breaker that blind edits do.
 export function isInlineEvalProbe(cmd) {
+  // Node reads its program from stdin when no script argument is given.
+  // Accept a single literal here-document, so input to a named program or
+  // the exit status of a subsequent shell command cannot stand in for it.
+  const lines = String(cmd ?? "").replace(/(?:\r?\n)+$/, "").split(/\r?\n/);
+  const literal = /^\s*(?:node|nodejs)(?:[ \t]+--input-type(?:=|[ \t]+)(?:module|commonjs))?[ \t]*<<[ \t]*(['"])([A-Za-z_]\w*)\1[ \t]*$/.exec(lines[0]);
+  if (literal) return lines.length > 2 && lines.indexOf(literal[2], 1) === lines.length - 1;
   return shellSegments(cmd).some((segment) => {
-    const words = unwrapLaunchers(splitShellWords(segment));
+    const heredoc = /(?:^|\s)<<-?\s*['"]?[A-Za-z_][A-Za-z0-9_]*['"]?/m.exec(segment);
+    const launcher = heredoc ? segment.slice(0, heredoc.index) : segment;
+    const words = unwrapLaunchers(splitShellWords(launcher));
     if (!words.length) return false;
     const base = executableName(words[0]);
     const args = words.slice(1);
-    const stdinHereDoc = args.includes("-") && /(?:^|\s)<<-?\s*['"]?[A-Za-z_][A-Za-z0-9_]*['"]?/m.test(segment);
+    const stdinHereDoc = Boolean(heredoc) && args.includes("-");
     if (/^python3?$/.test(base)) return args.includes("-c") || stdinHereDoc;
     if (base === "node" || base === "nodejs") {
       return args.some((a) => a === "-e" || a === "-p" || a === "--eval" || a === "--print")

@@ -620,6 +620,11 @@ export async function runFactoryCommand(argv, {
         stderr.write("factory: keyed-lifecycle cell requires --public-verify COMMAND\n");
         return 2;
       }
+      if (selectedCell === "general" && args.editable !== undefined && (typeof args.editable !== "string" ||
+          args.editable.split(",").some(value => !value.trim()))) {
+        stderr.write("factory: --editable requires comma-separated workspace paths\n");
+        return 2;
+      }
       let selectedModel = model;
       let ownedModel = null;
       const explicitWorker = args.codex || args.endpoint || args.profile || args.model
@@ -653,6 +658,8 @@ export async function runFactoryCommand(argv, {
         root,
         jobId: typeof args["job-id"] === "string" ? args["job-id"] : null,
         model: selectedModel,
+        editablePaths: typeof args.editable === "string"
+          ? args.editable.split(",").map(value => value.trim()).filter(Boolean) : undefined,
         verificationTimeoutMs: verificationTimeoutMs.value,
         ...(runAgentFn === undefined ? {} : { runAgentFn }),
         verifier,
@@ -664,7 +671,6 @@ export async function runFactoryCommand(argv, {
             ...common,
             focusedVerificationScript: typeof args["focused-verify"] === "string" ? args["focused-verify"] : null,
             publicVerificationScript: args["public-verify"],
-            editablePaths: typeof args.editable === "string" ? args.editable.split(",").map((value) => value.trim()).filter(Boolean) : undefined,
             diagnosisMaxTurns: diagnosisTurns.value,
             mutationMaxTurns: mutationTurns.value,
             maxReworkCycles: reworkCycles.value,
@@ -950,7 +956,7 @@ export function resolveFactoryHome({ cwd = process.cwd(), env = process.env, exp
 export function factoryUsage() {
   return `bantam factory engineer <job-id> [--json]
 bantam factory claims [--verify] [--require C0..C6] [--ladder FILE] [--json]
-bantam factory build "<task>" --verify "<command>" [--cell general|keyed-lifecycle] [--think auto|always|off (general cell; default auto)] [--focused-verify "<command>"] [--handoff-file PATH [--handoff-probe CHECK.mjs]] [--public-verify "<command>"] [--codex --model sol|luna --effort LEVEL] [--workspace DIR] [--max-turns N] [--job-id ID] [--factory-home DIR] [--json]
+bantam factory build "<task>" --verify "<command>" [--cell general|keyed-lifecycle] [--think auto|always|off (general cell; default auto)] [--focused-verify "<command>"] [--editable PATH[,PATH...]] [--handoff-file PATH [--handoff-probe CHECK.mjs]] [--public-verify "<command>"] [--codex --model sol|luna --effort LEVEL] [--workspace DIR] [--max-turns N] [--job-id ID] [--factory-home DIR] [--json]
 bantam factory settings image-worker [local|codex|off] [--cui-root CUI_DIR] [--comfy-config FILE]
 bantam factory swarm studio "<goal>" [--workspace PUBLIC_SITE] [--history-mode rolling|editable] [--image-worker local|codex|off] [--cui-root CUI_DIR] [--comfy-config FILE] [--endpoint URL] [--max-turns N]
 bantam factory swarm plan "<task>" [--shared-example TEXT] [--review-file FILE] [--reference-module FILE | --checks-dir DIR] [--endpoint URL]

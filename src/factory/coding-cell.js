@@ -10,6 +10,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { runAgent } from "../agent.js";
+import { createPathScopeGuard, underEditable } from "../scope-guard.js";
 import { normalizeThinkMode } from "../thinking.js";
 import { writeJsonAtomic } from "../atomic-file.js";
 import { wasControllerStopped } from "../controller-stop.js";
@@ -81,6 +82,7 @@ export async function runFactoryCodingCell({
   task,
   verificationScript,
   focusedVerificationScript = null,
+  editablePaths = null,
   handoffFile = null,
   handoffProbe = null,
   copyPreservationStation = process.env.BANTAM_COPY_PRESERVATION_STATION ?? 'auto',
@@ -103,6 +105,7 @@ export async function runFactoryCodingCell({
   const source = requireDirectory(workspace, "factory source workspace");
   const request = requireString(task, "factory task");
   const finalVerifier = requireString(verificationScript, "factory verification command");
+  const editable = editablePaths === null ? null : normalizeEditablePaths(editablePaths);
   if (typeof runAgentFn !== "function") throw new TypeError("factory runAgentFn must be a function");
   if (typeof verifier !== "function") throw new TypeError("factory verifier must be a function");
   if (handoffFile !== null) {
@@ -148,6 +151,23 @@ export async function runFactoryCodingCell({
     store.materialize(baseline.commit, candidateWorkspace);
     copyRuntimeDependencies(source, candidateWorkspace);
     const { registry, route, assets } = codingCellLine();
+    const physicalRoot = editable && fs.realpathSync(candidateWorkspace);
+    const editGuard = editable && Object.assign(relative => {
+      const target = path.resolve(candidateWorkspace, relative.replace(/^\/app\/|^~\//, ""));
+      const name = path.relative(candidateWorkspace, target).split(path.sep).join("/");
+      if (!underEditable(name, editable)) return "out-of-scope";
+      // A new file can sit below an existing in-workspace directory alias.
+      let ancestor = target;
+      while (!fs.lstatSync(ancestor, { throwIfNoEntry: false })) ancestor = path.dirname(ancestor);
+      let physical;
+      try { physical = path.resolve(fs.realpathSync(ancestor), path.relative(ancestor, target)); }
+      catch (error) {
+        if (["ENOENT", "ENOTDIR", "ELOOP"].includes(error.code)) return "out-of-scope";
+        throw error;
+      }
+      const resolved = path.relative(physicalRoot, physical).split(path.sep).join("/");
+      return underEditable(resolved, editable) ? null : "out-of-scope";
+    }, { editable });
     const chassis = (revision) => ({
       schema: 1,
       kind: "bantam.factory-workspace",
@@ -164,8 +184,13 @@ export async function runFactoryCodingCell({
       "bantam.factory.agent-cell/v1": async (_order, { emit }) => {
         const usageBefore = usageSnapshot(workerModel);
         agentResult = await runAgentFn({
-          task: request,
+          task: editable
+            ? request + "\n\nWorkspace write scope (files and directory subtrees): " + JSON.stringify(editable)
+              + ". Run additional checks inline if their files would be outside this scope."
+            : request,
           workspace: candidateWorkspace,
+          ...(editable && { editGuard, shellScopeGuard: createPathScopeGuard(candidateWorkspace,
+            relative => !underEditable(relative, editable)) }),
           ...(workerModel === undefined ? {} : { model: workerModel }),
           maxTurns,
           // Match the normal CLI's critical-boundary reasoning default.
@@ -211,6 +236,13 @@ export async function runFactoryCodingCell({
         evidence: [{ kind: "agent-disposition", result: compactAgentResult(agentResult) }],
       })],
       [gaugeRef(assets.inspection), async () => {
+        const outside = editable
+          ? store.changedPaths(baseline.tree, candidate.tree).filter(name => !underEditable(name, editable))
+          : [];
+        if (outside.length) {
+          finalInspection = { pass: false, status: "out-of-scope", paths: outside };
+          return { status: "fail", evidence: [finalInspection] };
+        }
         finalInspection = await verifier(candidateWorkspace, finalVerifier, verificationTimeoutMs, {
           signal, shellSandbox, shellNetwork, dockerImage, processRunner: shellProcessRunner,
         });
@@ -243,6 +275,7 @@ export async function runFactoryCodingCell({
       storeRoot,
       routeRef: route.ref,
       task: request,
+      ...(editable ? { editablePaths: editable } : {}),
       ...(handoffFile ? { handoffFile } : {}),
       ...(operatorProbe ? { handoffProbe: operatorProbe } : {}),
       verification: { focused: optionalString(focusedVerificationScript), final: finalVerifier, timeoutMs: verificationTimeoutMs },
@@ -490,6 +523,20 @@ function compactAgentEvent(event) {
   const copy = JSON.parse(JSON.stringify(event));
   if (typeof copy.detail === "string") copy.detail = copy.detail.slice(0, 4_000);
   return copy;
+}
+
+function normalizeEditablePaths(paths) {
+  if (!Array.isArray(paths) || !paths.length) throw new Error("--editable requires workspace-relative files or directories");
+  return [...new Set(paths.map(value => {
+    if (typeof value !== "string" || /[\x00-\x1f]/.test(value)) throw new Error("invalid editable path");
+    const name = value.trim().replaceAll("\\", "/");
+    const normalized = path.posix.normalize(name).replace(/\/$/, "");
+    if (!name || normalized === "." || !normalized || path.posix.isAbsolute(name) ||
+        /^[a-z]:/i.test(name) || name.split("/").includes("..")) {
+      throw new Error("invalid workspace-relative editable path: " + value);
+    }
+    return normalized;
+  }))];
 }
 
 function inspectionStatus(result) {

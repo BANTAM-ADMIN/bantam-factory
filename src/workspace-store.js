@@ -118,6 +118,12 @@ export class WorkspaceStore {
     return { commit: String(commit), tree, destination: target };
   }
 
+  changedPaths(before, after) {
+    const raw = gitStore(this.gitDir, ["diff-tree", "-r", "--no-commit-id", "--no-renames",
+      "--name-only", "-z", before, after, "--"], { encoding: "buffer" });
+    return splitNul(raw).map(record => record.toString("utf8"));
+  }
+
   treeOf(commit) {
     return gitStore(this.gitDir, ["rev-parse", `${commit}^{tree}`]).trim();
   }

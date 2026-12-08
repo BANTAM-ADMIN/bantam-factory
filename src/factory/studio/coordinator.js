@@ -216,6 +216,8 @@ export async function runStudio({
         if (choice.tool === "finish") {
           if (choice.args.status === "reviewed" && s.pendingProbe)
             throw Error("Collect the pending browser probe with resume or reopen the page before concluding");
+          if (choice.args.status === "reviewed" && s.frameMissing)
+            throw Error("Recover the current browser frame before concluding the visual review");
           if (choice.args.status === "reviewed" && !s.interactions)
             throw Error(
               "Exercise the current candidate in the browser before concluding",
@@ -236,10 +238,11 @@ export async function runStudio({
             choice.args,
           );
           if (image) pixels = image;
-          if (choice.tool === "studio_build") pixels = null;
+          if (result.frameError || ["studio_build", "studio_media"].includes(choice.tool)) pixels = null;
           observed = result;
         }
       } catch (error) {
+        if (choice.tool === "studio_browser") pixels = null;
         observed = { error: error.message };
       }
       const row = { turn, ...choice, observed };

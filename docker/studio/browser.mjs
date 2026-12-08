@@ -4,6 +4,7 @@ import fs from "node:fs/promises";
 import { createReadStream } from "node:fs";
 import path from "node:path";
 import { Script } from "node:vm";
+import { captureStudioViewport } from "./capture.mjs";
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
@@ -110,7 +111,10 @@ const pending = new Map(),
 let seq = 0,
   buf = "",
   session;
-chrome.once("exit", () => process.exit(1));
+chrome.once("exit", (code, signal) => {
+  console.error("Studio Chromium exited with " + (signal ?? "code " + code));
+  process.exit(1);
+});
 chrome.stdio[4].setEncoding("utf8");
 chrome.stdio[4].on("data", (chunk) => {
   buf += chunk;
@@ -120,7 +124,7 @@ chrome.stdio[4].on("data", (chunk) => {
     const p = pending.get(m.id);
     if (p) {
       pending.delete(m.id);
-      if (m.error) p.reject(Error(m.error.message));
+      if (m.error) p.reject(Error(p.method + ": " + m.error.message));
       else p.resolve(m.result);
     }
     if (m.method === "Runtime.exceptionThrown" && errors.length < 20)
@@ -140,6 +144,7 @@ function send(method, params = {}, sessionId = session, timeoutMs = 10000) {
       reject(Error(method + " timed out"));
     }, timeoutMs);
     pending.set(id, {
+      method,
       resolve(value) {
         clearTimeout(timer);
         resolve(value);
@@ -174,6 +179,7 @@ const keys = {
 };
 // Keep one evaluation per page so another tool turn can collect its original result.
 let activeProbe;
+let missedFrames = 0;
 function startProbe(expression) {
   let code = "(\n" + expression + "\n)";
   try { new Script(code); } catch { code = expression; }
@@ -291,24 +297,18 @@ async function act(a) {
     activeProbe = undefined;
   } else if (a.action !== "look") throw Error("Unknown browser action");
   await delay(a.waitMs ?? 250);
-  const options = { format: "jpeg", quality: 78, captureBeyondViewport: false };
-  let shot;
-  try {
-    shot = await send("Page.captureScreenshot", options, session, 4000);
-  } catch {
-    // The compositor can miss an idle headless surface. Capture the viewport
-    // without dispatching the click/key a second time or resetting the session.
-    shot = await send(
-      "Page.captureScreenshot",
-      { ...options, fromSurface: false },
-      session,
-      4000,
-    );
-  }
-  // Keep a completed evaluation collectible if capturing its screenshot fails.
+  const shot = await captureStudioViewport(send, session);
   if (["complete", "error"].includes(observation.probeStatus)) activeProbe = undefined;
+  missedFrames = shot.frameError ? missedFrames + 1 : 0;
+  if (shot.frameError) {
+    observation.actionApplied ??= true;
+    const recovery = missedFrames > 1
+      ? "Frame capture is still failing. Open or reload the page to restore the viewport."
+      : "Use look to retry the screenshot without repeating the action.";
+    observation.nextAction = [observation.nextAction, recovery].filter(Boolean).join(" ");
+  }
   return {
-    data: shot.data,
+    ...(shot.data ? { data: shot.data } : { frameError: shot.frameError }),
     mimeType: "image/jpeg",
     width,
     height,

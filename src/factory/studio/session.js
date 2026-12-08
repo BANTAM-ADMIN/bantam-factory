@@ -121,8 +121,6 @@ function readText(site, name) {
 }
 function browserAction(args) {
   const a = { ...args };
-  if (a.probeWaitMs !== undefined && !["probe", "resume"].includes(a.action))
-    throw Error("probeWaitMs applies to probe and resume");
   if (a.action === "resume" && a.expression !== undefined)
     throw Error("resume collects the original expression");
   for (const field of {
@@ -150,6 +148,7 @@ export class StudioSession {
     this.goal = goal;
     this.probes = [];
     this.pendingProbe = false;
+    this.frameMissing = false;
     this.signal = signal;
     this.browser = new StudioBrowser(this.site);
     this.busy = false;
@@ -371,12 +370,13 @@ export class StudioSession {
       }
       const a = browserAction(args);
       const frame = await this.browser.frame(a);
-      const relative =
-        "frames/" + String(++this.frameCount).padStart(4, "0") + ".jpg";
-      fs.writeFileSync(
-        path.join(this.dir, relative),
-        Buffer.from(frame.data, "base64"),
-      );
+      const visual = {};
+      this.frameMissing = !frame.data;
+      if (frame.data) {
+        visual.frame = "frames/" + String(++this.frameCount).padStart(4, "0") + ".jpg";
+        fs.writeFileSync(path.join(this.dir, visual.frame), Buffer.from(frame.data, "base64"));
+        visual.image = { type: "image", mimeType: frame.mimeType, data: frame.data };
+      }
       const expression = frame.probeExpression ?? a.expression;
       this.pendingProbe = ["pending", "ready", "expired"].includes(frame.probeStatus);
       if (frame.probeStatus === "error") throw Error(frame.probeError);
@@ -385,16 +385,16 @@ export class StudioSession {
       if (frame.actionApplied !== false && ["click", "key", "text", "scroll"].includes(a.action))
         this.interactions++;
       return {
-        frame: relative,
+        ...visual,
         width: frame.width,
         height: frame.height,
         errors: frame.errors,
         ...(frame.probeStatus && { probeStatus: frame.probeStatus }),
         ...(frame.nextAction && { nextAction: frame.nextAction }),
         ...(frame.probeError && { error: frame.probeError }),
-        ...(frame.actionApplied === false && { actionApplied: false }),
+        ...(frame.actionApplied !== undefined && { actionApplied: frame.actionApplied }),
+        ...(frame.frameError && { frameError: frame.frameError }),
         ...(frame.probe !== undefined && { probe: frame.probe }),
-        image: { type: "image", mimeType: frame.mimeType, data: frame.data },
       };
     } finally {
       this.busy = false;

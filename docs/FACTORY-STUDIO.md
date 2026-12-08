@@ -18,6 +18,10 @@ input reports `actionApplied: false`. If the
 20-second execution deadline expires, open or reload the page to start fresh.
 An action already applied to application storage may persist across reload.
 
+If Chromium applies an action but cannot capture the frame, Studio returns the
+action or probe result with `frameError` and a recovery action. Use `look` to
+retry the screenshot. Repeated capture failures may require a page reload.
+
 Rebuild the browser image with the command below when upgrading an existing
 installation to use resumable probes and the included color emoji font.
 

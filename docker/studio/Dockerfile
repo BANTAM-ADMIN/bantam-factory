@@ -3,5 +3,5 @@ RUN apk add --no-cache chromium font-noto
 RUN apk add --no-cache font-noto-emoji
 ENV HOME=/tmp
 USER node
-COPY browser.mjs /opt/studio/browser.mjs
+COPY browser.mjs capture.mjs /opt/studio/
 ENTRYPOINT ["node","/opt/studio/browser.mjs"]

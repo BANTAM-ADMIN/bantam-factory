@@ -10,6 +10,7 @@ import {
   studioConfig,
 } from "../src/factory/studio/coordinator.js";
 import { createStudioToolset } from "../src/mcp/toolsets/studio.js";
+import { captureStudioViewport } from "../docker/studio/capture.mjs";
 import { withStudioCodexImageSlot } from "../src/factory/studio/media.js";
 import {
   editStudioHistory,
@@ -417,6 +418,23 @@ test("a coordinator can retrieve an exact source passage beyond its first page",
   );
 });
 
+test("capture retries bring the same page forward and report a missing screenshot independently", async () => {
+  const methods = [];
+  let recover = true;
+  const send = async (method, params) => {
+    methods.push(method);
+    if (method === "Page.bringToFront") return {};
+    if (recover && params.fromSurface === false) return { data: "pixels" };
+    throw Error("Internal error");
+  };
+  assert.deepEqual(await captureStudioViewport(send, "page"), { data: "pixels" });
+  assert.deepEqual(methods, ["Page.captureScreenshot", "Page.bringToFront", "Page.captureScreenshot", "Page.captureScreenshot"]);
+  recover = false;
+  const result = await captureStudioViewport(send, "page");
+  assert.match(result.frameError, /Page.captureScreenshot.*Internal error/);
+  assert.equal(result.data, undefined);
+});
+
 test("a pending Studio probe retains its expression and cannot count a blocked click as a playtest", async t => {
   const session = await openStudio({ root: temp(t), worker: { model: "test" } });
   const frame = { data: "eA==", mimeType: "image/jpeg", width: 960, height: 640, errors: [] };
@@ -442,7 +460,17 @@ test("a pending Studio probe retains its expression and cannot count a blocked c
   assert.equal(session.pendingProbe, false);
   assert.equal(session.probes.length, 1);
   await assert.rejects(perform({ action: "resume", expression: "other()" }), /original expression/);
-  await assert.rejects(perform({ action: "look", probeWaitMs: 300 }), /applies to probe/);
+  replies.push({ data: undefined, actionApplied: true, frameError: "Page.captureScreenshot: Internal error",
+    nextAction: "Use look" });
+  const click = await perform({ action: "click", x: 1, y: 1, probeWaitMs: 300 });
+  assert.equal(click.image, undefined);
+  assert.equal(click.frame, undefined);
+  assert.equal(click.actionApplied, true);
+  assert.equal(session.interactions, 1);
+  assert.equal(session.frameMissing, true);
+  replies.push({});
+  assert.ok((await perform({ action: "look" })).image.data);
+  assert.equal(session.frameMissing, false);
 });
 
 test("a real browser resumes the original async probe and reload discards outstanding work",

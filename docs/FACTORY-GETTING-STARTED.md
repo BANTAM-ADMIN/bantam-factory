@@ -264,6 +264,34 @@ run or revise a plan, choose a new job ID and name the earlier one.
   --reuse-from shift-first --job-id shift-rechecked
 ```
 
+To build the whole project independently alongside its file owners, use
+`swarm pair`. One local model slot writes all the modules. The team uses the
+remaining slots as dependencies become ready. The default total is four.
+The server must offer at least two slots.
+
+```sh
+./bin/bantamfactory factory swarm pair examples/factory/swarm-shift/plan.json \
+  --slots 4 --job-id shift-pair --json
+```
+
+Bantam checks both builds and prefers the team when it passes. It can adopt
+individual solo files or select the whole solo project. Supply
+`--acceptance-test path/to/check.mjs` to run an additional Node integration
+test on each proposed handoff that passes the ordinary release suite.
+Only the verifier receives this test. When two complete projects produce a
+held handoff, a reviewer compares their source against the public assignment
+and proposes an executable assertion. Bantam runs it against the team. If it
+reproduces a failure, Bantam also tries it on the solo build, gives one team
+owner the test and its observed result, and checks the revised handoff. The
+original owner, integration and optional acceptance tests decide release.
+
+The JSON result gives each build’s elapsed time, model calls, selected files,
+and verification receipts. A verified handoff sets `candidate` to the output
+directory. A held run exits with status 1. Records and a snapshot of the plan
+and supplied tests are under
+`$BANTAM_FACTORY_HOME/pairs/<job-id>/`. The ordinary team job lives under
+`swarm/team/` within that directory and can be used in later runs.
+
 To compare two completed implementations of the same plan, give the preferred
 candidate first and the alternative second. Each input can be a directory with
 exactly the plan’s named `.mjs` files, or a finished `swarm/<job-id>/` directory

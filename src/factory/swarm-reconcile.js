@@ -48,11 +48,38 @@ export async function reconcileSwarmCandidates({ file, baseDir, peerDir, output,
     return { check };
   }
   const passes = owner => owner.check.pass && (owner.handoff?.pass ?? true);
-  async function assess(sources) {
-    const owners = Object.create(null);
-    for (const m of plan.modules) owners[m.id] = await verifyOwner(m, sources);
+  async function assess(sources, owners = Object.create(null)) {
+    for (const m of plan.modules) owners[m.id] ??= await verifyOwner(m, sources);
     const release = Object.values(owners).every(passes) ? await verify(sources, plan.finalCheck) : null;
     return { owners, release, pass: release?.pass === true };
+  }
+
+  async function trySharedDependency(mixed, peer, checks) {
+    const prior = checks.mixed ?? checks.base;
+    const failing = plan.modules.filter(m => !passes(prior.owners[m.id]));
+    if (!failing.length) return null;
+    const scopes = failing.map(m => swarmDependencies(m, byId, id => mixed.get(id)));
+    // A single upstream change can only repair owners that all receive that file.
+    for (const [id, current] of scopes[0]) {
+      if (current.equals(peer.get(id)) || !passes(checks.peer.owners[id]) || !scopes.every(scope => scope.has(id))) continue;
+      const trial = new Map(mixed);
+      trial.set(id, peer.get(id));
+      const consumer = failing[0];
+      const checked = await verifyOwner(consumer, trial);
+      const receipt = { dependency: id, consumer: consumer.id, ...checked };
+      (checks.dependencyTrials ??= []).push(receipt);
+      if (!passes(checked)) continue;
+      const owners = Object.create(null);
+      owners[consumer.id] = checked;
+      const verification = await assess(trial, owners);
+      if (verification.pass) {
+        if (checks.mixed) checks.initialMixed = checks.mixed;
+        checks.mixed = verification;
+        return trial;
+      }
+      receipt.verification = verification;
+    }
+    return null;
   }
 
   let reservedOutput = false;
@@ -93,6 +120,10 @@ export async function reconcileSwarmCandidates({ file, baseDir, peerDir, output,
       if (!selected && checks.peer.pass) {
         selected = peer;
         result.strategy = "peer";
+      }
+      if (!selected) {
+        selected = await trySharedDependency(mixed, peer, checks);
+        if (selected) result.strategy = "mixed";
       }
     }
     signal?.throwIfAborted();

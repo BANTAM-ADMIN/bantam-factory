@@ -278,7 +278,11 @@ Bantam checks the base candidate first. If it fails, Bantam tries peer files
 with passing owner checks, processing dependencies before their consumers.
 The assembled candidate must pass every owner check, runnable handoff example,
 and the release check. If the combination fails and the entire peer passes,
-Bantam selects the peer. A verified result is written to `handoff/candidate/`.
+Bantam selects the peer. If both builds still fail owner checks, Bantam can
+try one changed upstream file at a time from the peer. The file must pass its
+own checks and belong to the dependency chain of every failing owner in the
+assembled build. Bantam reruns a failing consumer first and verifies the full
+combination before selecting it. A verified result is written to `handoff/candidate/`.
 `handoff/result.json` records the checks, selected strategy, adopted owners,
 and SHA-256 hashes of the verified files. Exit code 0 means verified, 1 means
 held, and 2 means an input or verification error.

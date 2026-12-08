@@ -205,10 +205,10 @@ function sourceMap(sources) {
 
 // This validates controller-owned receipt linkage, not the authenticity of a
 // foreign log or the semantic completeness of a model-designed assertion.
-function validContractAssertion(station, audit, generation) {
+function validContractAssertion(station, audit, generation, expectedStatus = "assertion_passed") {
   try {
     if (!record(station) || station.schema !== "bantam.contract-assertion.v1"
-        || station.status !== "assertion_passed" || badFlags(station)
+        || station.status !== expectedStatus || badFlags(station)
         || !Number.isSafeInteger(generation) || generation < 0
         || station.generation !== generation || audit.generation !== generation
         || !HASH.test(station.auditPromptSha256 ?? "") || station.auditPromptSha256 !== audit.promptSha256
@@ -248,7 +248,7 @@ function validContractAssertion(station, audit, generation) {
           || typeof stage.stderr !== "string" || stage.stderr.length > 262144
           || stage.stdoutDigest !== probeDigest(stage.stdout) || stage.stderrDigest !== probeDigest(stage.stderr)) return false;
     }
-    return projectProbeEvidence(probe).status === "assertion_passed";
+    return projectProbeEvidence(probe).status === expectedStatus;
   } catch { return false; }
 }
 
@@ -469,9 +469,15 @@ export function existingFocusedCheck(paths, readSource, { generation } = {}) {
 function evaluateContractAudit(turns = [], { generation, configuredCommand = null, verificationWorkspaceReadOnly = null, workspace = null, latestFocused = false } = {}) {
   let auditIndex = -1;
   for (let index = turns.length - 1; index >= 0; index--) {
-    const audit = turns[index]?.contractStateAudit;
-    if (audit?.focus === "collection-preconditions" && audit.status === "report"
-        && !collectionAuditHasNoFindings(audit)) {
+    const turn = turns[index], audit = turn?.contractStateAudit;
+    if (audit?.focus !== "collection-preconditions" || audit.status !== "report") continue;
+    // A source-only review can miss an edge that the isolated assertion
+    // actually failed. Route the measured result through the same recovery and
+    // ordered project verification used after a review with findings.
+    const station = turn.contractAssertion;
+    if (!collectionAuditHasNoFindings(audit) || (!turn.controllerStop && !turn.shellScopeRollback?.violations?.length
+        && ["assertion_failed", "assertion_passed"].includes(station?.status)
+        && validContractAssertion(station, audit, audit.generation, station.status))) {
       auditIndex = index;
       break;
     }

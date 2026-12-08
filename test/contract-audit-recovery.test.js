@@ -878,3 +878,24 @@ test("configured Node suite retains its identity with only the executor's bounde
   assert.ok(pendingContractAudit([audit, orderedTurn([measuredCheck(), changed])], { ...settings, configuredCommand: explicit }),
     "never replace a configured explicit timeout");
 });
+
+test("a clean source review cannot hide a measured station failure or supply a missing project receipt", () => {
+  const { review, station } = stationCase();
+  Object.assign(review.contractStateAudit, {
+    outputFormat: "collection-findings-v2", proposedFindings: [], findings: [],
+    proposedNote: "No confirmed defect; not proof of correctness.", quality: { deferred: [] },
+  });
+  const turn = { ...review, contractAssertion: station };
+  const state = () => pendingContractAudit([turn], options);
+  assert.equal(pendingContractAudit([review], options), null);
+  station.status = "assertion_failed";
+  assert.equal(state(), null, "the label alone cannot establish a measured failure");
+  station.probeEvidence.stages[2].code = 1;
+  assert.equal(state()?.needsFocused, true);
+  assert.equal(pendingContractAudit([turn, project()], options)?.needsFocused, true);
+  station.probeEvidence.stages[2].code = 0;
+  station.status = "assertion_passed";
+  assert.equal(state()?.needsProject, true);
+  station.projectVerification = stationProject();
+  assert.equal(state(), null);
+});

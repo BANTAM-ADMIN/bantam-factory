@@ -9,3 +9,10 @@ export function saveModelingWorker(worker, file) {
   if (!saveUserSetting("studioModelingWorker", worker, file)) throw Error("Could not save modeling worker");
   return worker;
 }
+
+
+export function nedoPreference(env = process.env, settings = loadUserSettings()) {
+  const root = env.BANTAM_NEDO_ROOT ?? settings.studioNedo?.root;
+  const python = env.BANTAM_NEDO_PYTHON ?? settings.studioNedo?.python;
+  return root && python ? { root, python } : null;
+}

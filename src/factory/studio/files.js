@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 
-const textTypes = new Set([".html", ".css", ".js", ".mjs", ".json", ".svg", ".sculta"]);
+const textTypes = new Set([".html", ".css", ".js", ".mjs", ".json", ".svg", ".sculta", ".py"]);
 const types = new Set([
   ...textTypes,
   ".png",

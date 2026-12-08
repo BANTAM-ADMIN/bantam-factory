@@ -79,7 +79,7 @@ export async function runFactoryCommand(argv, {
     "station-ref", "task-family", "status", "evidence", "limits", "reason",
     "condition", "code", "ttl", "slots", "quota", "capabilities", "max-p95", "max-cost",
     "source-home", "catalog", "expected", "n-predict", "edge-id",
-    "ladder", "require", "reuse-from", "review-owner", "review-edits", "cui-root", "comfy-config", "image-worker", "modeling-worker", "history-mode", "acceptance-test",
+    "ladder", "require", "reuse-from", "review-owner", "review-edits", "cui-root", "comfy-config", "root", "python", "image-worker", "modeling-worker", "history-mode", "acceptance-test",
   ]).has(key));
   if (unknown) {
     stderr.write(`factory: unknown option --${unknown}\n`);
@@ -129,6 +129,25 @@ export async function runFactoryCommand(argv, {
   const root = resolveFactoryHome({ cwd, env, explicit: args["factory-home"] });
   const store = new FactoryStore(root);
 
+  if (subcommand === "settings" && args._[2] === "nedo") {
+    try {
+      const { saveUserSetting } = await import("./logic/user-settings.js");
+      const { nedoPreference } = await import("./logic/modeling-worker-setting.js");
+      let worker = nedoPreference(env);
+      if (args._[3] === "off" && args._.length === 4 && !args.root && !args.python) worker = null;
+      else if (args._.length !== 3) throw Error("Use factory settings nedo --root DIR --python EXECUTABLE, or nedo off");
+      else if (args.root !== undefined || args.python !== undefined) {
+        if (typeof args.root !== "string" || typeof args.python !== "string") throw Error("Supply both --root and --python");
+        worker = { root: path.resolve(cwd, args.root), python: path.resolve(cwd, args.python) };
+        for (const name of ["infer.py", "config.yaml", "checkpoints/2026-12-05.pt"])
+          if (!fs.statSync(path.join(worker.root, name), { throwIfNoEntry: false })?.isFile()) throw Error("Missing NeDO file: " + name);
+        fs.accessSync(worker.python, fs.constants.X_OK);
+      } else { stdout.write(JSON.stringify(worker) + "\n"); return 0; }
+      if (!saveUserSetting("studioNedo", worker)) throw Error("Could not save NeDO configuration");
+      stdout.write(JSON.stringify(worker) + "\n");
+      return 0;
+    } catch (e) { stderr.write(e.message + "\n"); return 2; }
+  }
   if (subcommand === "settings" && args._[2] === "modeling-worker") {
     try {
       const { saveModelingWorker, modelingWorkerPreference } = await import("./logic/modeling-worker-setting.js");
@@ -1029,6 +1048,7 @@ export function factoryUsage() {
 bantam factory claims [--verify] [--require C0..C6] [--ladder FILE] [--json]
 bantam factory build "<task>" --verify "<command>" [--cell general|keyed-lifecycle] [--think auto|always|off (general cell; default auto)] [--focused-verify "<command>"] [--editable PATH[,PATH...]] [--preserve-tests] [--allow-error-channel-change] [--handoff-file PATH [--handoff-probe CHECK.mjs]] [--public-verify "<command>"] [--codex --model sol|luna --effort LEVEL] [--workspace DIR] [--max-turns N] [--job-id ID] [--factory-home DIR] [--json]
 bantam factory settings modeling-worker [off|sculta|sculta-blender]
+bantam factory settings nedo [--root DIR --python EXECUTABLE | off]
 bantam factory settings image-worker [local|codex|off] [--cui-root CUI_DIR] [--comfy-config FILE]
 bantam factory swarm studio "<goal>" [--workspace PUBLIC_SITE] [--history-mode rolling|editable] [--modeling-worker off|sculta|sculta-blender] [--image-worker local|codex|off] [--cui-root CUI_DIR] [--comfy-config FILE] [--endpoint URL] [--max-turns N]
 bantam factory swarm plan "<task>" [--shared-example TEXT] [--review-file FILE] [--reference-module FILE | --checks-dir DIR] [--endpoint URL]

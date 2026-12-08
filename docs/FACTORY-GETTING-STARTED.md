@@ -240,8 +240,9 @@ every assignment and invalidates their cached generations.
 
 Write each public check and the final release check as a standalone Node test.
 Test paths in the plan are relative to the plan file. The verifier starts the
-test with the candidate directory as its working directory. It mounts the check
-read-only and uses Docker with networking disabled. Only a passing final check
+test with the candidate directory as its working directory. Checks can import
+candidate modules directly, for example with `import { shift } from "./shift.mjs"`.
+Docker mounts the check and its allowed modules read-only with networking disabled. Only a passing final check
 produces a `candidate` directory. Review those files at the path printed by
 the command. This mode produces standalone ES modules.
 

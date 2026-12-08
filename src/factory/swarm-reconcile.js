@@ -3,7 +3,6 @@ import os from "node:os";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import { writeTextAtomic } from "../atomic-file.js";
-import { runFactoryVerifier } from "./coding-cell.js";
 import { checkSources, handoffTest, readSwarmPlan, swarmDependencies } from "./swarm-cell.js";
 
 function readCandidate(dir, owners) {
@@ -20,7 +19,7 @@ function readCandidate(dir, owners) {
   }));
 }
 
-export async function reconcileSwarmCandidates({ file, baseDir, peerDir, output, signal, verifier = runFactoryVerifier }) {
+export async function reconcileSwarmCandidates({ file, baseDir, peerDir, output, signal, verifier }) {
   const plan = readSwarmPlan(file);
   baseDir = fs.realpathSync(baseDir);
   peerDir = fs.realpathSync(peerDir);

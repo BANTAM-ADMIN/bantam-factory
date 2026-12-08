@@ -5,6 +5,7 @@ import { createReadStream } from "node:fs";
 import path from "node:path";
 import { Script } from "node:vm";
 import { captureStudioViewport } from "./capture.mjs";
+import { StudioControls } from "./controls.mjs";
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
@@ -178,6 +179,7 @@ const keys = {
   Backspace: 8,
 };
 // Keep one evaluation per page so another tool turn can collect its original result.
+const controls = new StudioControls(send);
 let activeProbe;
 let missedFrames = 0;
 function startProbe(expression) {
@@ -223,7 +225,7 @@ async function collectProbe(waitMs) {
 
 async function act(a) {
   let observation = {};
-  if (activeProbe && !["resume", "open", "reload", "look"].includes(a.action)) {
+  if (activeProbe && !["resume", "open", "reload", "look", "controls"].includes(a.action)) {
     observation = { ...probeProgress(), actionApplied: false };
   } else if (a.action === "open") {
     width = a.width;
@@ -239,6 +241,7 @@ async function act(a) {
     if (url.origin !== origin) throw Error("Open a project entry");
     const result = await send("Page.navigate", { url: url.href });
     if (result.errorText) throw Error(result.errorText);
+    controls.clear();
     activeProbe = undefined;
   } else if (a.action === "probe" || a.action === "resume") {
     const waitMs = a.probeWaitMs ?? 3000;
@@ -249,16 +252,16 @@ async function act(a) {
     observation = await collectProbe(waitMs);
     if (a.action === "resume" && observation.probeStatus === "complete")
       observation.probeExpression = activeProbe.expression;
-  } else if (a.action === "look" && activeProbe) {
+  } else if (["look", "controls"].includes(a.action) && activeProbe) {
     observation = probeProgress();
   } else if (a.action === "click") {
-    if (a.x < 0 || a.x >= width || a.y < 0 || a.y >= height)
+    const { x, y } = a.ref ? await controls.point(a.ref) : a;
+    if (x < 0 || x >= width || y < 0 || y >= height)
       throw Error("Click outside viewport");
     for (const type of ["mousePressed", "mouseReleased"])
       await send("Input.dispatchMouseEvent", {
         type,
-        x: a.x,
-        y: a.y,
+        x, y,
         button: "left",
         clickCount: 1,
       });
@@ -294,9 +297,14 @@ async function act(a) {
     });
   else if (a.action === "reload") {
     await send("Page.reload", { ignoreCache: true });
+    controls.clear();
     activeProbe = undefined;
-  } else if (a.action !== "look") throw Error("Unknown browser action");
+  } else if (!["look", "controls"].includes(a.action)) throw Error("Unknown browser action");
   await delay(a.waitMs ?? 250);
+  if (a.action === "controls" || a.includeControls) {
+    try { observation.controls = await controls.snapshot(a.controlsOffset); }
+    catch (error) { observation.controlsError = error.message; }
+  }
   const shot = await captureStudioViewport(send, session);
   if (["complete", "error"].includes(observation.probeStatus)) activeProbe = undefined;
   missedFrames = shot.frameError ? missedFrames + 1 : 0;

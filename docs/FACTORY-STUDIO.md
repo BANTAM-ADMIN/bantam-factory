@@ -23,7 +23,23 @@ action or probe result with `frameError` and a recovery action. Use `look` to
 retry the screenshot. Repeated capture failures may require a page reload.
 
 Rebuild the browser image with the command below when upgrading an existing
-installation to use resumable probes and the included color emoji font.
+installation to pick up browser updates.
+
+## Click a named control
+
+Send `{"action":"open","includeControls":true}` to receive the screenshot and
+the page’s accessible controls together. Each entry includes a role and name.
+An enabled entry has a `ref`. Pass it back as `{"action":"click","ref":"…"}`.
+Chromium scrolls the control into view and sends a pointer click. This lets a
+playtester distinguish actions such as “New deal” and “Reset scores” even on a
+small screen. Use screenshot coordinates for a game drawn entirely on a canvas.
+
+To refresh the list, use `{"action":"controls"}`. Each page contains up to 48
+controls. For another page pass the returned `nextOffset` as `controlsOffset`.
+Only references from the latest list in the current session are valid. If a
+control changes name, becomes disabled, or is covered, inspect the current page
+before clicking again. A control’s accessible name comes from the candidate
+application. Verify what the click did by inspecting the resulting UI or state.
 
 ## Choose the image worker
 
@@ -111,7 +127,9 @@ browser-ready files with local asset paths. Chromium runs offline against a
 read-only mount of the candidate. The job prints the candidate's `site` path.
 Its parent directory contains `events.jsonl`, screenshot files in `frames/`,
 and `result.json`. A `reviewed` result records Qwen's own playtest. Use the
-event log and frames to inspect its actions and observations.
+event log and frames to inspect its actions and observations. To finish as
+reviewed, the coordinator must send a browser click, key, text, or scroll action
+on the current build. A probe can then verify the resulting application state.
 The coordinator sees the remaining turns, per-slot context window, last prompt
 size and elapsed time. The job also records cumulative input and output tokens
 reported by the coordinator and file workers, along with the count of metered calls.

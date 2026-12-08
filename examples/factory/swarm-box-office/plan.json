@@ -1,0 +1,31 @@
+{
+  "schema": 1,
+  "requirements": "Build an in-memory box office for a single performance, using only Node standard ES modules. createOffice(capacity) returns submit(request). The capacity is a non-negative integer. Requests have string id and booking and kind 'book' or 'cancel'. Booking and request IDs are independent string namespaces including special strings such as '__proto__'. A book has a positive integer seats. A new booking succeeds if it is inactive and the seats fit. A cancellation succeeds if the booking is active, frees all its seats, and allows that booking name to be used again. All valid-shaped requests return exactly {id, outcome, free} where outcome is 'accepted' or 'declined' and free is the free seat count immediately afterward. Only accepted actions change stock. The first request with an ID, including a declined request, fixes its receipt. Repeating that ID always returns a fresh copy of the original receipt (including its original free count), regardless of later state or changed content. Callers may mutate returned objects. Each office is independent. The public input domain is restricted to valid-shaped requests; do not mutate them.",
+  "modules": [
+    {
+      "id": "stock",
+      "brief": "Export createStock(capacity) returning {book(booking,seats),cancel(booking),free()}. book and cancel return booleans using the capacity and booking rules above, free returns the current available count. Rejected operations leave stock unchanged.",
+      "handoff": "Export createStock(capacity) returning {book(booking,seats),cancel(booking),free()}. book and cancel return booleans using the capacity and booking rules above, free returns the current available count. Rejected operations leave stock unchanged.",
+      "dependsOn": [],
+      "test": "stock.check.mjs"
+    },
+    {
+      "id": "journal",
+      "brief": "Export createJournal() returning {find(id),record(receipt)}. find returns undefined for a missing id or a fresh detached copy of the original receipt. record stores a detached copy on first receipt for its id only. Separate journals have independent state. Receipt fields are scalar.",
+      "handoff": "Export createJournal() returning {find(id),record(receipt)}. find returns undefined for a missing id or a fresh detached copy of the original receipt. record stores a detached copy on first receipt for its id only. Separate journals have independent state. Receipt fields are scalar.",
+      "dependsOn": [],
+      "test": "journal.check.mjs"
+    },
+    {
+      "id": "office",
+      "brief": "Export createOffice(capacity) returning a function submit(request). Compose createJournal from ./journal.mjs and createStock from ./stock.mjs. Enforce first-observation idempotency on successes and declines and allow returned receipts to be mutated. The public API and exact return shape are in requirements.",
+      "handoff": "Export createOffice(capacity) returning a function submit(request). Compose createJournal from ./journal.mjs and createStock from ./stock.mjs. Enforce first-observation idempotency on successes and declines and allow returned receipts to be mutated. The public API and exact return shape are in requirements.",
+      "dependsOn": [
+        "stock",
+        "journal"
+      ],
+      "test": "office.check.mjs"
+    }
+  ],
+  "releaseTest": "release.check.mjs"
+}

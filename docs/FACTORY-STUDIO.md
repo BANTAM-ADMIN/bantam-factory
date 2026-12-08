@@ -1,5 +1,7 @@
 # Factory Studio
 
+For a module build with executable release checks or an independent second implementation, see the [swarm guide](FACTORY-SWARMS.md).
+
 Qwen coordinates a static web project, delegates source files to parallel model
 slots, commissions assets, and playtests the result. It sees the pixels after
 each browser action and can use them to decide what to change.

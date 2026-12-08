@@ -49,6 +49,13 @@ export function readSwarmCandidate(dir, owners) {
   }));
 }
 
+export function readSwarmAcceptanceTest(file) {
+  if (file === undefined) return undefined;
+  const source = fs.readFileSync(file, "utf8");
+  if (!source.trim()) throw Error("empty acceptance test");
+  return source;
+}
+
 export async function reconcileSwarmCandidates({ file, baseDir, peerDir, output, signal, verifier, acceptanceTest }) {
   const plan = readSwarmPlan(file);
   baseDir = fs.realpathSync(baseDir);
@@ -61,6 +68,7 @@ export async function reconcileSwarmCandidates({ file, baseDir, peerDir, output,
   const byId = new Map(plan.modules.map(m => [m.id, m]));
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "bantam-reconcile-"));
   const result = { status: "held", candidate: null, strategy: null, adopted: [], checks: {} };
+  if (acceptanceTest !== undefined) result.acceptanceSha256 = createHash("sha256").update(acceptanceTest).digest("hex");
 
   async function verify(sources, body) {
     signal?.throwIfAborted();

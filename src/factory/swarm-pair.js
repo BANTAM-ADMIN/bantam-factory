@@ -4,7 +4,7 @@ import os from "node:os";
 import { randomUUID } from "node:crypto";
 import { writeTextAtomic } from "../atomic-file.js";
 import { checkSources, localSwarmWorker, readSwarmPlan, runFactorySwarm, swarmDependencies } from "./swarm-cell.js";
-import { readSwarmCandidate, reconcileSwarmCandidates } from "./swarm-reconcile.js";
+import { readSwarmAcceptanceTest, readSwarmCandidate, reconcileSwarmCandidates } from "./swarm-reconcile.js";
 
 function save(file, value) {
   writeTextAtomic(file, JSON.stringify(value, null, 2) + "\n");
@@ -186,8 +186,7 @@ export async function runSwarmPair({ file, root, jobId = "pair-" + randomUUID(),
   if (!Number.isSafeInteger(slots) || slots < 2) throw Error("pair requires at least two slots");
   if (!Number.isSafeInteger(maxTokens) || maxTokens < 1 || maxTokens > 65536) throw Error("initial output limit must be 1..65536");
   const plan = readSwarmPlan(file);
-  const acceptanceTest = acceptanceFile === undefined ? undefined : fs.readFileSync(acceptanceFile, "utf8");
-  if (acceptanceTest !== undefined && !acceptanceTest.trim()) throw Error("empty acceptance test");
+  const acceptanceTest = readSwarmAcceptanceTest(acceptanceFile);
   const client = worker ?? await localSwarmWorker(endpoint, signal);
   const width = Math.min(slots, client.slots, plan.modules.length + 1);
   if (width < 2) throw Error("pair requires at least two server slots");

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { createHash } from "node:crypto";
 import { runSwarmPair } from "../src/factory/swarm-pair.js";
 import { runFactoryCommand } from "../src/factory-cli.js";
 
@@ -139,6 +140,35 @@ test("pair rejects unsupported slot counts and missing CLI option values before 
   assert.equal(await runFactoryCommand(["factory","swarm","pair",fx.file,"--acceptance-test"],{cwd:fx.root, stdout:stream,stderr:stream}),2);
   assert.match(output,/--acceptance-test requires a value/);
   assert.equal(fs.existsSync(path.join(fx.root,"pairs")),false);
+});
+
+test("offline reconciliation can replay the same private acceptance test on saved files", async t => {
+  const fx = fixture(t);
+  for (const [dir, value] of [["base", 0], ["peer", 1]]) {
+    fs.mkdirSync(path.join(fx.root, dir));
+    for (const id of fx.ids) fs.writeFileSync(path.join(fx.root, dir, id + ".mjs"), code(value));
+  }
+  const invoke = (output, ...extra) => runFactoryCommand([
+    "factory", "swarm", "reconcile", "plan.json", "base", "peer", "--output", output, ...extra,
+  ], { cwd: fx.root, verifier: fx.verifier, stdout: { write() {} }, stderr: { write() {} } });
+  const read = dir => JSON.parse(fs.readFileSync(path.join(fx.root, dir, "result.json")));
+  assert.equal(await invoke("ordinary"), 0);
+  assert.equal(read("ordinary").strategy, "base");
+  assert.equal(read("ordinary").acceptanceSha256, undefined);
+
+  assert.equal(await invoke("gated", "--acceptance-test", "independent.test"), 0);
+  const gated = read("gated");
+  assert.equal(gated.strategy, "peer");
+  assert.equal(gated.checks.base.acceptance.pass, false);
+  assert.equal(gated.checks.peer.acceptance.pass, true);
+  assert.equal(gated.acceptanceSha256, createHash("sha256").update(fs.readFileSync(fx.acceptanceFile)).digest("hex"));
+
+  fs.writeFileSync(path.join(fx.root, "peer", "alpha.mjs"), code(0));
+  assert.equal(await invoke("held", "--acceptance-test", "independent.test"), 1);
+  assert.equal(read("held").candidate, null);
+  fs.writeFileSync(fx.acceptanceFile, "  \n");
+  assert.equal(await invoke("empty", "--acceptance-test", "independent.test"), 2);
+  assert.equal(fs.existsSync(path.join(fx.root, "empty")), false);
 });
 
 test("an interrupted pair waits for its arms, records interruption and publishes no handoff", async t => {

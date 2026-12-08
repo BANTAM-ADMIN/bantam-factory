@@ -10,7 +10,7 @@ import { readModelRegistry } from "./model-launcher.js";
 import { normalizeThinkMode, THINK_MODES } from "./thinking.js";
 import { FactoryStore } from "./factory/store.js";
 import { proposeSwarmPlan, runFactorySwarm } from "./factory/swarm-cell.js";
-import { reconcileSwarmCandidates } from "./factory/swarm-reconcile.js";
+import { readSwarmAcceptanceTest, reconcileSwarmCandidates } from "./factory/swarm-reconcile.js";
 import { runSwarmPair } from "./factory/swarm-pair.js";
 import { auditFactoryTraveler, factoryFrameAt, projectFactorySupervisor } from "./factory/traveler.js";
 import { formatFactoryFloor, formatFactoryLiveness, projectFactoryLiveness } from "./factory/supervisor.js";
@@ -91,9 +91,16 @@ export async function runFactoryCommand(argv, {
     return 2;
   }
   const swarmAction = subcommand === "swarm" ? args._[2] : null;
-  if (args["acceptance-test"] !== undefined && swarmAction !== "pair") {
-    stderr.write("factory: --acceptance-test applies to swarm pair\n");
-    return 2;
+  const acceptance = args["acceptance-test"];
+  if (acceptance !== undefined) {
+    if (!["pair", "reconcile"].includes(swarmAction)) {
+      stderr.write("factory: --acceptance-test applies to swarm pair and swarm reconcile\n");
+      return 2;
+    }
+    if (typeof acceptance !== "string" || !acceptance.trim()) {
+      stderr.write("factory swarm: --acceptance-test requires a value\n");
+      return 2;
+    }
   }
   if (args["history-mode"] !== undefined && swarmAction !== "studio") {
     stderr.write("factory: --history-mode applies to swarm studio\n");
@@ -180,7 +187,7 @@ export async function runFactoryCommand(argv, {
           file: path.resolve(cwd, args._[3]), root, signal, verifier, endpoint: args.endpoint, jobId: args["job-id"],
           slots: args.slots === undefined ? undefined : Number(args.slots),
           maxTokens: args["n-predict"] === undefined ? undefined : Number(args["n-predict"]),
-          acceptanceFile: args["acceptance-test"] && path.resolve(cwd, args["acceptance-test"]),
+          acceptanceFile: acceptance && path.resolve(cwd, acceptance),
         });
         if (args.json) stdout.write(JSON.stringify(result, null, 2) + "\n");
         else {
@@ -199,7 +206,8 @@ export async function runFactoryCommand(argv, {
         if (args._.length !== 6 || typeof args.output !== "string" || !args.output.trim())
           throw Error("expected <plan.json> <base-dir> <peer-dir> --output <new-dir>");
         const [file, baseDir, peerDir] = args._.slice(3).map(p => path.resolve(cwd, p));
-        const result = await reconcileSwarmCandidates({ file, baseDir, peerDir, output: path.resolve(cwd, args.output), signal, verifier });
+        const acceptanceTest = readSwarmAcceptanceTest(acceptance && path.resolve(cwd, acceptance));
+        const result = await reconcileSwarmCandidates({ file, baseDir, peerDir, output: path.resolve(cwd, args.output), acceptanceTest, signal, verifier });
         const summary = result.candidate ? `verified ${result.strategy} · ${result.candidate}` : "held · see result.json in " + args.output;
         stdout.write((args.json ? JSON.stringify(result, null, 2) : summary) + "\n");
         return result.status === "verified" ? 0 : 1;
@@ -1015,7 +1023,7 @@ bantam factory build "<task>" --verify "<command>" [--cell general|keyed-lifecyc
 bantam factory settings image-worker [local|codex|off] [--cui-root CUI_DIR] [--comfy-config FILE]
 bantam factory swarm studio "<goal>" [--workspace PUBLIC_SITE] [--history-mode rolling|editable] [--image-worker local|codex|off] [--cui-root CUI_DIR] [--comfy-config FILE] [--endpoint URL] [--max-turns N]
 bantam factory swarm plan "<task>" [--shared-example TEXT] [--review-file FILE] [--reference-module FILE | --checks-dir DIR] [--endpoint URL]
-bantam factory swarm reconcile <plan.json> <base-dir> <peer-dir> --output <new-dir> [--json]
+bantam factory swarm reconcile <plan.json> <base-dir> <peer-dir> --output <new-dir> [--acceptance-test FILE] [--json]
 bantam factory swarm pair <plan.json> [--slots TOTAL] [--acceptance-test FILE] [--n-predict N] [--endpoint URL] [--job-id ID] [--factory-home DIR] [--json]
 bantam factory swarm run <plan.json> [--slots N] [--endpoint URL] [--n-predict N] [--review-owner ID --review-file FILE [--review-edits]] [--reuse-from JOB] [--job-id ID] [--factory-home DIR] [--json]
 bantam factory cohort run <fixture-dir> --yes [--id ID] [--model sol|luna] [--effort LEVEL] [--order native,bantam,factory] [--factory-home DIR] [--json]

@@ -29,6 +29,12 @@ installation to pick up browser updates.
 
 Send `{"action":"open","includeControls":true}` to receive the screenshot and
 the page’s accessible controls together. Each entry includes a role and name.
+When the page provides surrounding labels, `context` lists up to three from
+outermost to innermost. Two buttons named “Hold” in an equipment table can
+therefore have different contexts such as `["Equipment","Silver Wren"]` and
+`["Equipment","Pine Kite"]`. Studio uses row headers, or a neighboring named
+cell if the row itself has no label or header. Named fieldsets and dialogs also
+supply context.
 An enabled entry has a `ref`. Pass it back as `{"action":"click","ref":"…"}`.
 Chromium scrolls the control into view and sends a pointer click. This lets a
 playtester distinguish actions such as “New deal” and “Reset scores” even on a
@@ -38,9 +44,9 @@ before sending the text. Omit `ref` to type at the current focus.
 Use screenshot coordinates for a game drawn entirely on a canvas.
 
 To refresh the list, use `{"action":"controls"}`. Each page contains up to 48
-controls. For another page pass the returned `nextOffset` as `controlsOffset`.
+controls and may contain fewer when labels are long. For another page pass the returned `nextOffset` as `controlsOffset`.
 Only references from the latest list in the current session are valid. If a
-control changes name, becomes disabled, or is covered, Studio returns
+control changes name or context, becomes disabled, or is covered, Studio returns
 `actionApplied: false`, the reason, and a refreshed frame and list. A dialog
 may expose its own action to continue. A control’s accessible name comes from the candidate
 application. Verify what the click did by inspecting the resulting UI or state.

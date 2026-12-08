@@ -10,6 +10,7 @@ import {
   studioConfig,
 } from "../src/factory/studio/coordinator.js";
 import { createStudioToolset } from "../src/mcp/toolsets/studio.js";
+import { StudioControls } from "../docker/studio/controls.mjs";
 import { captureStudioViewport } from "../docker/studio/capture.mjs";
 import { withStudioCodexImageSlot } from "../src/factory/studio/media.js";
 import {
@@ -574,6 +575,66 @@ test("Studio can physically click a current accessible control and rejects chang
     assert.equal(next.controls.nextOffset, null);
     await perform({ action: "reload" });
     assert.match((await perform({ action: "click", ref: next.controls.items[0].ref })).controlError, /stale control/);
+  });
+
+test("long control context is paged without losing a reference or cutting off the cursor", async () => {
+  const group = { nodeId: "group", role: { value: "group" }, name: { value: "A".repeat(170) } };
+  const buttons = Array.from({ length: 51 }, (_, i) => ({
+    nodeId: String(i), backendDOMNodeId: i + 1, parentId: group.nodeId,
+    role: { value: "button" }, name: { value: String(i).padStart(160, "b") },
+  }));
+  const controls = new StudioControls(async () => ({ nodes: [group, ...buttons] }));
+  const names = [];
+  let offset = 0;
+  do {
+    const page = await controls.snapshot(offset);
+    assert.equal(page.total, 51);
+    assert.ok(page.items.length > 0 && page.items.length < 48);
+    assert.ok(JSON.stringify(page).length < 6000);
+    for (const item of page.items) {
+      assert.ok(item.ref);
+      assert.deepEqual(item.context, ["A".repeat(120)]);
+      names.push(item.name);
+    }
+    offset = page.nextOffset;
+  } while (offset !== null);
+  assert.deepEqual(names, buttons.map(button => button.name.value));
+});
+
+test("Studio resolves repeated controls in their current row or named group",
+  { skip: process.env.BANTAM_TEST_STUDIO_BROWSER !== "1" }, async t => {
+    const session = await openStudio({ root: temp(t), worker: { model: "test" } });
+    t.after(() => session.close());
+    fs.writeFileSync(path.join(session.site, "index.html"), `
+      <table aria-label="Schedule"><tbody>
+        <tr><th scope="row">Room A</th><th scope="row">Late</th><td><button>Book</button></td></tr>
+        <tr><td>Room B</td><td><button>Book</button></td></tr>
+      </tbody></table>
+      <form aria-label="Delivery"><fieldset><legend>West</legend><label>Name<input></label></fieldset></form>
+      <script>window.count=0;document.addEventListener('click', e => { if(e.isTrusted) window.count++ })</script>`);
+    const perform = args => session.perform("studio_browser", args);
+    const probe = expression => perform({ action: "probe", expression });
+    const page = await perform({ action: "open", includeControls: true });
+    const [first, second] = page.controls.items.filter(x => x.name === "Book");
+    assert.deepEqual(first.context, ["Schedule", "Room A / Late"]);
+    assert.deepEqual(second.context, ["Schedule", "Room B"]);
+    const field = page.controls.items.find(x => x.role === "textbox");
+    assert.deepEqual(field.context, ["Delivery", "West"]);
+
+    await probe("document.querySelector('tbody').prepend(document.querySelector('tbody').lastElementChild)");
+    await perform({ action: "click", ref: second.ref });
+    assert.equal((await probe("window.count")).probe, "1");
+    await probe("document.querySelector('tbody td').textContent = 'Room C'");
+    const blocked = await perform({ action: "click", ref: second.ref });
+    assert.equal(blocked.actionApplied, false);
+    assert.match(blocked.controlError, /context changed/);
+    assert.ok(blocked.controls.items.some(x => x.context.includes("Room C")));
+    assert.equal((await probe("window.count")).probe, "1");
+
+    const ref = blocked.controls.items.find(x => x.role === "textbox").ref;
+    await probe("document.querySelector('legend').textContent='East'");
+    assert.equal((await perform({ action: "text", ref, text: "misdirected" })).actionApplied, false);
+    assert.equal((await probe("document.querySelector('input').value")).probe, '""');
   });
 
 test("Studio Chromium renders distinct color emoji for visual playtests",

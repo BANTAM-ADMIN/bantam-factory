@@ -95,6 +95,29 @@ test("coordinator sees the remaining turns and actual model usage", async (t) =>
   });
 });
 
+test("a coordinator that finishes too early receives the exact physical input actions it can take", async t => {
+  let turns = 0;
+  const worker = {
+    async generate({ messages }) {
+      const context = JSON.parse(messages[1].content);
+      const browser = context.tools.find(tool => tool.name === "studio_browser");
+      assert.ok(browser.arguments.action.enum.includes("controls"));
+      assert.ok(browser.arguments.ref);
+      if (turns++) {
+        const { error } = JSON.parse(context.history.at(-1).observed);
+        assert.match(error, /click, key, text or scroll/);
+      }
+      const status = turns === 1 ? "reviewed" : "blocked";
+      return { finish: "stop", content: JSON.stringify({
+        tool: "finish", observation: "No physical input yet.", args: { status, summary: "No input." },
+      }) };
+    },
+  };
+  const result = await runStudio({ root: temp(t), task: "Inspect the page", worker, maxTurns: 2 });
+  assert.equal(result.steps, 2);
+  assert.equal(result.status, "blocked");
+});
+
 test("an opt-in transcript edit changes only the model view and leaves the original goal and journal intact", async (t) => {
   const root = temp(t),
     seen = [];
@@ -492,6 +515,65 @@ test("a real browser resumes the original async probe and reload discards outsta
     await perform({ action: "probe", expression: "new Promise(() => {})", probeWaitMs: 100 });
     await perform({ action: "reload" });
     assert.equal((await perform({ action: "probe", expression: "window.clicks" })).probe, "0");
+  });
+
+test("Studio can physically click a current accessible control and rejects changed or covered targets",
+  { skip: process.env.BANTAM_TEST_STUDIO_BROWSER !== "1" }, async t => {
+    const session = await openStudio({ root: temp(t), worker: { model: "test" } });
+    t.after(() => session.close());
+    fs.writeFileSync(path.join(session.site, "index.html"), `
+      <button hidden>Hidden</button><button disabled>Unavailable</button>
+      <label><input type="checkbox" checked> Music</label>
+      <div style="height:1800px"></div>
+      <button id="save" onclick="window.trustedClicks += Number(event.isTrusted)">Save</button>
+      <script>window.trustedClicks = 0</script>`);
+    const perform = args => session.perform("studio_browser", args);
+    const probe = expression => perform({ action: "probe", expression });
+    const snapshot = () => perform({ action: "controls" });
+    const saveRef = result => result.controls.items.find(item => item.name === "Save").ref;
+    const first = await perform({ action: "open", width: 420, height: 460, includeControls: true });
+    assert.ok(first.image.data);
+    assert.equal(first.controls.total, 3);
+    assert.deepEqual(first.controls.items.find(item => item.name === "Unavailable"),
+      { name: "Unavailable", role: "button", disabled: true });
+    assert.equal(first.controls.items.find(item => item.name === "Music").checked, "true");
+    await snapshot();
+    const stale = await perform({ action: "click", ref: saveRef(first) });
+    assert.match(stale.controlError, /stale control/);
+    assert.equal(stale.actionApplied, false);
+    assert.ok(stale.image.data);
+    const ref = saveRef(stale);
+    await assert.rejects(perform({ action: "click", ref, x: 0, y: 0 }), /ref or click coordinates/);
+    await perform({ action: "click", ref });
+    assert.equal((await probe("({clicks:window.trustedClicks,scrolled:window.scrollY>0})")).probe,
+      '{"clicks":1,"scrolled":true}');
+    await probe("document.getElementById('save').textContent = 'Discard'");
+    assert.match((await perform({ action: "click", ref })).controlError, /changed/);
+    await probe("document.getElementById('save').textContent = 'Save'");
+    await probe("document.body.insertAdjacentHTML('beforeend','<div style=\"position:fixed;inset:0;background:white\"></div>')");
+    const blocked = await perform({ action: "click", ref: saveRef(await snapshot()) });
+    assert.match(blocked.controlError, /covered/);
+    assert.equal(blocked.actionApplied, false);
+    assert.ok(blocked.image.data && blocked.controls.items.length);
+    assert.equal(session.interactions, 1);
+    await probe("document.body.innerHTML = '<label>First<input></label><label>Second<input></label><button>Store</button>'");
+    let form = await snapshot();
+    const field = name => form.controls.items.find(item => item.name === name).ref;
+    await perform({ action: "click", ref: field("First") });
+    form = await perform({ action: "text", ref: field("Store"), text: "wrong" });
+    assert.match(form.controlError, /cannot accept text/);
+    await assert.rejects(perform({ action: "key", ref: field("Second"), key: "Tab" }), /ref is valid for click or text/);
+    await perform({ action: "text", ref: field("Second"), text: "correct" });
+    assert.equal((await probe("Array.from(document.querySelectorAll('input'), x => x.value)")).probe, '["","correct"]');
+    await probe("document.body.innerHTML = Array.from({length:51}, (_,i) => '<button>Choice '+i+'</button>').join('')");
+    const page = await snapshot();
+    assert.equal(page.controls.items.length, 48);
+    assert.equal(page.controls.total, 51);
+    const next = await perform({ action: "controls", controlsOffset: page.controls.nextOffset });
+    assert.deepEqual(next.controls.items.map(item => item.name), ["Choice 48", "Choice 49", "Choice 50"]);
+    assert.equal(next.controls.nextOffset, null);
+    await perform({ action: "reload" });
+    assert.match((await perform({ action: "click", ref: next.controls.items[0].ref })).controlError, /stale control/);
   });
 
 test("Studio Chromium renders distinct color emoji for visual playtests",

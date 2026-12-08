@@ -30,6 +30,7 @@ const action = object(
     action: enumOf(
       "open",
       "look",
+      "controls",
       "click",
       "key",
       "text",
@@ -39,6 +40,9 @@ const action = object(
       "resume",
     ),
     entry: string(),
+    ref: string(64),
+    includeControls: { type: "boolean" },
+    controlsOffset: number(0, 1000000),
     width: number(320, 1600),
     height: number(240, 1200),
     x: number(0, 1599),
@@ -97,7 +101,7 @@ export const studioTools = [
   {
     name: "studio_browser",
     description:
-      "Control persistent offline Chromium at 960x640 by default. Open, look, click coordinates, press/hold a key, enter text, scroll or reload. A probe evaluates JavaScript in the page, can import a project module, and returns JSON and a screenshot. probeWaitMs sets how long to wait this turn (100–12000 ms, default 3000). If probeStatus is pending or ready, use action resume to collect that same computation. Open or reload to discard an unfinished probe.",
+      "Control persistent offline Chromium at 960x640 by default. Use includeControls on open/look or action controls for named accessibility targets. Click a ref from the latest list, including offscreen controls. With action text, a ref focuses that editable field before typing. Use screenshot coordinates for canvas or visual targets. You can also press/hold a key, enter text, scroll or reload. A probe evaluates JavaScript in the page, can import a project module, and returns JSON and a screenshot. probeWaitMs sets how long to wait this turn (100–12000 ms, default 3000). If probeStatus is pending or ready, use action resume to collect that same computation. Open or reload to discard an unfinished probe.",
     inputSchema: action,
   },
   {
@@ -123,8 +127,12 @@ function browserAction(args) {
   const a = { ...args };
   if (a.action === "resume" && a.expression !== undefined)
     throw Error("resume collects the original expression");
+  if (a.ref && !["click", "text"].includes(a.action))
+    throw Error("A control ref is valid for click or text");
+  if (a.action === "click" && a.ref && (a.x !== undefined || a.y !== undefined))
+    throw Error("Choose a control ref or click coordinates");
   for (const field of {
-    click: ["x", "y"],
+    click: a.ref ? [] : ["x", "y"],
     key: ["key"],
     text: ["text"],
     scroll: ["delta"],
@@ -394,6 +402,9 @@ export class StudioSession {
         ...(frame.probeError && { error: frame.probeError }),
         ...(frame.actionApplied !== undefined && { actionApplied: frame.actionApplied }),
         ...(frame.frameError && { frameError: frame.frameError }),
+        ...(frame.controls && { controls: frame.controls }),
+        ...(frame.controlError && { controlError: frame.controlError }),
+        ...(frame.controlsError && { controlsError: frame.controlsError }),
         ...(frame.probe !== undefined && { probe: frame.probe }),
       };
     } finally {

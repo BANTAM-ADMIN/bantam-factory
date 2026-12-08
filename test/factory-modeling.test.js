@@ -47,6 +47,8 @@ test("Studio returns geometry and real pixels, retaining its last good revision 
   assert.equal(fs.readFileSync(path.join(session.site, first.glb)).toString("ascii", 0, 4), "glTF");
   assert.equal(fs.readFileSync(path.join(session.site, first.preview)).toString("base64"), first.image.data);
   await assert.rejects(build({ name: "orb", source: "x = invalid()" }));
+  await assert.rejects(build({ name: "orb", source: 'blue = mat("blue", color=(0,0,1))' }),
+    err => err.message.includes("Apply mat to each mesh") && err.message.includes(first.sourceFile));
   const other = await view({ action: "preview", name: "orb", view: "front" });
   assert.notEqual(other.image.data, first.image.data);
   assert.equal(fs.readFileSync(path.join(session.site, other.sourceFile), "utf8"), source);

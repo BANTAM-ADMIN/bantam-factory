@@ -44,7 +44,9 @@ process.on("message", async ({ dir, view }) => {
         ...session.lint().findings.map(f => f.part + ": " + f.message)].slice(0, 8),
     } });
   } catch (error) {
-    const message = error.code === "ERR_MODULE_NOT_FOUND" ? "Install Bantam’s optional dependencies with npm ci --include=optional" : error.message;
+    let message = error.code === "ERR_MODULE_NOT_FOUND" ? "Install Bantam’s optional dependencies with npm ci --include=optional" : error.message;
+    if (message?.includes("mat(): expected mesh"))
+      message += '. Apply mat to each mesh in its pipeline, e.g. body = box(1,1,1) | mat("blue", color=(0.1,0.3,0.9)). Share a color tuple between parts if needed.';
     process.send({ error: String(message).slice(0, 1800) });
   } finally { session?.free(); }
 });

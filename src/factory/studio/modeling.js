@@ -73,7 +73,11 @@ export async function modelAsset(session, args, signal) {
       await fs.copyFile(sitePath(session.site, previous.glb), path.join(dir, "model.glb"));
       geometry = previous.geometry;
     } else {
-      geometry = await session.sculta.evaluate(dir, view, signal);
+      try { geometry = await session.sculta.evaluate(dir, view, signal); }
+      catch (error) {
+        if (previous && !signal?.aborted) throw Error(error.message + ". Last accepted source: " + previous.sourceFile, { cause: error });
+        throw error;
+      }
     }
     const geometryMs = Math.round(performance.now() - start);
     let blenderMs;

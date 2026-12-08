@@ -109,6 +109,37 @@ bantamfactory factory swarm studio \
 
 Studio can assign different Python files to the model's workers. A scene recipe uses Blender's `bpy` API to build meshes, skin weights, bones, pose keyframes, cameras and lights. `studio_blender_scene` takes a project-relative `script` and up to four timeline `frames`. For example, `{"script":"main.py","frames":[1,13,25]}` returns a labeled camera contact sheet, an editable scene and its rig inventory. The recipe must assign an active camera. The default preview uses EEVEE on software Mesa. Pass `"renderer":"cycles"` for a CPU path-traced preview. It runs in an offline CPU container with the candidate mounted read-only. Its working directory and import path include `/project`. Studio keeps accepted revisions in `assets/scenes/`. To change the animation, edit the recipe or a helper module and render again. The host Blender executable used by the Sculta mesh handoff is a separate option.
 
+### Check an animated scene against a repair brief
+
+For a job with a measurable requirement, place `blender-checks.json` at the root of the seed workspace and pass that directory with `--workspace`. Studio copies the requirements when it opens the job. For example, this brief checks whether a sleeve crosses a jacket during frames 1 through 25.
+
+```json
+{
+  "mode": "repair",
+  "stage": "scene",
+  "frames": [1, 25],
+  "checks": [
+    { "type": "surfaces", "objects": ["Sleeve", "Jacket"] }
+  ]
+}
+```
+
+Studio reopens the exported scene and checks the named objects at every integer frame in the inclusive range, independently of the frames requested for the preview. A failing check returns frame ranges and the first finding. When the geometry is visible to the camera, the preview includes a detail from the failing frame. Each revision stores its measurements in `checks.json` beside the blend file.
+
+For a scene-stage repair, the swarm coordinator renders the seed before its first model call. It uses `"entry": "scenes/character.blend"` or another project-relative `.blend` or `.py` path from the manifest. If you omit `entry`, it uses a root `main.py`, then a single unambiguous `.blend` file. With several scene files and no entry script, choose the entry explicitly. The event journal records this inspection as turn 0. The first model turn receives its measurements and camera image, or the render error if opening the seed failed. A surface finding includes a world-space location, the source meshes' vertex and shape-key counts, and their modifier types. File workers also receive the current measurements when they edit the source. Manual Studio sessions can inspect an existing blend by passing its path as `script` to `studio_blender_scene`.
+
+Choose the pairs that matter to the brief. `surfaces` detects triangle intersections on evaluated mesh surfaces. Repeating a mesh name checks its nonadjacent triangles for self-intersection. Intentional contacts can be left out. A surface check covers crossings at the sampled poses. Fully enclosed meshes, clearance distances, render-only modifiers and motion between samples need their own assessment.
+
+For a hinge or attachment, an `anchor` check measures world-space separation in Blender units. Each endpoint accepts an object-local XYZ coordinate or a named mesh vertex group. A vertex-group endpoint follows the centroid of its evaluated vertices with positive membership weight. This tracks the physical feature when it deforms or the mesh origin moves. A missing or empty group fails the check. For example, this check follows a labeled socket on one mesh and a labeled pin tip on another.
+
+```json
+{"type":"anchor","objects":["Lid","Pin"],"points":[{"vertexGroup":"LeftSocket"},{"vertexGroup":"LeftTip"}],"tolerance":0.006}
+```
+
+For a long hinge, label and check each end separately so a lid tilted around the midpoint also fails. A rigid attachment measured against an object's origin can use `[0,0,0]` for that endpoint. Supply up to eight checks over at most 480 consecutive frames.
+
+Use `"stage":"cloth"` to begin checking after a NeDO bake. A scene-stage brief also checks subsequent bakes. In repair mode Studio requires passing results on the current deliverable to finish as reviewed. A new source build invalidates the earlier result. In `"mode":"review"` the job can return a reviewed scene with measured findings. Read `blenderChecks.selectedBlend` in the job report for the selected artifact. A reviewed job selects the current revision. A blocked job selects the best measured revision, ranked by failing checks and then failing frames. The value is `null` if no revision was measured.
+
 ### Bake a garment with NeDO
 
 Install the [NeDO inference release](https://github.com/zhojyu/nedo/tree/df8f8945dabcc45cb35e5b664cddb71f00b40c61) and its pretrained checkpoint in an operator-owned location. Its Python environment needs CUDA-capable PyTorch and NVIDIA Warp. The GPU needs headroom alongside the LLM. Bantam serializes cloth solves and runs the scene renders on the CPU.

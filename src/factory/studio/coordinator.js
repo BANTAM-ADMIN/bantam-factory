@@ -11,6 +11,7 @@ import {
 } from "../../logic/image-worker-setting.js";
 import { projectFiles, seedSite } from "./files.js";
 import { gpuLeasePath } from "./gpu-lease.js";
+import { BlenderReview, readBlenderChecks, repairEntry } from "./blender-checks.js";
 import {
   rollingStudioHistory,
   fitStudioHistory,
@@ -72,6 +73,10 @@ export async function openStudio({
   const client = worker ?? (await localSwarmWorker(endpoint, signal));
   const session = new StudioSession({ dir, config, worker: client, signal, goal });
   if (workspace) seedSite(fs.realpathSync(workspace), session.site);
+  if (config.modelingWorker === "sculta-blender") {
+    const spec = readBlenderChecks(session.site);
+    if (spec) session.blenderReview = new BlenderReview(spec);
+  }
   return session;
 }
 const finish = {
@@ -150,6 +155,21 @@ export async function runStudio({
       JSON.stringify(row) + "\n",
     );
   try {
+    const entry = repairEntry(s.site, s.blenderReview?.spec);
+    if (entry) {
+      const seed = { turn: 0, origin: "seed", tool: "studio_blender_scene", args: { script: entry } };
+      try {
+        const { image, ...observed } = await s.perform(seed.tool, seed.args);
+        pixels = image;
+        seed.observed = observed;
+      } catch (error) {
+        options.signal?.throwIfAborted();
+        seed.observed = { error: error.message };
+      }
+      append(seed);
+      onStep(seed);
+      history.push({ ...seed, observed: JSON.stringify(seed.observed).slice(0, 10000) });
+    }
     for (let turn = 1; turn <= maxTurns; turn++) {
       options.signal?.throwIfAborted();
       const meter = {
@@ -168,6 +188,8 @@ export async function runStudio({
         tools: catalog,
         imageWorker: s.config.imageWorker,
         ...(hasModelTool && { modelingWorker: s.config.modelingWorker }),
+        ...(s.blenderReview && { blenderChecks: s.blenderReview.context(), blenderCheckGuide:
+          "The frame pair is an inclusive interval. A turn-zero render, when present, is the original scene inspection. Use the measured failing frames, mesh details and camera image to edit the responsible source. The scene worker saves the .blend and repeats the checks on export. For review jobs report findings. Preserve the requested motion and appearance." }),
         localVideo: !!s.config.cuiRoot,
         ...(s.config.imageWorker === "local" && s.config.comfyConfig && {
           imageWorkflow: "Operator-configured ComfyUI graph. Omit size for the graph default. A source image or explicit size requires matching graph bindings.",
@@ -232,6 +254,10 @@ export async function runStudio({
       let observed;
       try {
         if (choice.tool === "finish") {
+          if (choice.args.status === "reviewed" && s.blenderReview) {
+            const issue = s.blenderReview.finishIssue();
+            if (issue) throw Error(issue);
+          }
           if (choice.args.status === "reviewed" && s.pendingProbe)
             throw Error("Collect the pending browser probe with resume or reopen the page before concluding");
           if (choice.args.status === "reviewed" && s.frameMissing)
@@ -284,6 +310,11 @@ export async function runStudio({
   } finally {
     await s.close();
     report.swarmUsage = { ...s.usage };
+    if (s.blenderReview) {
+      const review = s.blenderReview;
+      report.blenderChecks = { ...review, selectedBlend:
+        (report.status === "reviewed" ? review.current : review.best)?.blend ?? null };
+    }
     fs.writeFileSync(
       path.join(s.dir, "result.json"),
       JSON.stringify(report, null, 2) + "\n",

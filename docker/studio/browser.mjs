@@ -254,17 +254,25 @@ async function act(a) {
       observation.probeExpression = activeProbe.expression;
   } else if (["look", "controls"].includes(a.action) && activeProbe) {
     observation = probeProgress();
-  } else if (a.action === "click") {
-    const { x, y } = a.ref ? await controls.point(a.ref) : a;
-    if (x < 0 || x >= width || y < 0 || y >= height)
-      throw Error("Click outside viewport");
-    for (const type of ["mousePressed", "mouseReleased"])
-      await send("Input.dispatchMouseEvent", {
-        type,
-        x, y,
-        button: "left",
-        clickCount: 1,
-      });
+  } else if (a.action === "click" || a.action === "text") {
+    let target = a;
+    if (a.ref) {
+      try { target = await controls.resolveTarget(a.ref, a.action === "text"); }
+      catch (error) {
+        observation = { actionApplied: false, controlError: error.message,
+          nextAction: "Inspect the refreshed controls and frame. Use a reachable control or report what prevents the interaction." };
+      }
+    }
+    if (observation.actionApplied !== false) {
+      if (a.action === "text") await send("Input.insertText", { text: a.text });
+      else {
+        const { x, y } = target;
+        if (x < 0 || x >= width || y < 0 || y >= height)
+          throw Error("Click outside viewport");
+        for (const type of ["mousePressed", "mouseReleased"])
+          await send("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 });
+      }
+    }
   } else if (a.action === "key") {
     const key = a.key;
     if (!Object.hasOwn(keys, key) && !/^[a-z0-9]$/i.test(key))
@@ -285,9 +293,7 @@ async function act(a) {
     } finally {
       await send("Input.dispatchKeyEvent", { type: "keyUp", ...data });
     }
-  } else if (a.action === "text")
-    await send("Input.insertText", { text: a.text });
-  else if (a.action === "scroll")
+  } else if (a.action === "scroll")
     await send("Input.dispatchMouseEvent", {
       type: "mouseWheel",
       x: width / 2,
@@ -301,7 +307,7 @@ async function act(a) {
     activeProbe = undefined;
   } else if (!["look", "controls"].includes(a.action)) throw Error("Unknown browser action");
   await delay(a.waitMs ?? 250);
-  if (a.action === "controls" || a.includeControls) {
+  if (a.action === "controls" || a.includeControls || observation.controlError) {
     try { observation.controls = await controls.snapshot(a.controlsOffset); }
     catch (error) { observation.controlsError = error.message; }
   }

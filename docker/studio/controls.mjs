@@ -9,7 +9,7 @@ const pageSize = 48;
 const disabled = node => node.properties?.some(p => p.name === "disabled" && p.value?.value === true);
 
 // This runs in the target's document. Check the topmost hit inside each enclosing shadow root.
-function visibleCenter() {
+function visibleCenter(focusText) {
   const rect = this.getBoundingClientRect();
   const left = Math.max(0, rect.left), top = Math.max(0, rect.top);
   const right = Math.min(innerWidth, rect.right), bottom = Math.min(innerHeight, rect.bottom);
@@ -19,6 +19,14 @@ function visibleCenter() {
     const root = target.getRootNode();
     if (!target.contains(root.elementFromPoint(x, y))) return null;
     target = root.host;
+  }
+  if (focusText) {
+    const editable = this.isContentEditable || this instanceof HTMLTextAreaElement ||
+      (this instanceof HTMLInputElement && ["text", "search", "email", "url", "tel", "password", "number"].includes(this.type));
+    if (!editable || this.readOnly || this.matches(":disabled"))
+      throw Error("The named control cannot accept text");
+    this.focus({ preventScroll: true });
+    if (this.getRootNode().activeElement !== this) throw Error("The named control could not receive focus");
   }
   return { x, y };
 }
@@ -57,9 +65,9 @@ export class StudioControls {
     return { items, total: controls.length, nextOffset: end < controls.length ? end : null };
   }
 
-  async point(ref) {
+  async resolveTarget(ref, focusText = false) {
     const target = this.targets.get(ref);
-    if (!target) throw Error("Unknown or stale control reference. Request a fresh controls list.");
+    if (!target) throw Error("Unknown or stale control reference.");
     const { backendNodeId } = target;
     let objectId;
     try {
@@ -71,12 +79,11 @@ export class StudioControls {
       const { object } = await this.send("DOM.resolveNode", { backendNodeId });
       objectId = object.objectId;
       const { result, exceptionDetails } = await this.send("Runtime.callFunctionOn", {
-        objectId, functionDeclaration: visibleCenter.toString(), returnByValue: true,
+        objectId, functionDeclaration: visibleCenter.toString(), arguments: [{ value: focusText }], returnByValue: true,
       });
-      if (exceptionDetails || !result.value) throw Error("The control is covered or outside the viewport");
+      if (exceptionDetails) throw Error(exceptionDetails.exception?.description?.split("\n")[0] || exceptionDetails.text);
+      if (!result.value) throw Error("The control is covered or outside the viewport");
       return result.value;
-    } catch (error) {
-      throw Error(error.message + ". Request a fresh controls list and inspect the page.");
     } finally {
       if (objectId) await this.send("Runtime.releaseObject", { objectId }).catch(() => {});
     }

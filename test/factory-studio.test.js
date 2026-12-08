@@ -537,19 +537,34 @@ test("Studio can physically click a current accessible control and rejects chang
     assert.deepEqual(first.controls.items.find(item => item.name === "Unavailable"),
       { name: "Unavailable", role: "button", disabled: true });
     assert.equal(first.controls.items.find(item => item.name === "Music").checked, "true");
-    const second = await snapshot();
-    await assert.rejects(perform({ action: "click", ref: saveRef(first) }), /stale control/);
-    const ref = saveRef(second);
+    await snapshot();
+    const stale = await perform({ action: "click", ref: saveRef(first) });
+    assert.match(stale.controlError, /stale control/);
+    assert.equal(stale.actionApplied, false);
+    assert.ok(stale.image.data);
+    const ref = saveRef(stale);
     await assert.rejects(perform({ action: "click", ref, x: 0, y: 0 }), /ref or click coordinates/);
     await perform({ action: "click", ref });
     assert.equal((await probe("({clicks:window.trustedClicks,scrolled:window.scrollY>0})")).probe,
       '{"clicks":1,"scrolled":true}');
     await probe("document.getElementById('save').textContent = 'Discard'");
-    await assert.rejects(perform({ action: "click", ref }), /changed/);
+    assert.match((await perform({ action: "click", ref })).controlError, /changed/);
     await probe("document.getElementById('save').textContent = 'Save'");
     await probe("document.body.insertAdjacentHTML('beforeend','<div style=\"position:fixed;inset:0;background:white\"></div>')");
-    await assert.rejects(perform({ action: "click", ref: saveRef(await snapshot()) }), /covered/);
+    const blocked = await perform({ action: "click", ref: saveRef(await snapshot()) });
+    assert.match(blocked.controlError, /covered/);
+    assert.equal(blocked.actionApplied, false);
+    assert.ok(blocked.image.data && blocked.controls.items.length);
     assert.equal(session.interactions, 1);
+    await probe("document.body.innerHTML = '<label>First<input></label><label>Second<input></label><button>Store</button>'");
+    let form = await snapshot();
+    const field = name => form.controls.items.find(item => item.name === name).ref;
+    await perform({ action: "click", ref: field("First") });
+    form = await perform({ action: "text", ref: field("Store"), text: "wrong" });
+    assert.match(form.controlError, /cannot accept text/);
+    await assert.rejects(perform({ action: "key", ref: field("Second"), key: "Tab" }), /ref is valid for click or text/);
+    await perform({ action: "text", ref: field("Second"), text: "correct" });
+    assert.equal((await probe("Array.from(document.querySelectorAll('input'), x => x.value)")).probe, '["","correct"]');
     await probe("document.body.innerHTML = Array.from({length:51}, (_,i) => '<button>Choice '+i+'</button>').join('')");
     const page = await snapshot();
     assert.equal(page.controls.items.length, 48);
@@ -558,7 +573,7 @@ test("Studio can physically click a current accessible control and rejects chang
     assert.deepEqual(next.controls.items.map(item => item.name), ["Choice 48", "Choice 49", "Choice 50"]);
     assert.equal(next.controls.nextOffset, null);
     await perform({ action: "reload" });
-    await assert.rejects(perform({ action: "click", ref: next.controls.items[0].ref }), /stale control/);
+    assert.match((await perform({ action: "click", ref: next.controls.items[0].ref })).controlError, /stale control/);
   });
 
 test("Studio Chromium renders distinct color emoji for visual playtests",

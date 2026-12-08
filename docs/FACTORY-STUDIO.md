@@ -32,13 +32,17 @@ the page’s accessible controls together. Each entry includes a role and name.
 An enabled entry has a `ref`. Pass it back as `{"action":"click","ref":"…"}`.
 Chromium scrolls the control into view and sends a pointer click. This lets a
 playtester distinguish actions such as “New deal” and “Reset scores” even on a
-small screen. Use screenshot coordinates for a game drawn entirely on a canvas.
+small screen. To type into a named field, send
+`{"action":"text","ref":"…","text":"Rowan"}`. Studio focuses the editable field
+before sending the text. Omit `ref` to type at the current focus.
+Use screenshot coordinates for a game drawn entirely on a canvas.
 
 To refresh the list, use `{"action":"controls"}`. Each page contains up to 48
 controls. For another page pass the returned `nextOffset` as `controlsOffset`.
 Only references from the latest list in the current session are valid. If a
-control changes name, becomes disabled, or is covered, inspect the current page
-before clicking again. A control’s accessible name comes from the candidate
+control changes name, becomes disabled, or is covered, Studio returns
+`actionApplied: false`, the reason, and a refreshed frame and list. A dialog
+may expose its own action to continue. A control’s accessible name comes from the candidate
 application. Verify what the click did by inspecting the resulting UI or state.
 
 ## Choose the image worker

@@ -276,6 +276,8 @@ parent. Reconciliation uses Docker and can run with the model offline.
 
 Bantam checks the base candidate first. If it fails, Bantam tries peer files
 with passing owner checks, processing dependencies before their consumers.
+A check that exceeds its time or output limit counts as a failed check for
+that candidate. An interrupted run or unavailable verifier stops reconciliation.
 The assembled candidate must pass every owner check, runnable handoff example,
 and the release check. If the combination fails and the entire peer passes,
 Bantam selects the peer. If both builds still fail owner checks, Bantam can

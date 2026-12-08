@@ -1390,10 +1390,11 @@ test("reconcile transfers verified files, rechecks dependent originals, and pres
     fs.mkdirSync(dir);
     for (const [id, source] of Object.entries({alpha, beta, join})) fs.writeFileSync(path.join(dir, id + ".mjs"), source);
   }
+  let badFileReceipt = failed;
   const verifier = async (dir, _, __, options) => {
     const id = checkName(options);
     const value = name => fs.readFileSync(path.join(dir, name + ".mjs"), "utf8");
-    if (id === "alpha" || id === "beta") return value(id) === "bad" ? failed : passed;
+    if (id === "alpha" || id === "beta") return value(id) === "bad" ? badFileReceipt : passed;
     if (id === "join") return value("alpha") === "good" ? passed : failed;
     return value("alpha") === "good" && value("beta") === "base-b" ? passed : failed;
   };
@@ -1413,6 +1414,19 @@ test("reconcile transfers verified files, rechecks dependent originals, and pres
   assert.equal(await run(result.candidate, peer, "review-2"), 0);
   assert.equal(JSON.parse(output).strategy, "base");
   assert.deepEqual(Object.keys(JSON.parse(output).checks), ["base"]);
+  for (const status of ["timeout", "output-limit"]) {
+    badFileReceipt = { status, pass: false, detail: "verification limit reached" };
+    assert.equal(await run(base, peer, status), 0);
+    const limited = JSON.parse(output);
+    assert.equal(limited.checks.base.owners.alpha.check.status, status);
+    assert.equal(limited.checks.peer.owners.beta.check.status, status);
+    assert.deepEqual(limited.adopted, ["alpha"]);
+    assert.equal(limited.checks.mixed.release.pass, true);
+  }
+  badFileReceipt = { status: "interrupted", pass: false, detail: "stopped" };
+  assert.equal(await run(base, peer, "cancelled"), 2);
+  assert.equal(fs.existsSync(path.join(fx.root, "cancelled")), false);
+  badFileReceipt = failed;
   assert.equal(await run(base, peer, "review"), 2);
   assert.match(output, /already exists/);
   assert.equal(await run(base, peer, path.join(base, "nested")), 2);

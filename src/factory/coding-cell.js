@@ -11,6 +11,7 @@ import path from "node:path";
 
 import { runAgent } from "../agent.js";
 import { createPathScopeGuard, underEditable } from "../scope-guard.js";
+import { preservedTestPath } from "../instruction-guard.js";
 import { normalizeThinkMode } from "../thinking.js";
 import { writeJsonAtomic } from "../atomic-file.js";
 import { wasControllerStopped } from "../controller-stop.js";
@@ -83,6 +84,7 @@ export async function runFactoryCodingCell({
   verificationScript,
   focusedVerificationScript = null,
   editablePaths = null,
+  preserveTests = false,
   handoffFile = null,
   handoffProbe = null,
   copyPreservationStation = process.env.BANTAM_COPY_PRESERVATION_STATION ?? 'auto',
@@ -106,6 +108,7 @@ export async function runFactoryCodingCell({
   const request = requireString(task, "factory task");
   const finalVerifier = requireString(verificationScript, "factory verification command");
   const editable = editablePaths === null ? null : normalizeEditablePaths(editablePaths);
+  if (typeof preserveTests !== "boolean") throw new TypeError("preserveTests must be boolean");
   if (typeof runAgentFn !== "function") throw new TypeError("factory runAgentFn must be a function");
   if (typeof verifier !== "function") throw new TypeError("factory verifier must be a function");
   if (handoffFile !== null) {
@@ -151,11 +154,18 @@ export async function runFactoryCodingCell({
     store.materialize(baseline.commit, candidateWorkspace);
     copyRuntimeDependencies(source, candidateWorkspace);
     const { registry, route, assets } = codingCellLine();
-    const physicalRoot = editable && fs.realpathSync(candidateWorkspace);
-    const editGuard = editable && Object.assign(relative => {
+    const testPath = preserveTests ? preservedTestPath(candidateWorkspace) : null;
+    const scoped = Boolean(editable || preserveTests);
+    const pathReason = name => {
+      if (name === ".." || name.startsWith("../") || (editable && !underEditable(name, editable))) return "out-of-scope";
+      return testPath?.(name) ? "grader" : null;
+    };
+    const physicalRoot = scoped && fs.realpathSync(candidateWorkspace);
+    const editGuard = scoped && Object.assign(relative => {
       const target = path.resolve(candidateWorkspace, relative.replace(/^\/app\/|^~\//, ""));
       const name = path.relative(candidateWorkspace, target).split(path.sep).join("/");
-      if (!underEditable(name, editable)) return "out-of-scope";
+      const reason = pathReason(name);
+      if (reason) return reason;
       // A new file can sit below an existing in-workspace directory alias.
       let ancestor = target;
       while (!fs.lstatSync(ancestor, { throwIfNoEntry: false })) ancestor = path.dirname(ancestor);
@@ -166,8 +176,8 @@ export async function runFactoryCodingCell({
         throw error;
       }
       const resolved = path.relative(physicalRoot, physical).split(path.sep).join("/");
-      return underEditable(resolved, editable) ? null : "out-of-scope";
-    }, { editable });
+      return pathReason(resolved);
+    }, { editable, preserveTests });
     const chassis = (revision) => ({
       schema: 1,
       kind: "bantam.factory-workspace",
@@ -184,13 +194,11 @@ export async function runFactoryCodingCell({
       "bantam.factory.agent-cell/v1": async (_order, { emit }) => {
         const usageBefore = usageSnapshot(workerModel);
         agentResult = await runAgentFn({
-          task: editable
-            ? request + "\n\nWorkspace write scope (files and directory subtrees): " + JSON.stringify(editable)
-              + ". Run additional checks inline if their files would be outside this scope."
-            : request,
+          task: request + (editable ? "\n\nWorkspace write scope (files and directory subtrees): " + JSON.stringify(editable)
+              + ". Run additional checks inline if their files would be outside this scope." : "")
+            + (preserveTests ? "\nKeep test paths unchanged, including inside editable directories. Run extra assertions inline." : ""),
           workspace: candidateWorkspace,
-          ...(editable && { editGuard, shellScopeGuard: createPathScopeGuard(candidateWorkspace,
-            relative => !underEditable(relative, editable)) }),
+          ...(scoped && { editGuard, shellScopeGuard: createPathScopeGuard(candidateWorkspace, pathReason) }),
           ...(workerModel === undefined ? {} : { model: workerModel }),
           maxTurns,
           // Match the normal CLI's critical-boundary reasoning default.
@@ -236,8 +244,8 @@ export async function runFactoryCodingCell({
         evidence: [{ kind: "agent-disposition", result: compactAgentResult(agentResult) }],
       })],
       [gaugeRef(assets.inspection), async () => {
-        const outside = editable
-          ? store.changedPaths(baseline.tree, candidate.tree).filter(name => !underEditable(name, editable))
+        const outside = scoped
+          ? store.changedPaths(baseline.tree, candidate.tree).filter(pathReason)
           : [];
         if (outside.length) {
           finalInspection = { pass: false, status: "out-of-scope", paths: outside };
@@ -276,6 +284,7 @@ export async function runFactoryCodingCell({
       routeRef: route.ref,
       task: request,
       ...(editable ? { editablePaths: editable } : {}),
+      ...(preserveTests ? { preserveTests: true } : {}),
       ...(handoffFile ? { handoffFile } : {}),
       ...(operatorProbe ? { handoffProbe: operatorProbe } : {}),
       verification: { focused: optionalString(focusedVerificationScript), final: finalVerifier, timeoutMs: verificationTimeoutMs },

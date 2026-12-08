@@ -139,6 +139,63 @@ describe("BANTAMFACTORY isolated coding cell", () => {
     assert.equal(built.manifest.status, "released");
   });
 
+  it("preserves test paths inside an editable source tree across direct and shell edits", async () => {
+    const { workspace, factoryRoot } = fixture();
+    const src = path.join(workspace, "src");
+    fs.mkdirSync(src);
+    fs.mkdirSync(path.join(src, "cases"));
+    fs.writeFileSync(path.join(src, "cases", "existing.js"), "// test fixture");
+    fs.writeFileSync(path.join(src, "original.cjs"), "// original test");
+    fs.symlinkSync("original.cjs", path.join(src, "kept.test.cjs"));
+    fs.symlinkSync("cases", path.join(src, "tests"));
+    const built = await runFactoryCodingCell({
+      workspace, root: factoryRoot, task: "Repair the implementation", verificationScript: "node verify.js",
+      editablePaths: ["src", "value.txt"], preserveTests: true,
+      runAgentFn: async options => {
+        assert.match(options.task, /Run extra assertions inline/);
+        for (const name of ["src/new.test.js", "src/__tests__/order.js", "src/kept.test.cjs",
+          "src/original.cjs", "src/cases/new.js", "src/tests"]) assert.equal(options.editGuard(name), "grader", name);
+        assert.equal(options.editGuard("src/module.js"), null);
+        assert.equal(options.editGuard("outside"), "out-of-scope");
+        const before = options.shellScopeGuard.capture();
+        const candidateSrc = path.join(options.workspace, "src");
+        fs.writeFileSync(path.join(candidateSrc, "new.test.js"), "// accidental test");
+        fs.writeFileSync(path.join(candidateSrc, "original.cjs"), "// changed");
+        fs.writeFileSync(path.join(candidateSrc, "module.js"), "// requested implementation");
+        const rollback = options.shellScopeGuard.rollback(before);
+        assert.deepEqual(rollback.restored.sort(), ["src/new.test.js", "src/original.cjs"]);
+        assert.equal(fs.readFileSync(path.join(candidateSrc, "original.cjs"), "utf8"), "// original test");
+        assert.ok(fs.existsSync(path.join(candidateSrc, "module.js")));
+        return successfulAgent()(options);
+      },
+    });
+    assert.equal(built.manifest.preserveTests, true);
+    assert.equal(built.manifest.status, "released", JSON.stringify(built.manifest.agent));
+  });
+
+  it("rejects an independently supplied candidate with new tests when only --preserve-tests is set", async () => {
+    const { workspace, factoryRoot } = fixture(), output = sink();
+    let inspections = 0;
+    const code = await runFactoryCommand(["factory", "build", "Repair the implementation",
+      "--verify", "node verify.js", "--preserve-tests", "--factory-home", factoryRoot, "--json"], {
+      cwd: workspace, stdout: output, stderr: sink(),
+      runAgentFn: async options => {
+        assert.equal(options.editGuard("value.txt"), null);
+        const result = await successfulAgent()(options);
+        fs.writeFileSync(path.join(options.workspace, "regression.test.js"), "// model output");
+        return result;
+      },
+      verifier: async () => { inspections++; return { pass: true }; },
+    });
+    assert.equal(code, 1);
+    const { manifest: filename } = JSON.parse(output.text());
+    const manifest = JSON.parse(fs.readFileSync(filename, "utf8"));
+    assert.equal(manifest.finalInspection.status, "out-of-scope");
+    assert.deepEqual(manifest.finalInspection.paths, ["regression.test.js"]);
+    assert.equal(inspections, 0);
+    await assert.rejects(applyFactoryCodingCell({ manifestPath: filename }), /not released/);
+  });
+
   it("rejects an empty or non-relative editable declaration before starting the worker", async () => {
     const { workspace, factoryRoot } = fixture();
     for (const value of [[], [""], ["../outside"], ["/outside"], ["C:/elsewhere"]]) {

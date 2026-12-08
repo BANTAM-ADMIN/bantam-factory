@@ -8906,7 +8906,9 @@ export function editScopeRefusal(action, guard) {
             ? " (Note: no existing file is under these paths — the task's editable configuration may be broken. If the task is impossible as scoped, say so in your done summary instead of retrying edits.)"
             : "")
         : "Make the change inside the editable paths instead.")
-      : guard?.instruction?.preserveExistingTests
+      : guard.preserveTests && (reason === "grader" || isTestPath(p))
+        ? "Keep test files unchanged. Run additional assertions inline with shell."
+      : guard?.instruction?.preserveExistingTests && !guard.preserveTests
         ? "The edit was NOT applied. Existing supplied tests must stay unchanged. Add any extra checks in a NEW permitted test file, not by appending to or replacing a supplied file. Fix production source only where a check demonstrates a defect."
       : reason === 'instruction-forbidden'
         ? "The edit was NOT applied. Keep this named file unchanged. Put extra checks in a separate permitted file or run an ad hoc check. Fix permitted implementation files instead."

@@ -58,6 +58,9 @@ Pass `--editable src` to limit a general build to that directory, or
 `--editable src/lib.js,tests/lib.test.js` to name individual files.
 The worker sees the permitted paths and can run inline checks. Final inspection
 compares the candidate with the starting tree before running the verifier.
+Add `--preserve-tests` when a general build may create source files but must
+preserve the test suite. It protects conventional test paths, including new
+test files inside an editable directory, and works without `--editable`.
 
 During a completion audit, Factory can rerun a focused check on its own after
 the worker runs several checks with `&&`. This gives the reviewer that check's

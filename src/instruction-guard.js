@@ -54,7 +54,7 @@ function restoreFrozenTests(snapshot, instruction) {
 
 // Resolve the instruction's class once, before any action. New tests do not
 // join this set later. Reuse public test-path conventions, not fixture graders.
-function existingTestPaths(workspace) {
+function existingTestPaths(workspace, directoryAliases) {
   const root = fs.realpathSync(workspace), found = new Set();let entries = 0;
   const inside = absolute => absolute === root || absolute.startsWith(`${root}${path.sep}`);
   const relative = absolute => path.relative(root, absolute).split(path.sep).join("/");
@@ -77,8 +77,11 @@ function existingTestPaths(workspace) {
       if (testPath && stat.isFile()) found.add(relative(canonical));
       // A supplied test directory may itself be an in-workspace alias. Freeze
       // its existing members and canonical targets, not future child paths.
-      if (stat.isDirectory() && isTestPath(`${rel}/_`) && !ancestors.has(canonical)) {
-        found.add(rel);walk(canonical, rel, new Set([...ancestors, canonical]));
+      if (stat.isDirectory() && isTestPath(`${rel}/_`)) {
+        directoryAliases?.add(relative(canonical));
+        if (!ancestors.has(canonical)) {
+          found.add(rel);walk(canonical, rel, new Set([...ancestors, canonical]));
+        }
       }
     }
   }
@@ -89,6 +92,14 @@ function existingTestPaths(workspace) {
     catch (error) { if (error.code !== "ENOENT" && error.code !== "ELOOP") throw error; }
   }
   return [...found].sort();
+}
+
+export function preservedTestPath(workspace) {
+  const directories = new Set();
+  const supplied = new Set(existingTestPaths(workspace, directories));
+  const aliases = [...directories];
+  return relative => isTestPath(relative) || isTestPath(relative + "/_") || supplied.has(relative)
+    || aliases.some(dir => !dir || relative === dir || relative.startsWith(dir + "/"));
 }
 
 // Capture once at the operator's project boundary. A later worker must not

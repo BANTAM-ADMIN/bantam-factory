@@ -23,6 +23,7 @@ import { WorkspaceTransaction, recoverWorkspaceTransactions } from "../workspace
 import { FactoryLineController } from "./line-controller.js";
 import { StationRegistry } from "./station-registry.js";
 import { gaugeRef } from "./compatibility-line.js";
+import { checkCallerCompatibility } from "./caller-compatibility.js";
 
 const MANIFEST_KIND = "bantam.factory-coding-cell";
 
@@ -85,6 +86,7 @@ export async function runFactoryCodingCell({
   focusedVerificationScript = null,
   editablePaths = null,
   preserveTests = false,
+  allowErrorChannelChange = false,
   handoffFile = null,
   handoffProbe = null,
   copyPreservationStation = process.env.BANTAM_COPY_PRESERVATION_STATION ?? 'auto',
@@ -109,6 +111,7 @@ export async function runFactoryCodingCell({
   const finalVerifier = requireString(verificationScript, "factory verification command");
   const editable = editablePaths === null ? null : normalizeEditablePaths(editablePaths);
   if (typeof preserveTests !== "boolean") throw new TypeError("preserveTests must be boolean");
+  if (typeof allowErrorChannelChange !== "boolean") throw new TypeError("allowErrorChannelChange must be boolean");
   if (typeof runAgentFn !== "function") throw new TypeError("factory runAgentFn must be a function");
   if (typeof verifier !== "function") throw new TypeError("factory verifier must be a function");
   if (handoffFile !== null) {
@@ -153,6 +156,9 @@ export async function runFactoryCodingCell({
   try {
     store.materialize(baseline.commit, candidateWorkspace);
     copyRuntimeDependencies(source, candidateWorkspace);
+    const callerCheck = callerCompatibilityCheck(store, baseline, runtime, source, candidateWorkspace, {
+      signal, shellSandbox, dockerImage, processRunner: shellProcessRunner, timeoutMs: verificationTimeoutMs,
+    });
     const { registry, route, assets } = codingCellLine();
     const testPath = preserveTests ? preservedTestPath(candidateWorkspace) : null;
     const scoped = Boolean(editable || preserveTests);
@@ -212,6 +218,7 @@ export async function runFactoryCodingCell({
           assertionGrounding: true,
           factoryHandoffFile: handoffFile,
           factoryHandoffProbe: operatorProbe,
+          factoryCallerCheck: allowErrorChannelChange ? null : callerCheck,
           copyPreservationStation,
           probeEnabled,
           verificationTimeoutMs,
@@ -244,9 +251,8 @@ export async function runFactoryCodingCell({
         evidence: [{ kind: "agent-disposition", result: compactAgentResult(agentResult) }],
       })],
       [gaugeRef(assets.inspection), async () => {
-        const outside = scoped
-          ? store.changedPaths(baseline.tree, candidate.tree).filter(pathReason)
-          : [];
+        const changed = store.changedPaths(baseline.tree, candidate.tree);
+        const outside = scoped ? changed.filter(pathReason) : [];
         if (outside.length) {
           finalInspection = { pass: false, status: "out-of-scope", paths: outside };
           return { status: "fail", evidence: [finalInspection] };
@@ -254,6 +260,10 @@ export async function runFactoryCodingCell({
         finalInspection = await verifier(candidateWorkspace, finalVerifier, verificationTimeoutMs, {
           signal, shellSandbox, shellNetwork, dockerImage, processRunner: shellProcessRunner,
         });
+        if (finalInspection.pass && !allowErrorChannelChange) {
+          const comparison = await callerCheck(changed);
+          if (comparison) finalInspection = withCallerComparison(finalInspection, comparison);
+        }
         finalInspection = rejectMutatingVerifier(finalInspection, store, candidateWorkspace, candidate);
         return { status: finalInspection.pass ? "pass" : inspectionStatus(finalInspection), evidence: [finalInspection] };
       }],
@@ -285,6 +295,7 @@ export async function runFactoryCodingCell({
       task: request,
       ...(editable ? { editablePaths: editable } : {}),
       ...(preserveTests ? { preserveTests: true } : {}),
+      ...(allowErrorChannelChange ? { allowErrorChannelChange: true } : {}),
       ...(handoffFile ? { handoffFile } : {}),
       ...(operatorProbe ? { handoffProbe: operatorProbe } : {}),
       verification: { focused: optionalString(focusedVerificationScript), final: finalVerifier, timeoutMs: verificationTimeoutMs },
@@ -336,15 +347,25 @@ export async function applyFactoryCodingCell({
   try {
     const baselineRoot = path.join(temp, "baseline");
     const candidateRoot = path.join(temp, "candidate");
-    store.materialize(manifest.baseline.commit, baselineRoot);
-    store.materialize(manifest.candidate.commit, candidateRoot);
-    copyRuntimeDependencies(live, candidateRoot);
+    const hasRuntimeDependencies = isRealDirectory(path.join(live, "node_modules"));
+    const verificationRoot = hasRuntimeDependencies ? path.join(temp, "candidate-verification") : candidateRoot;
+    store.materialize(manifest.candidate.commit, verificationRoot);
+    copyRuntimeDependencies(live, verificationRoot);
     const verificationOptions = { shellSandbox, shellNetwork, dockerImage, processRunner: shellProcessRunner };
-    let candidateVerification = await verifier(candidateRoot, manifest.verification.final, timeoutMs, verificationOptions);
-    candidateVerification = rejectMutatingVerifier(candidateVerification, store, candidateRoot, manifest.candidate);
-    if (!candidateVerification.pass) {
-      throw new Error(`factory apply refused: released candidate verifier ${candidateVerification.status}`);
+    let candidateVerification = await verifier(verificationRoot, manifest.verification.final, timeoutMs, verificationOptions);
+    if (candidateVerification.pass && manifest.allowErrorChannelChange !== true) {
+      const check = callerCompatibilityCheck(store, manifest.baseline, temp, live, verificationRoot,
+        { ...verificationOptions, timeoutMs });
+      const comparison = await check(store.changedPaths(manifest.baseline.tree, manifest.candidate.tree));
+      if (comparison) candidateVerification = withCallerComparison(candidateVerification, comparison);
     }
+    candidateVerification = rejectMutatingVerifier(candidateVerification, store, verificationRoot, manifest.candidate);
+    if (!candidateVerification.pass) {
+      throw new Error(`factory apply refused: released candidate verifier ${candidateVerification.status}`
+        + (candidateVerification.callerCompatibility ? ": " + candidateVerification.callerCompatibility.detail : ""));
+    }
+    store.materialize(manifest.baseline.commit, baselineRoot);
+    if (hasRuntimeDependencies) store.materialize(manifest.candidate.commit, candidateRoot);
     const transaction = new WorkspaceTransaction({
       workspace: live,
       baselineRoot,
@@ -546,6 +567,26 @@ function normalizeEditablePaths(paths) {
     }
     return normalized;
   }))];
+}
+
+function callerCompatibilityCheck(store, baseline, runtime, source, candidateRoot, options) {
+  const baselineWorkspace = path.join(runtime, "caller-baseline");
+  return changedPaths => checkCallerCompatibility({
+    changedPaths, candidateRoot, options,
+    readBaseline: file => store.readRegularText(baseline.tree, file, 256 * 1024),
+    baselineRoot() {
+      if (!fs.existsSync(baselineWorkspace)) {
+        store.materialize(baseline.commit, baselineWorkspace);
+        copyRuntimeDependencies(source, baselineWorkspace);
+      }
+      return baselineWorkspace;
+    },
+  });
+}
+
+function withCallerComparison(verification, comparison) {
+  return { ...verification, callerCompatibility: comparison,
+    ...(comparison.pass ? {} : { pass: false, status: comparison.status, detail: comparison.detail }) };
 }
 
 function inspectionStatus(result) {

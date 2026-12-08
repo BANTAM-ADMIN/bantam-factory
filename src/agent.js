@@ -739,6 +739,7 @@ async function runAgentCore({
   assertionGrounding = false,
   factoryHandoffFile = null,
   factoryHandoffProbe = null,
+  factoryCallerCheck = null,
   // Two bounded objections prevent an immediate second-done bypass while the
   // global turn budget remains a hard escape from a heuristic audit.
   stateAuditMaxDeferrals = positiveInt(process.env.BANTAM_STATE_AUDIT_MAX_DEFERRALS, 2),
@@ -7488,6 +7489,15 @@ async function runAgentCore({
         { generation: workspaceEditGeneration })?.text ?? "CLI verification is still unresolved."}`;
       metrics.cliCompletionRefusals = (metrics.cliCompletionRefusals ?? 0) + 1;
       onEvent({ type: "cli_completion_refused", generation: workspaceEditGeneration, module: cliContract.module });
+    }
+    if (action.a === "done" && result.done && !result.controllerStop && factoryCallerCheck) {
+      const comparison = await factoryCallerCheck([...authoredReadPaths]);
+      if (comparison && !comparison.pass) {
+        result.done = false;
+        result.summary = undefined;
+        result.observation = "[caller compatibility] " + comparison.detail;
+        onEvent({ type: "caller_compatibility_withheld", ...comparison });
+      }
     }
     if (result.done && !result.controllerStop && inspectionBoundary) {
       const review = await inspectionBoundary({ turn: turns.length, reason: "completion", signal,

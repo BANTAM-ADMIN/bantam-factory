@@ -124,6 +124,13 @@ export class WorkspaceStore {
     return splitNul(raw).map(record => record.toString("utf8"));
   }
 
+  readRegularText(tree, relative, maxBytes) {
+    const entry = gitStore(this.gitDir, ["--literal-pathspecs", "ls-tree", "-l", "-z", tree, "--", relative]);
+    const blob = /^100(?:644|755) blob ([a-f0-9]+)\s+(\d+)\t/.exec(entry);
+    if (!blob || Number(blob[2]) > maxBytes) return null;
+    return gitStore(this.gitDir, ["cat-file", "blob", blob[1]]);
+  }
+
   treeOf(commit) {
     return gitStore(this.gitDir, ["rev-parse", `${commit}^{tree}`]).trim();
   }

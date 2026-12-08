@@ -39,7 +39,7 @@ import {
   loadProofLadder,
 } from "./factory/claim-ledger.js";
 
-const FACTORY_BOOLEAN_FLAGS = new Set(["help", "json", "yes", "once", "codex", "review-edits", "preserve-tests"]);
+const FACTORY_BOOLEAN_FLAGS = new Set(["help", "json", "yes", "once", "codex", "review-edits", "preserve-tests", "allow-error-channel-change"]);
 
 export async function runFactoryCommand(argv, {
   cwd = process.cwd(),
@@ -73,7 +73,7 @@ export async function runFactoryCommand(argv, {
     "_", "help", "json", "yes", "once", "codex", "factory-home", "at", "timeline", "output",
     "workspace", "verify", "focused-verify", "handoff-file", "handoff-probe", "shared-example", "reference-module", "checks-dir", "review-file", "max-turns", "verify-timeout", "job-id", "think",
     "interval", "idle-after", "port",
-    "cell", "public-verify", "editable", "preserve-tests", "diagnosis-turns", "mutation-turns", "rework-cycles",
+    "cell", "public-verify", "editable", "preserve-tests", "allow-error-channel-change", "diagnosis-turns", "mutation-turns", "rework-cycles",
     "model", "effort", "endpoint", "profile", "id", "order", "timeout",
     "station-ref", "task-family", "status", "evidence", "limits", "reason",
     "condition", "code", "ttl", "slots", "quota", "capabilities", "max-p95", "max-cost",
@@ -84,8 +84,9 @@ export async function runFactoryCommand(argv, {
     stderr.write(`factory: unknown option --${unknown}\n`);
     return 2;
   }
-  if (args["preserve-tests"] && subcommand !== "build") {
-    stderr.write("factory: --preserve-tests requires a general build\n");
+  const generalBuildFlag = ["preserve-tests", "allow-error-channel-change"].find(name => args[name]);
+  if (generalBuildFlag && subcommand !== "build") {
+    stderr.write(`factory: --${generalBuildFlag} requires a general build\n`);
     return 2;
   }
   const swarmAction = subcommand === "swarm" ? args._[2] : null;
@@ -612,8 +613,8 @@ export async function runFactoryCommand(argv, {
         stderr.write("factory: --cell must be general or keyed-lifecycle\n");
         return 2;
       }
-      if (selectedCell !== "general" && args["preserve-tests"]) {
-        stderr.write("factory: --preserve-tests requires the general coding cell\n");
+      if (selectedCell !== "general" && generalBuildFlag) {
+        stderr.write(`factory: --${generalBuildFlag} requires the general coding cell\n`);
         return 2;
       }
       if (selectedCell !== "general" && (args["handoff-file"] !== undefined || args["handoff-probe"] !== undefined)) {
@@ -687,6 +688,7 @@ export async function runFactoryCommand(argv, {
           : await runFactoryCodingCell({
             ...common,
             preserveTests: args["preserve-tests"] === true,
+            allowErrorChannelChange: args["allow-error-channel-change"] === true,
             handoffFile: args["handoff-file"] ?? null,
             handoffProbe: args["handoff-probe"] ?? null,
             thinkMode,
@@ -965,7 +967,7 @@ export function resolveFactoryHome({ cwd = process.cwd(), env = process.env, exp
 export function factoryUsage() {
   return `bantam factory engineer <job-id> [--json]
 bantam factory claims [--verify] [--require C0..C6] [--ladder FILE] [--json]
-bantam factory build "<task>" --verify "<command>" [--cell general|keyed-lifecycle] [--think auto|always|off (general cell; default auto)] [--focused-verify "<command>"] [--editable PATH[,PATH...]] [--preserve-tests] [--handoff-file PATH [--handoff-probe CHECK.mjs]] [--public-verify "<command>"] [--codex --model sol|luna --effort LEVEL] [--workspace DIR] [--max-turns N] [--job-id ID] [--factory-home DIR] [--json]
+bantam factory build "<task>" --verify "<command>" [--cell general|keyed-lifecycle] [--think auto|always|off (general cell; default auto)] [--focused-verify "<command>"] [--editable PATH[,PATH...]] [--preserve-tests] [--allow-error-channel-change] [--handoff-file PATH [--handoff-probe CHECK.mjs]] [--public-verify "<command>"] [--codex --model sol|luna --effort LEVEL] [--workspace DIR] [--max-turns N] [--job-id ID] [--factory-home DIR] [--json]
 bantam factory settings image-worker [local|codex|off] [--cui-root CUI_DIR] [--comfy-config FILE]
 bantam factory swarm studio "<goal>" [--workspace PUBLIC_SITE] [--history-mode rolling|editable] [--image-worker local|codex|off] [--cui-root CUI_DIR] [--comfy-config FILE] [--endpoint URL] [--max-turns N]
 bantam factory swarm plan "<task>" [--shared-example TEXT] [--review-file FILE] [--reference-module FILE | --checks-dir DIR] [--endpoint URL]

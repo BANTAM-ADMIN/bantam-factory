@@ -80,6 +80,18 @@ Here `compatibility.mjs` is the passing check from the starting project.
 Keeping both scripts outside the editable directory gives the worker a fixed
 target while it locates the implementation.
 
+General builds also check one common JavaScript caller regression automatically.
+When an edited ES module forwards an optional object argument to an unchanged
+local dependency, Factory can exercise the export on the starting and candidate
+revisions. It checks that the default call succeeds and that an invalid input
+actually reaches a dependency error on the starting revision. If the same call
+changes from throwing synchronously to rejecting a promise (or the reverse),
+the worker receives the input and the two outcomes. Final inspection and
+`factory apply` independently enforce the comparison. Coverage is limited to
+exports and arguments Factory can exercise. Keep project-specific checks in
+the final verifier. For an intentional change to how callers receive errors,
+pass `--allow-error-channel-change` when starting that build.
+
 During a completion audit, Factory can rerun a focused check on its own after
 the worker runs several checks with `&&`. This gives the reviewer that check's
 exit status on the current files. The run history identifies the supervisor's

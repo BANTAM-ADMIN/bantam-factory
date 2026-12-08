@@ -62,6 +62,24 @@ Add `--preserve-tests` when a general build may create source files but must
 preserve the test suite. It protects conventional test paths, including new
 test files inside an editable directory, and works without `--editable`.
 
+For a reported bug, put the caller's failing assertion in a script such as
+`repro.mjs` at the workspace root. Run it against the starting code to confirm
+the failure. Pick a nearby behavior callers depend on and check that it
+already passes on the same code. For example, a caller may catch an exception
+at the call site or await a rejected promise. A test that only checks the
+error message can miss a change between those two interfaces.
+
+```bash
+bantamfactory factory build "Repair the failure in repro.mjs and preserve the existing caller behavior" \
+  --workspace . --editable src --preserve-tests \
+  --focused-verify "node repro.mjs" \
+  --verify "npm test && node repro.mjs && node compatibility.mjs"
+```
+
+Here `compatibility.mjs` is the passing check from the starting project.
+Keeping both scripts outside the editable directory gives the worker a fixed
+target while it locates the implementation.
+
 During a completion audit, Factory can rerun a focused check on its own after
 the worker runs several checks with `&&`. This gives the reviewer that check's
 exit status on the current files. The run history identifies the supervisor's

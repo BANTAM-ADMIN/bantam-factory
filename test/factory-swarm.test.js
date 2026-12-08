@@ -1405,3 +1405,48 @@ test("reconcile holds an incompatible combination and uses a complete peer only 
   assert.match(text, /infrastructure/);
   assert.equal(fs.existsSync(path.join(fx.root,"offline")), false);
 });
+
+test("reconcile can borrow a transitive dependency when both consumers fail, with a full release check", async t => {
+  const fx = fixture(t);
+  fx.modules[1].dependsOn = ["alpha"];
+  fx.modules[2].dependsOn = ["beta"];
+  fx.modules.push({ id: "spare", brief: "independent module", test: "spare.check" });
+  fx.savePlan();
+  for (const id of ["alpha", "beta", "spare"])
+    fs.writeFileSync(path.join(fx.root, id + ".check"), `import { value } from './${id}.mjs'; import assert from 'node:assert/strict'; assert.ok(Number.isInteger(value));`);
+  fs.writeFileSync(path.join(fx.root, "join.check"),
+    "import { value } from './join.mjs'; import assert from 'node:assert/strict'; assert.equal(value, 5);");
+  for (const arm of ["base", "peer"]) {
+    const dir = path.join(fx.root, arm);
+    fs.mkdirSync(dir);
+    const peer = arm === "peer";
+    fs.writeFileSync(path.join(dir, "alpha.mjs"), "export const value = " + (peer ? 2 : 1));
+    fs.writeFileSync(path.join(dir, "beta.mjs"),
+      "import { value as a } from './alpha.mjs'; export const value = a + " + (peer ? 9 : 3));
+    fs.writeFileSync(path.join(dir, "join.mjs"), "export { value } from './beta.mjs';");
+    fs.writeFileSync(path.join(dir, "spare.mjs"), "export const value = " + (peer ? 9 : 3));
+  }
+  async function run(output, expectedSpare) {
+    fs.writeFileSync(path.join(fx.root, "final.check"),
+      "import { value } from './spare.mjs'; import assert from 'node:assert/strict'; assert.equal(value, " + expectedSpare + ");");
+    let text = "";
+    const verifier = process.env.BANTAM_LIVE_SANDBOX_TEST === "1"
+      ? undefined : (dir, _cmd, _ms, options) => runFixtureCheck(dir, options);
+    const code = await runFactoryCommand(["factory", "swarm", "reconcile", fx.file, "base", "peer", "--output", output, "--json"],
+      { cwd: fx.root, verifier, stdout: { write: v => { text += v; } } });
+    return { code, result: JSON.parse(text) };
+  }
+  const held = await run("held-dependency", 9);
+  assert.equal(held.code, 1);
+  assert.equal(held.result.candidate, null);
+  assert.deepEqual(held.result.checks.dependencyTrials.map(t => t.dependency), ["alpha", "beta"]);
+  assert.equal(held.result.checks.dependencyTrials[0].verification.release.pass, false);
+  const { code, result } = await run("recovered-dependency", 3);
+  assert.equal(code, 0);
+  assert.equal(result.strategy, "mixed");
+  assert.deepEqual(result.adopted, ["alpha"]);
+  assert.equal(result.checks.base.owners.join.check.pass, false);
+  assert.equal(result.checks.peer.owners.join.check.pass, false);
+  assert.equal(result.checks.mixed.release.pass, true);
+  assert.equal(result.checks.dependencyTrials[0].consumer, "join");
+});

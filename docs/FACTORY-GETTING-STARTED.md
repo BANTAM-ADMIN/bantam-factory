@@ -153,6 +153,8 @@ from that version instead. Choose a new job ID for each attempt.
 
 ## Build several JavaScript modules in parallel
 
+To choose between serial owners, a parallel team, an independent solo build alongside the team, and Studio, see the [swarm guide](FACTORY-SWARMS.md).
+
 Use the swarm command when you can name the files, describe what each exports,
 and supply tests for the pieces and their integration. From the Bantam checkout,
 try the three-file shift calculator with a running local llama.cpp server and Docker.
@@ -300,6 +302,11 @@ once every owner has passed. Bantam reads the accepted files from the job journa
 and verifies their content hashes before running the current checks. Use a fresh
 output directory under an existing parent. Reconciliation uses Docker and can
 run with the model offline.
+
+Pass `--acceptance-test FILE` to include an additional integration check during
+offline selection. To reproduce a pair handoff, give the command the saved
+`plan/plan.json` and `acceptance.test.mjs` from that pair's directory.
+The handoff receipt records the acceptance test's SHA-256 fingerprint.
 
 ```sh
 ./bin/bantamfactory factory swarm reconcile plan.json ./team/candidate ./solo/candidate \

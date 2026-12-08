@@ -32,6 +32,8 @@ reuses an existing setup and preserves saved memory.
 
 Bantam is a bantamweight local-model coding agent harness designed to turn raw model intelligence into reliable, verifiable software. Actions are validated, observable, and verifiable.
 
+Run local file owners in parallel, give another slot the whole project, or let a model direct a browser playtest. [Swarm modes and worked example](docs/FACTORY-SWARMS.md)
+
 ---
 
 ## In-session turn limits

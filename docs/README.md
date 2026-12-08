@@ -8,6 +8,7 @@
 | Put Astra inside the factory with your Codex account | [Use Astra](GETTING-STARTED.md#use-astra-with-your-codex-account) |
 | Connect a model or choose a local setup | [Models & hardware](FIRST-RUN-SETUP.md) |
 | Build a candidate and review it before applying | [Build, inspect, apply](FACTORY-GETTING-STARTED.md) |
+| Split work across local model slots or compare two implementations | [Swarm modes and worked example](FACTORY-SWARMS.md) |
 | Run your own fight cards | [Put it in the ring](BRING-YOUR-OWN-COMPARISONS.md) |
 | Run a local Jev decision engine next to your worker | [Jev mode](JEV-MODE.md) |
 | Reverse-engineer ROMs, executables, archives and apps | [REA add-on](REA.md) |

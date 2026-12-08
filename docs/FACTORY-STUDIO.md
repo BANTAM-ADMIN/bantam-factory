@@ -96,6 +96,38 @@ the saved source and submit it to `studio_model` again. A standalone model
 can finish after Qwen reviews the render. A web project still requires a browser
 playtest. See the [Sculta project](https://github.com/wrong-nebula/sculta).
 
+## Rig and animate a Blender scene
+
+With **Sculta + Blender** selected, build the optional scene worker from the Bantam checkout.
+
+```bash
+docker build -t bantam/studio-blender:1 docker/studio-blender
+bantamfactory factory swarm studio \
+  "Create a rigged character on a railway platform. Animate a wave and inspect the first, middle and last frames." \
+  --modeling-worker sculta-blender
+```
+
+Studio can assign different Python files to the model's workers. A scene recipe uses Blender's `bpy` API to build meshes, skin weights, bones, pose keyframes, cameras and lights. `studio_blender_scene` takes a project-relative `script` and up to four timeline `frames`. For example, `{"script":"main.py","frames":[1,13,25]}` returns a labeled camera contact sheet, an editable scene and its rig inventory. The recipe must assign an active camera. The default preview uses EEVEE on software Mesa. Pass `"renderer":"cycles"` for a CPU path-traced preview. It runs in an offline CPU container with the candidate mounted read-only. Its working directory and import path include `/project`. Studio keeps accepted revisions in `assets/scenes/`. To change the animation, edit the recipe or a helper module and render again. The host Blender executable used by the Sculta mesh handoff is a separate option.
+
+### Bake a garment with NeDO
+
+Install the [NeDO inference release](https://github.com/zhojyu/nedo/tree/df8f8945dabcc45cb35e5b664cddb71f00b40c61) and its pretrained checkpoint in an operator-owned location. Its Python environment needs CUDA-capable PyTorch and NVIDIA Warp. The GPU needs headroom alongside the LLM. Bantam serializes cloth solves and runs the scene renders on the CPU.
+
+```bash
+bantamfactory factory settings nedo --root /path/to/nedo --python /path/to/env/bin/python
+bantamfactory factory settings nedo
+```
+
+The setting exposes `studio_blender_cloth` in new Blender-enabled jobs and MCP sessions. The environment variables `BANTAM_NEDO_ROOT` and `BANTAM_NEDO_PYTHON` can override the saved paths. Use `factory settings nedo off` to clear the saved configuration.
+
+Model the garment in metres as one open, single-layer surface. Put its attachment vertices in a named vertex group. Give the moving body a named collection of closed, low-poly collision meshes driven by the same rig as the visible skin. Hidden-from-render proxies work. Keep the garment topology stable and place it clear of the body in the initial pose. Use 2–120 frames, up to 6,000 garment vertices and 12,000 total collider vertices per frame. For example, a character with a skirt could use the following call, substituting the actual returned scene path.
+
+```json
+{"blend":"assets/scenes/<revision>/scene.blend","garment":"Skirt","pins":"Waist","colliders":"Colliders","frames":[1,13,25]}
+```
+
+Blender samples the evaluated colliders each frame. NeDO simulates the garment and its attachments on CUDA. Studio stores the result as a separate mesh with animated shape keys, retains the hidden source garment, and preserves the body rig and actions. The scene plays offline in Blender. The tool returns the solver's step count, elapsed time, worst reported penetration and edge stretch at its check intervals. Inspect the camera frames as well as those measurements. Changing the body motion or pattern requires a fresh bake from the source scene.
+
 ## Choose the image worker
 
 Open **Settings → Image worker**, choose **Local**, **Codex** or **Off**, and

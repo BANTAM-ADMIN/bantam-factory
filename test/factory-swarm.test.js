@@ -1198,6 +1198,56 @@ test("a repair can see its failed public fixture, while an identical release fix
   }
 });
 
+test("an amended public check replays the accepted file and supplies any failure on the first repair call", async t => {
+  const fx = fixture(t);
+  fx.modules.splice(1);
+  fx.savePlan();
+  const check = path.join(fx.root, "alpha.check");
+  const original = "export const double = n => n === 0 ? 1 : n * 2;";
+  const corrected = "export const double = n => n * 2;";
+  const imports = "import assert from 'node:assert/strict'; import {double} from './alpha.mjs';\n";
+  fs.writeFileSync(check, imports + "assert.equal(double(2), 4);");
+  fs.writeFileSync(path.join(fx.root, "final.check"), imports + "assert.equal(double(5), 10); // release only");
+  const verifier = process.env.BANTAM_LIVE_SANDBOX_TEST === "1"
+    ? undefined : (dir, _cmd, _ms, opts) => runFixtureCheck(dir, opts);
+  const prompts = [];
+  const worker = client(async call => {
+    prompts.push(call.messages[1].content);
+    return reply(prompts.length === 1 ? original : corrected);
+  });
+  const run = (jobId, reuseFrom) => runFactorySwarm({ ...fx, worker, verifier, jobId, reuseFrom });
+  const initial = await run("initial");
+  assert.equal(initial.status, "released");
+  fs.appendFileSync(check, "\nassert.equal(double(3), 6);");
+  const passing = await run("passing", "initial");
+  assert.equal(passing.status, "released");
+  assert.equal(passing.generatedCalls, 0);
+  assert.equal(passing.owners.alpha.sourceHash, initial.owners.alpha.sourceHash);
+  assert.equal(passing.owners.alpha.reuseMode, "changed-public-check");
+  fs.appendFileSync(check, "\nassert.equal(double(0), 0);");
+  const repaired = await run("repaired", "passing");
+  assert.equal(repaired.status, "released");
+  assert.equal(repaired.generatedCalls, 1);
+  assert.deepEqual(repaired.reused, []);
+  assert.match(prompts[1], /failed its public check/);
+  assert.ok(prompts[1].includes(original));
+  assert.ok(prompts[1].includes("assert.equal(double(0), 0)"));
+  assert.ok(!prompts[1].includes("release only"));
+  const receipt = path.join(fx.root, "swarm", "repaired", "owners", "alpha.json");
+  const old = JSON.parse(fs.readFileSync(receipt));
+  delete old.requirementsKey;
+  fs.writeFileSync(receipt, JSON.stringify(old));
+  fs.appendFileSync(check, "\nassert.equal(double(4), 8);");
+  const legacy = await run("legacy", "repaired");
+  assert.equal(legacy.status, "released");
+  assert.equal(legacy.generatedCalls, 1);
+  fx.modules[0].brief += " Updated instructions.";
+  fx.savePlan();
+  const changed = await run("changed", "legacy");
+  assert.equal(changed.generatedCalls, 1);
+  assert.ok(prompts.at(-1).includes("Updated instructions."));
+});
+
 test("resumed failed source is rechecked on matching inputs and repaired from the current failure", async t => {
   const fx = fixture(t);
   const calls = [];

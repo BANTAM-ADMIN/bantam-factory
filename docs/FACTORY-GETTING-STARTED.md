@@ -323,7 +323,13 @@ replaces that owner's note. Identical feedback allows normal reuse. If the
 underlying assignment changes, the run drops the old note for that owner.
 The source plan stays at its original revision throughout these runs.
 
-When an owner’s assignment changes during reuse, its next generation receives
+Bantam rechecks the accepted file on an ordinary `--reuse-from` run when
+only its public test changes. A passing file can ship again without a model call.
+If the check fails, the first repair request includes the prior source and the new
+diagnostic. The attempt receipt records `changed-public-check`.
+Older receipts gain this capability when replayed against their original plan.
+
+When an owner’s instructions change during reuse, its next generation receives
 its own earlier implementation alongside the current requirements. It must pass
 the current owner and integration checks. A held worker can also resume
 from its last runnable source that failed a public check when all its inputs

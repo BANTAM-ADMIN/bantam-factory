@@ -945,6 +945,8 @@ export async function runFactorySwarm({
     if (interfaces.length) inputs.push(interfaces);
     const key = hash(JSON.stringify(inputs));
     const assignmentKey = hash(JSON.stringify([version, assignment, interfaces]));
+    // A revised public test can recheck the accepted bytes under the same instructions and interfaces.
+    const requirementsKey = hash(JSON.stringify([version, { ...assignment, check: undefined }, interfaces]));
     let cached = null;
     let previousImplementation = null;
     let reuseMode = null;
@@ -970,6 +972,9 @@ export async function runFactorySwarm({
             } else if (samePeerContext && (old.key === key || old.assignmentKey === assignmentKey)) {
               cached = oldProduct.source;
               reuseMode = old.key === key ? "same-inputs" : "changed-dependency-source";
+            } else if (!targetedReuse && old.requirementsKey === requirementsKey) {
+              cached = oldProduct.source;
+              reuseMode = "changed-public-check";
             } else {
               // A changed contract requires fresh generation. Preserve the owner's
               // exact prior work as repair context, with no earlier approval attached.
@@ -1077,6 +1082,7 @@ export async function runFactorySwarm({
           id: m.id,
           key,
           assignmentKey,
+          requirementsKey,
           ...(usedPeerKey && {peerInterfaceKey: usedPeerKey}),
           reuseMode: usedCache ? reuseMode : null,
           sourceHash: hash(source),

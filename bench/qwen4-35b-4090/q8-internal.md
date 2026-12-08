@@ -1,6 +1,6 @@
 # Heretic Q8 on an internal SSD
 
-On this workstation I would keep the lower-quant Heretic for coding and multiple Bantam workers. Internal Q8 was fast enough for interactive use, but scored 54/60 coding assertions versus 58/60 under matched CPU offload, and both answered 7/8 reasoning questions. I preferred Q8 in four of six line edits and four of six directed rewrites. The lower quant produced my preferred continuation in five of six. These writing results describe one reader and six fictional scenes.
+On this workstation I would keep the lower-quant Heretic for coding and multiple Bantam workers. Internal Q8 was fast enough for interactive use, but scored 54/60 coding assertions versus 58/60 under matched CPU offload, and both answered 7/8 reasoning questions.
 
 December 7, 2026. One RTX 4090 with 24 GiB VRAM, Ryzen 9 5900X and 62.7 GiB system RAM. The 59,402,710,752-byte Q8_0 GGUF matched the publisher’s SHA-256 after it was written to the internal SATA SSD. The lower-quant SMX4_L model and a byte-identical Q8 lookup table live on NVMe. The test server used localhost and had zero mappings from the removable drive.
 
@@ -49,16 +49,6 @@ The trial ended at the operator’s request after the two-client short batches. 
 
 The six JavaScript assignments each used two seeds and five hidden assertions. Both new configurations used the same Bantam worker, reasoning allowance, llama.cpp binary and prompts. The eight reasoning questions used their own answer key. This sample measures these tasks on one deployment of each quant.
 
-For writing, each model answered six continuations, six line edits and six directed rewrites with thinking off. Each assignment used the same prompt and seed across models, temperature 0.7, top-p 0.9, top-k 20 and a 1,700-token output limit. A single reader ranked independently shuffled A/B labels before revealing the quant.
-
-| Reader preference | Q8_0 | SMX4_L | Tie |
-|---|---:|---:|---:|
-| Continuation | 1 | 5 | 0 |
-| Line edit | 4 | 1 | 1 |
-| Directed rewrite | 4 | 1 | 1 |
-
-Both models finished all 18 writing responses. Of the six continuations, Q8 met the exact ending, 90–110-word band and no-copy instructions together on 3/6. SMX4_L met all three on 2/6. The [measurement file](q8-internal.json) includes the individual checks, request timings, disk reads, per-user results and reader’s notes.
-
-One Q8 rounding implementation returned −1 for −1.5 when ties-to-even required −2. The lower-quant control missed two interval-overlap assertions on its second seed. The two systems also had different literary strengths. Q8 gave the tailor a joke about charging for rain. SMX4_L let Doris pull out the dead woman’s chair and push it back under the table.
+One Q8 rounding implementation returned −1 for −1.5 when ties-to-even required −2. The lower-quant control missed two interval-overlap assertions on its second seed. [Measurements](q8-internal.json)
 
 After evaluation we removed the full Q8_0 checkpoint and the sparse conversion probe. The Q8_0 vision projector and MTP draft used with lower-quant models are separate files. The gateway returned to four-slot 4-bit service.

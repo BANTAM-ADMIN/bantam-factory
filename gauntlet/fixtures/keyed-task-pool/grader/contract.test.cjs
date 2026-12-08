@@ -109,3 +109,21 @@ test("runPlan validates atomically and preserves identities without mutation", a
   assert.notStrictEqual(results[0], results[2]);
   assert.strictEqual(results[1].reason, reason);
 });
+
+test("a duplicate plan step shares the first outcome even if its worker throws immediately", async () => {
+  const { runPlan } = await load("run-plan.js");
+  const reason = new Error("work failed");
+  const calls = [];
+  const results = await runPlan([
+    { key: "shared", payload: "first" },
+    { key: "shared", payload: "later" },
+  ], (payload) => {
+    calls.push(payload);
+    if (payload === "first") throw reason;
+    return payload;
+  });
+  assert.deepEqual(calls, ["first"]);
+  assert.deepEqual(results.map(row => row.status), ["rejected", "rejected"]);
+  assert.strictEqual(results[0].reason, reason);
+  assert.strictEqual(results[1].reason, reason);
+});

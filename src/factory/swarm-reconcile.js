@@ -4,9 +4,39 @@ import path from "node:path";
 import { createHash } from "node:crypto";
 import { writeTextAtomic } from "../atomic-file.js";
 import { checkSources, handoffTest, readSwarmPlan, swarmDependencies } from "./swarm-cell.js";
+import { FactoryStore } from "./store.js";
+
+function readJobCandidate(dir, owners) {
+  const store = new FactoryStore(path.dirname(path.dirname(dir)));
+  const events = store.load(path.basename(dir));
+  if (!["job.blocked", "job.released"].includes(events.at(-1).type))
+    throw Error("swarm job has not finished: " + dir);
+  const route = events.find(event => event.type === "route.plan")?.payload;
+  const expected = new Set(owners.map(m => m.id));
+  const planned = route?.stations.filter(station => station.id !== "release") ?? [];
+  if (route?.taskFamily !== "swarm-es-modules" || planned.length !== expected.size || planned.some(s => !expected.has(s.id)))
+    throw Error("swarm job must have exactly the current plan's owners: " + dir);
+
+  const stations = new Map(), artifacts = new Map(), accepted = new Map();
+  for (const { type, payload } of events) {
+    const attempt = payload.stationAttempt;
+    if (type === "station.started") stations.set(attempt, payload.routeStationId);
+    if (type === "station.completed") artifacts.set(attempt, payload.artifactRefs[0]);
+    if (type === "station.released") accepted.set(stations.get(attempt), artifacts.get(attempt));
+  }
+  return new Map(owners.map(({ id }) => {
+    if (!accepted.has(id)) throw Error("swarm job has no accepted file for " + id + ": " + dir);
+    const product = store.getEvidence(accepted.get(id));
+    if (product?.file !== id + ".mjs" || typeof product.source !== "string")
+      throw Error("invalid accepted swarm file for " + id + ": " + dir);
+    return [id, Buffer.from(product.source)];
+  }));
+}
 
 function readCandidate(dir, owners) {
   const entries = fs.readdirSync(dir, { withFileTypes: true });
+  if (path.basename(path.dirname(dir)) === "swarm" && entries.some(e => e.name === "result.json" && e.isFile()))
+    return readJobCandidate(dir, owners);
   const names = new Set(owners.map(m => m.id + ".mjs"));
   if (entries.length !== names.size || entries.some(e => !e.isFile() || !names.has(e.name)))
     throw Error("expected exactly the plan's regular .mjs files in " + dir);

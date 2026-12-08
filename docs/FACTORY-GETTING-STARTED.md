@@ -265,9 +265,13 @@ run or revise a plan, choose a new job ID and name the earlier one.
 ```
 
 To compare two completed implementations of the same plan, give the preferred
-candidate first and the alternative second. Each directory must contain exactly
-the plan’s named `.mjs` files. Use a fresh output directory under an existing
-parent. Reconciliation uses Docker and can run with the model offline.
+candidate first and the alternative second. Each input can be a directory with
+exactly the plan’s named `.mjs` files, or a finished `swarm/<job-id>/` directory
+in its original factory store. A job held at integration can contribute its files
+once every owner has passed. Bantam reads the accepted files from the job journal
+and verifies their content hashes before running the current checks. Use a fresh
+output directory under an existing parent. Reconciliation uses Docker and can
+run with the model offline.
 
 ```sh
 ./bin/bantamfactory factory swarm reconcile plan.json ./team/candidate ./solo/candidate \

@@ -6,6 +6,7 @@
 // JSON, and gates the API behind a token. It executes real tasks (which run shell in BANTAM's
 // sandbox), so it must never be reachable without the token.
 
+import { modelingWorkerPreference, saveModelingWorker } from "./logic/modeling-worker-setting.js";
 import { imageWorkerSettings, saveImageWorker } from "./logic/image-worker-setting.js";
 import http from "node:http";
 import os from "node:os";
@@ -239,12 +240,14 @@ export function createBantamServer({
       return;
     }
 
-    if (p === "/api/settings/image-worker") {
+    if (p === "/api/settings/image-worker" || p === "/api/settings/modeling-worker") {
+      const modeling = p.endsWith("/modeling-worker");
+      const current = () => modeling ? { worker: modelingWorkerPreference() } : imageWorkerSettings();
       const reply = (status, value) => {
         res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" });
         res.end(JSON.stringify(value));
       };
-      if (req.method === "GET") return reply(200, imageWorkerSettings());
+      if (req.method === "GET") return reply(200, current());
       if (req.method !== "POST") return reply(405, { error: "Expected GET or POST" });
       let body = "";
       req.on("data", bytes => {
@@ -256,8 +259,9 @@ export function createBantamServer({
         if (res.writableEnded) return;
         try {
           const { worker, comfyConfig } = JSON.parse(body);
-          saveImageWorker(worker, undefined, { comfyConfig });
-          reply(200, imageWorkerSettings());
+          if (modeling) saveModelingWorker(worker);
+          else saveImageWorker(worker, undefined, { comfyConfig });
+          reply(200, current());
         }
         catch (e) { reply(400, { error: e.message }); }
       });

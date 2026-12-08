@@ -53,6 +53,18 @@ describe("finding modules nothing runs", () => {
     assert.deepEqual(auditOrphans(root).orphans, []);
   });
 
+  it("follows the module URL passed to a Node fork", () => {
+    const root = repo({
+      "bin/start.js": 'import { fork } from "node:child_process"; fork(new URL("../src/child.mjs", import.meta.url), []);',
+      "src/child.mjs": "process.on('message', () => {});",
+      "src/unrelated.mjs": "export const unrelated = true;",
+    });
+    assert.deepEqual(auditOrphans(root).orphans.map(o => o.file), ["src/unrelated.mjs"]);
+    const tiers = Object.fromEntries(auditReachability(root).modules.map(m => [m.file, m.tier]));
+    assert.equal(tiers["src/child.mjs"], "production");
+    assert.equal(tiers["src/unrelated.mjs"], "unreachable");
+  });
+
   it("separates test-only from imported-by-nothing", () => {
     const root = repo({
       "src/tested.js": "export const a = 1;\n",

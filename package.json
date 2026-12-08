@@ -78,5 +78,8 @@
     "acorn": "^8.17.0",
     "acorn-walk": "^8.3.5",
     "undici": "6.28.1"
+  },
+  "optionalDependencies": {
+    "sculta-3d": "0.4.6"
   }
 }

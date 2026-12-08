@@ -1,6 +1,6 @@
 import path from "node:path";
 import { openStudio, studioConfig } from "../../factory/studio/coordinator.js";
-import { studioTools } from "../../factory/studio/session.js";
+import { availableStudioTools } from "../../factory/studio/session.js";
 import { ImageObservation } from "../protocol.js";
 
 export function createStudioToolset({
@@ -12,7 +12,7 @@ export function createStudioToolset({
   let ctx;
   const sessions = new Map(),
     shutdown = new AbortController();
-  const tools = studioTools;
+  const tools = availableStudioTools(config);
   return {
     name: "studio",
     start(context) {

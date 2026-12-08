@@ -32,6 +32,7 @@ const mime = {
   wav: "audio/wav",
   ogg: "audio/ogg",
   wasm: "application/wasm",
+  glb: "model/gltf-binary",
 };
 const server = http.createServer(async (req, res) => {
   try {

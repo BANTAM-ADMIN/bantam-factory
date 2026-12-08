@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {assertionInput,groundingPrompt,reviewAssertionGrounding,undocumentedAssertionFields,assertionReviewProjection,coverageAssertions,standaloneCoverageHint,publicRequirementQuote,updateAssertionRecovery,assertionRecoveryText,proposeAssertionCorrection} from '../src/assertion-grounding.js';
+import {assertionInput,groundingPrompt,reviewAssertionGrounding,undocumentedAssertionFields,assertionReviewProjection,coverageAssertions,coverageCheckToRerun,standaloneCoverageHint,publicRequirementQuote,updateAssertionRecovery,assertionRecoveryText,proposeAssertionCorrection} from '../src/assertion-grounding.js';
 import {lintGrammar} from '../src/grammar-lint.js';
 const task='Appending returns a new buffer. Reading that buffer returns appended bytes. Reset then append must work.';
 const assertion='const next=append(empty(),"abc"); assert.equal(read(next),"abc");';
@@ -246,4 +246,43 @@ test('missing direct evidence gives a runnable hint and confers no coverage on c
   assert.ok(text.includes(check));
   assert.doesNotMatch(text, /Correct the check/);
   assert.deepEqual(coverageAssertions([...turns, run(check)], 2, () => assertion).map(x=>x.command), [check]);
+});
+
+test('a current successful chain can schedule a previously passed or source-validated check', () => {
+  const workspace = '/workspace', configured = 'node regression-check.mjs', focus = 'node checks/order.js';
+  const chain = configured + ' && ' + focus + ' && npm test';
+  const receipt = (cmd, generation, fields) => ({shellExecution:{
+    cwd:workspace, generation, exitCode:0, outputSha256:'a'.repeat(64), executedCommand:cmd, ...fields,
+  }});
+  const recent = receipt(chain, 3);
+  const previous = receipt(focus, 1);
+  const select = turns => coverageCheckToRerun(turns, 3, configured, workspace);
+  assert.equal(select([previous, recent]), focus);
+  assert.equal(select([recent]), null);
+  const authored = () => ({command:focus, generation:3});
+  assert.equal(coverageCheckToRerun([recent], 3, configured, workspace, authored), focus);
+  for (const candidate of [{command:focus,generation:2},{command:'node another-check.js',generation:3}]) {
+    assert.equal(coverageCheckToRerun([recent], 3, configured, workspace, () => candidate), null);
+  }
+  assert.equal(coverageCheckToRerun([receipt(focus,2,{exitCode:1}), recent], 3, configured, workspace, authored), null);
+  assert.deepEqual(coverageAssertions([previous, recent], 3, () => assertion), []);
+  assert.equal(select([previous, receipt(focus, 2, {exitCode:1}), recent]), null);
+  assert.equal(select([previous, receipt(focus, 3), recent]), null);
+  assert.equal(select([previous, {coverageCheckRerun:{command:focus,generation:3}}, recent]), null);
+  assert.equal(select([previous, {verificationReceipts:{schema:'bantam.verification-receipts.v1',entries:[{verificationEvidence:
+    {...previous.shellExecution, generation:3}}]}}, recent]), null);
+  assert.equal(select([receipt(configured, 1), recent]), null);
+  for (const fields of [{cwd:'/other'}, {exitCode:1}, {invalidated:true}, {timedOut:true}, {interrupted:true},
+    {blocked:true}, {aborted:true}, {error:'spawn'}, {bufferExceeded:true}, {outputSha256:null}]) {
+    assert.equal(select([previous, receipt(chain, 3, fields)]), null);
+    assert.equal(select([receipt(focus, 1, fields), recent]), null);
+  }
+  for (const cmd of [focus+' || npm test',focus+'; npm test',focus+' | cat',focus+' && cd somewhere && npm test',
+    'node --check checks/order.js && npm test','node ../checks/order.js && npm test']) {
+    assert.equal(select([previous, receipt(cmd, 3)]), null, cmd);
+  }
+  assert.equal(select([previous, receipt(chain, 2)]), null);
+  for (const script of ["node --test 'checks/total price.test.mjs'", "python3 checks/test_orders.py"]) {
+    assert.equal(select([receipt(script, 1), receipt(script+' && npm test', 3)]), script);
+  }
 });

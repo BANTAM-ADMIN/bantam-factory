@@ -43,7 +43,7 @@ import { terminalClosureAllowance, terminalClosureEligible, terminalClosureNote,
 import { createTestProvenance } from "./test-provenance.js";
 import { priorDiagnosisFollowup } from "./diagnosis-evidence.js";
 import { contractStateAuditEnabled, collectionContractAuditApplies, collectContractAuditSources, runContractStateAudit, formatContractStateAudit, collectionReviewScope, collectionAuditHasNoFindings } from "./contract-state-audit.js";
-import { assertionInput, reviewAssertionGrounding, inlineThrowCheck, coverageAssertions, standaloneCoverageHint, updateAssertionRecovery, assertionRecoveryText, proposeAssertionCorrection, publicRequirementQuote } from "./assertion-grounding.js";
+import { assertionInput, reviewAssertionGrounding, inlineThrowCheck, coverageAssertions, coverageCheckToRerun, standaloneCoverageHint, updateAssertionRecovery, assertionRecoveryText, proposeAssertionCorrection, publicRequirementQuote } from "./assertion-grounding.js";
 import { failedAssertionSite } from "./failed-assertion-site.js";
 import { wordsForDirectCommand } from "./verification-command.js";
 import { permitsWholeAssertionCoverage } from "./assertion-execution-scope.js";
@@ -1302,6 +1302,8 @@ async function runAgentCore({
     ? resumeTurns.map((t, i) => ({
         i: Number.isInteger(t.i) ? t.i : i,
         action: t.action ?? t.parsedAction ?? null,
+        ...(t.actionSource === "factory-supervisor" ? { actionSource: t.actionSource } : {}),
+        ...(t.coverageCheckRerun ? { coverageCheckRerun: structuredClone(t.coverageCheckRerun) } : {}),
         ...(t.editConfirmation ? { editConfirmation: structuredClone(t.editConfirmation) } : {}),
         observation: t.observation ?? "",
         ...(typeof t.promptPrelude === "string" ? { promptPrelude: t.promptPrelude } : {}),
@@ -3223,6 +3225,20 @@ async function runAgentCore({
       action = { a: "shell", c: verificationScript };
       onEvent({ type: "factory_handoff_verification", generation: workspaceEditGeneration, command: verificationScript });
     }
+    let coverageCheckRerun = null;
+    if (!action && assertionGrounding && collectionAuditEnabled
+        && !terminalClosureTurn && !factoryClosingTurn && turns.length + 1 < maxTurns
+        && legalTurnVerbs.includes("shell") && !pendingExternalChanges.size && !currentFailure
+        && !assertionRecovery.some(record => record.scope === "focused")) {
+      const command = coverageCheckToRerun(turns, workspaceEditGeneration, verificationScript, exec.realWorkspace,
+        file => editedPathsThisRun.has(file) ? existingFocusedCheck([file],
+          relative => exec.safeReadText(exec.resolveExisting(relative)), { generation: workspaceEditGeneration }) : null);
+      if (command) {
+        coverageCheckRerun = { generation: workspaceEditGeneration, command };
+        action = { a: "shell", c: command };
+        onEvent({ type: "assertion_coverage_rerun", ...coverageCheckRerun });
+      }
+    }
     const supervisorAction = action !== null;
     if (action) lastPromptForTurn = null; // the supervisor did not request a model action
     for (let attempt = 0; !action && attempt <= (terminalClosureTurn ? 0 : maxInvalidPerTurn); attempt++) {
@@ -4005,6 +4021,7 @@ async function runAgentCore({
       type: "action",
       action,
       ...(supervisorAction ? { actionSource: "factory-supervisor" } : {}),
+      ...(coverageCheckRerun ? { coverageCheckRerun } : {}),
       ...(nativeToolRecipient ? { nativeToolRecipient } : {}),
       ...(editConfirmation ? { editConfirmation } : {}),
       rawOutput,
@@ -7684,6 +7701,7 @@ async function runAgentCore({
       action,
       parsedAction: action,
       ...(supervisorAction ? { actionSource: "factory-supervisor" } : {}),
+      ...(coverageCheckRerun ? { coverageCheckRerun } : {}),
       ...(action.a === "done" ? { doneAccepted: Boolean(result.done && !result.controllerStop) } : {}),
       ...(result.controllerStop ? { controllerStop: result.controllerStop } : {}),
       ...(savePrompts ? { prompt: lastPromptForTurn } : {}),

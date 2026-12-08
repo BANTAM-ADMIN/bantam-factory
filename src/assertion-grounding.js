@@ -2,7 +2,10 @@
 // evidence: acceptance only permits the existing verification workflow to proceed.
 import crypto from 'node:crypto';
 import { CHATML_TEMPLATE, directAnswerPrefill } from './profiles.js';
-import { isConfiguredAuditCommand, wordsForDirectCommand } from './verification-command.js';
+import { exactConfiguredAndList, isConfiguredAuditCommand, wordsForDirectCommand } from './verification-command.js';
+import { shellSegments } from './shell-lex.js';
+import { isFocusedAuditCommand } from './contract-audit-recovery.js';
+import { isTestCommand } from './logic/deliverable-signals.js';
 import { parse } from 'acorn';
 import { contradictoryReviewArithmetic } from './review-arithmetic.js';
 import { successfulCheckCommands } from './verification-chain.js';
@@ -87,6 +90,56 @@ export function standaloneCoverageHint(turns, generation, configured) {
     const hint = successfulCheckCommands(command, configured).find(part =>
       part.length <= 256 && permitsWholeAssertionCoverage(part) && !isConfiguredAuditCommand(part, configured));
     if (hint) return hint;
+  }
+  return null;
+}
+
+// A passing chain is a reason to rerun a known check. Only the new, direct
+// execution can give the completion reviewer evidence for the current revision.
+export function coverageCheckToRerun(turns, generation, configured, workspace, authoredCheck = () => null) {
+  const chain = turns.at(-1)?.shellExecution;
+  const clean = receipt => receipt?.cwd === workspace && receipt.exitCode === 0
+    && Number.isSafeInteger(receipt.generation) && receipt.generation >= 0
+    && !receipt.invalidated && !receipt.interrupted && !receipt.timedOut && !receipt.aborted
+    && !receipt.error && !receipt.bufferExceeded && !receipt.blocked && !receipt.signal
+    && !receipt.uncertainty && /^[a-f0-9]{64}$/.test(receipt.outputSha256);
+  if (!workspace || !clean(chain) || chain.generation !== generation) return null;
+  const command = chain.executedCommand;
+  if (typeof command !== 'string' || command.length > 4096 || !command.includes('&&')
+      || !exactConfiguredAndList(command, command)) return null;
+  const parts = shellSegments(command);
+  const namedCheck = part => {
+    const words = wordsForDirectCommand(part);
+    if (!words || words.length < 2 || words.some(word => ['-e', '--eval', '-c'].includes(word))) return false;
+    const runtime = words[0], file = words.at(-1);
+    return /^(?:node|nodejs|python(?:3(?:\.\d+)?)?|ruby)$/.test(runtime)
+      && !file.startsWith('/') && !file.split('/').includes('..') && !/[\\\x00-\x1f]/.test(file)
+      && permitsWholeAssertionCoverage(part);
+  };
+  // Changing directory, environment, or shell control flow changes what an
+  // isolated invocation would mean. Only recognize chains of ordinary checks.
+  if (parts.length > 16 || !parts.every(part => namedCheck(part) || isTestCommand(part)
+      || /^echo [\w-]+$/.test(part))) return null;
+  for (const part of parts.filter(namedCheck)) {
+    if (!isFocusedAuditCommand(part, configured)) continue;
+    const previous = turns.findLast(turn => turn.shellExecution?.executedCommand === part
+      && turn.shellExecution.cwd === workspace)?.shellExecution;
+    if (previous) {
+      if (!clean(previous) || previous.generation >= generation) continue;
+    } else {
+      // A newly written check has no previous standalone receipt. Its current
+      // source must qualify for the same launcher used in audit recovery.
+      const file = wordsForDirectCommand(part).at(-1);
+      const candidate = authoredCheck(file);
+      if (!candidate || candidate.command !== part || candidate.generation !== generation) continue;
+    }
+    const alreadyTried = turns.some(turn => {
+      if (turn.coverageCheckRerun?.generation === generation && turn.coverageCheckRerun.command === part) return true;
+      return assertionReceipts(turn).some(proof => proof?.generation === generation
+        && proof.cwd === workspace && proof.executedCommand === part);
+    });
+    if (alreadyTried) continue;
+    return part;
   }
   return null;
 }
@@ -421,12 +474,16 @@ export function inlineThrowCheck(command) {
   walk(tree);return found;
 }
 
+function assertionReceipts(turn) {
+  const entries = turn.verificationReceipts?.schema === 'bantam.verification-receipts.v1'
+    ? turn.verificationReceipts.entries : [turn];
+  return (entries ?? []).flatMap(entry => [entry.shellExecution, entry.verificationEvidence]);
+}
+
 export function coverageAssertions(turns, generation, read) {
   const current=new Map();
   for(const turn of turns){
-    const entries=turn.verificationReceipts?.schema==='bantam.verification-receipts.v1'
-      ? turn.verificationReceipts.entries : [{shellExecution:turn.shellExecution,verificationEvidence:turn.verificationEvidence}];
-    for(const entry of entries??[])for(const proof of [entry.shellExecution,entry.verificationEvidence]){
+    for(const proof of assertionReceipts(turn)){
       if(!proof||proof.generation!==generation)continue;
       const command=proof.executedCommand;
       if(typeof command!=='string')continue;

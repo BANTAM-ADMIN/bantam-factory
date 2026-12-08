@@ -6,6 +6,8 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { runAgent } from "../src/agent.js";
+import { buildArtifact } from "../src/artifact.js";
+import { RunCheckpoint } from "../src/run-checkpoint.js";
 import { pendingContractAudit } from "../src/contract-audit-recovery.js";
 
 const TASK = "Implement synchronous collectItems(token, items) in src/items.cjs. "
@@ -262,4 +264,32 @@ test("correcting the disputed check permits actual focused/project verification 
   assert.equal(fs.readFileSync(path.join(workspace, "src/items.cjs"), "utf8"), GOOD,
     "the bad expectation was corrected without bending production to it");
   assert.equal(fs.readFileSync(path.join(workspace, "check-order.cjs"), "utf8"), corrected);
+});
+
+for (const priorPass of [true, false]) test(
+  `a ${priorPass ? "previously passed" : "newly authored"} check in a chain gets a fresh standalone execution`, async t => {
+  const workspace = fixture(t), command = "node check-order.cjs";
+  const actions = [write("src/items.cjs", GOOD), write("check-order.cjs", check()), VERIFY,
+    ...(priorPass ? [shell(command), write("src/items.cjs", GOOD.replace("return [...items]", "return items.slice()"))] : []),
+    shell(command + " && npm test"), DONE];
+  const {result, events} = await run(workspace, actions, { maxTurns: actions.length + 1 });
+  const replay = result.turns.find(turn => turn.coverageCheckRerun);
+  assert.ok(replay, JSON.stringify(result.turns.map(turn => [turn.action.a, turn.action.c, turn.observation.slice(0,100)])));
+  assert.equal(replay.actionSource, "factory-supervisor");
+  assert.equal(replay.shellExecution.executedCommand, command);
+  assert.equal(replay.shellExecution.exitCode, 0);
+  assert.equal(replay.shellExecution.generation, replay.coverageCheckRerun.generation);
+  assert.equal(events.filter(event => event.type === "assertion_coverage_rerun").length, 1);
+  assert.ok(events.some(event => event.type === "assertion_grounding" && event.phase === "completion"
+    && event.checks.some(check => check.command === command)));
+  assert.equal(result.reachedDone, true);
+  const checkpoint = new RunCheckpoint({ autosaveEvery: 0 });
+  checkpoint.note({ type: "model_request", index: 0, request: {} });
+  for (const event of events) checkpoint.note(event);
+  const artifact = buildArtifact({ runId: "coverage", stamp: "regression", result });
+  for (const stored of [checkpoint.turns()[replay.i], artifact.turns[replay.i]]) {
+    assert.equal(stored.actionSource, "factory-supervisor");
+    assert.deepEqual(stored.coverageCheckRerun, replay.coverageCheckRerun);
+    assert.equal(stored.modelCallIndex, undefined);
+  }
 });

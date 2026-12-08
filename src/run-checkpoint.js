@@ -120,6 +120,8 @@ export class RunCheckpoint {
       this._pending = {
         i: this._turns.length,
         parsedAction: event.action ?? null,
+        ...(event.actionSource === "factory-supervisor" ? { actionSource: event.actionSource } : {}),
+        ...(event.coverageCheckRerun ? { coverageCheckRerun: serializableCopy(event.coverageCheckRerun) } : {}),
         ...(event.editConfirmation ? { editConfirmation: serializableCopy(event.editConfirmation) } : {}),
         ...(event.nativeToolRecipient ? { nativeToolRecipient: event.nativeToolRecipient } : {}),
         rawOutput: event.rawOutput ?? this._pendingProtocol?.rawOutput ?? null,
@@ -129,7 +131,7 @@ export class RunCheckpoint {
         // Present only when BANTAM_SAVE_PROMPTS=1: keeps a killed run
         // rewindable with `bantam replay`.
         ...(event.prompt !== undefined ? { prompt: event.prompt } : {}),
-        ...(Number.isInteger(event.modelCallIndex ?? this._lastModelCallIndex)
+        ...(event.actionSource !== "factory-supervisor" && Number.isInteger(event.modelCallIndex ?? this._lastModelCallIndex)
           ? { modelCallIndex: event.modelCallIndex ?? this._lastModelCallIndex }
           : {}),
         ...(event.modelRequest !== undefined ? { modelRequest: serializableCopy(event.modelRequest) } : {}),

@@ -59,6 +59,11 @@ Pass `--editable src` to limit a general build to that directory, or
 The worker sees the permitted paths and can run inline checks. Final inspection
 compares the candidate with the starting tree before running the verifier.
 
+During a completion audit, Factory can rerun a focused check on its own after
+the worker runs several checks with `&&`. This gives the reviewer that check's
+exit status on the current files. The run history identifies the supervisor's
+command and records its output.
+
 Use your project's test command. `--focused-verify` gives the worker feedback;
 `--verify` checks the final candidate. The factory copies existing project
 inputs and a real `node_modules` directory; it does not install the project's

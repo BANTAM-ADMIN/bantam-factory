@@ -35,7 +35,7 @@ export async function reconcileSwarmCandidates({ file, baseDir, peerDir, output,
   async function verify(sources, body) {
     signal?.throwIfAborted();
     const receipt = await checkSources(sources, body, verifier, scratch, signal);
-    if (!["pass", "fail"].includes(receipt.status))
+    if (!["pass", "fail", "timeout", "output-limit"].includes(receipt.status))
       throw Error("verification " + receipt.status + ": " + receipt.detail);
     return receipt;
   }

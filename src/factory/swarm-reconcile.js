@@ -33,7 +33,7 @@ function readJobCandidate(dir, owners) {
   }));
 }
 
-function readCandidate(dir, owners) {
+export function readSwarmCandidate(dir, owners) {
   const entries = fs.readdirSync(dir, { withFileTypes: true });
   if (path.basename(path.dirname(dir)) === "swarm" && entries.some(e => e.name === "result.json" && e.isFile()))
     return readJobCandidate(dir, owners);
@@ -49,15 +49,15 @@ function readCandidate(dir, owners) {
   }));
 }
 
-export async function reconcileSwarmCandidates({ file, baseDir, peerDir, output, signal, verifier }) {
+export async function reconcileSwarmCandidates({ file, baseDir, peerDir, output, signal, verifier, acceptanceTest }) {
   const plan = readSwarmPlan(file);
   baseDir = fs.realpathSync(baseDir);
-  peerDir = fs.realpathSync(peerDir);
+  if (peerDir) peerDir = fs.realpathSync(peerDir);
   output = path.join(fs.realpathSync(path.dirname(output)), path.basename(output));
-  if ([baseDir, peerDir].some(dir => output === dir || output.startsWith(dir + path.sep)))
+  if ([baseDir, peerDir].some(dir => dir && (output === dir || output.startsWith(dir + path.sep))))
     throw Error("output directory must be outside both input candidates");
   if (fs.existsSync(output)) throw Error("output directory already exists: " + output);
-  const base = readCandidate(baseDir, plan.modules);
+  const base = readSwarmCandidate(baseDir, plan.modules);
   const byId = new Map(plan.modules.map(m => [m.id, m]));
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "bantam-reconcile-"));
   const result = { status: "held", candidate: null, strategy: null, adopted: [], checks: {} };
@@ -81,7 +81,8 @@ export async function reconcileSwarmCandidates({ file, baseDir, peerDir, output,
   async function assess(sources, owners = Object.create(null)) {
     for (const m of plan.modules) owners[m.id] ??= await verifyOwner(m, sources);
     const release = Object.values(owners).every(passes) ? await verify(sources, plan.finalCheck) : null;
-    return { owners, release, pass: release?.pass === true };
+    const acceptance = release?.pass && acceptanceTest !== undefined ? await verify(sources, acceptanceTest) : null;
+    return { owners, release, ...(acceptance && { acceptance }), pass: release?.pass === true && (!acceptance || acceptance.pass) };
   }
 
   async function trySharedDependency(mixed, peer, checks) {
@@ -120,8 +121,8 @@ export async function reconcileSwarmCandidates({ file, baseDir, peerDir, output,
     if (checks.base.pass) {
       selected = base;
       result.strategy = "base";
-    } else {
-      const peer = readCandidate(peerDir, plan.modules);
+    } else if (peerDir) {
+      const peer = readSwarmCandidate(peerDir, plan.modules);
       checks.peer = await assess(peer);
       const mixed = new Map(base);
       const visited = new Set();

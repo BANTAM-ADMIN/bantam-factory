@@ -11,6 +11,7 @@ import { normalizeThinkMode, THINK_MODES } from "./thinking.js";
 import { FactoryStore } from "./factory/store.js";
 import { proposeSwarmPlan, runFactorySwarm } from "./factory/swarm-cell.js";
 import { reconcileSwarmCandidates } from "./factory/swarm-reconcile.js";
+import { runSwarmPair } from "./factory/swarm-pair.js";
 import { auditFactoryTraveler, factoryFrameAt, projectFactorySupervisor } from "./factory/traveler.js";
 import { formatFactoryFloor, formatFactoryLiveness, projectFactoryLiveness } from "./factory/supervisor.js";
 import { collectFactoryReportEvidence, writeFactoryReport } from "./factory/html-report.js";
@@ -78,7 +79,7 @@ export async function runFactoryCommand(argv, {
     "station-ref", "task-family", "status", "evidence", "limits", "reason",
     "condition", "code", "ttl", "slots", "quota", "capabilities", "max-p95", "max-cost",
     "source-home", "catalog", "expected", "n-predict", "edge-id",
-    "ladder", "require", "reuse-from", "review-owner", "review-edits", "cui-root", "comfy-config", "image-worker", "history-mode",
+    "ladder", "require", "reuse-from", "review-owner", "review-edits", "cui-root", "comfy-config", "image-worker", "history-mode", "acceptance-test",
   ]).has(key));
   if (unknown) {
     stderr.write(`factory: unknown option --${unknown}\n`);
@@ -90,6 +91,10 @@ export async function runFactoryCommand(argv, {
     return 2;
   }
   const swarmAction = subcommand === "swarm" ? args._[2] : null;
+  if (args["acceptance-test"] !== undefined && swarmAction !== "pair") {
+    stderr.write("factory: --acceptance-test applies to swarm pair\n");
+    return 2;
+  }
   if (args["history-mode"] !== undefined && swarmAction !== "studio") {
     stderr.write("factory: --history-mode applies to swarm studio\n");
     return 2;
@@ -161,6 +166,34 @@ export async function runFactoryCommand(argv, {
       return 2;
     }
     const reviewFile = review === undefined ? null : path.resolve(cwd, review);
+    if (swarmAction === "pair") {
+      try {
+        if (args._.length !== 4) throw Error("expected a swarm plan JSON file");
+        const supported = ["_", "json", "factory-home", "job-id", "endpoint", "slots", "n-predict", "acceptance-test"];
+        const unused = Object.keys(args).find(name => !supported.includes(name));
+        if (unused) throw Error("unsupported pair option --" + unused);
+        for (const name of supported.slice(2)) {
+          if (args[name] !== undefined && (typeof args[name] !== "string" || !args[name].trim()))
+            throw Error("--" + name + " requires a value");
+        }
+        const result = await runSwarmPair({
+          file: path.resolve(cwd, args._[3]), root, signal, verifier, endpoint: args.endpoint, jobId: args["job-id"],
+          slots: args.slots === undefined ? undefined : Number(args.slots),
+          maxTokens: args["n-predict"] === undefined ? undefined : Number(args["n-predict"]),
+          acceptanceFile: args["acceptance-test"] && path.resolve(cwd, args["acceptance-test"]),
+        });
+        if (args.json) stdout.write(JSON.stringify(result, null, 2) + "\n");
+        else {
+          stdout.write(result.jobId + " " + result.status + " · " + (result.candidate ?? result.reason) + "\n");
+          if (result.candidate) {
+            const { preferred, strategy, adopted } = result.handoff;
+            const selection = strategy === "peer" ? "solo" : preferred;
+            stdout.write("Selected " + selection + (strategy === "mixed" ? " with solo files " + adopted.map(id => id + ".mjs").join(", ") : "") + "\n");
+          }
+        }
+        return result.status === "verified" ? 0 : 1;
+      } catch (error) { stderr.write("factory swarm pair: " + error.message + "\n"); return 2; }
+    }
     if (swarmAction === "reconcile") {
       try {
         if (args._.length !== 6 || typeof args.output !== "string" || !args.output.trim())
@@ -983,6 +1016,7 @@ bantam factory settings image-worker [local|codex|off] [--cui-root CUI_DIR] [--c
 bantam factory swarm studio "<goal>" [--workspace PUBLIC_SITE] [--history-mode rolling|editable] [--image-worker local|codex|off] [--cui-root CUI_DIR] [--comfy-config FILE] [--endpoint URL] [--max-turns N]
 bantam factory swarm plan "<task>" [--shared-example TEXT] [--review-file FILE] [--reference-module FILE | --checks-dir DIR] [--endpoint URL]
 bantam factory swarm reconcile <plan.json> <base-dir> <peer-dir> --output <new-dir> [--json]
+bantam factory swarm pair <plan.json> [--slots TOTAL] [--acceptance-test FILE] [--n-predict N] [--endpoint URL] [--job-id ID] [--factory-home DIR] [--json]
 bantam factory swarm run <plan.json> [--slots N] [--endpoint URL] [--n-predict N] [--review-owner ID --review-file FILE [--review-edits]] [--reuse-from JOB] [--job-id ID] [--factory-home DIR] [--json]
 bantam factory cohort run <fixture-dir> --yes [--id ID] [--model sol|luna] [--effort LEVEL] [--order native,bantam,factory] [--factory-home DIR] [--json]
 bantam factory cohort show <cohort-id> [--factory-home DIR] [--json]

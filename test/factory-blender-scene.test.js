@@ -87,9 +87,10 @@ test("offline Blender recipes return frame pixels and preserve the accepted scen
     await assert.rejects(s.perform("studio_blender_scene", { script: "scene.py", frames: [5] }), /interval/);
     assert.equal((await fs.readFile(path.join(s.site,r.blend))).toString("ascii",0,7), "BLENDER");
     if (process.env.BANTAM_TEST_NEDO === "1") {
-      const bake = await s.perform("studio_blender_cloth", { blend: r.blend, garment: "Fabric", pins: "Seam", colliders: "Contact", frames:[1,4] });
+      const bake = await s.perform("studio_blender_cloth", { blend: r.blend, garment: "Fabric", pins: "Seam", colliders: "Contact", fabric: "light", frames:[1,4] });
       assert.equal(bake.physics.vertices, 49);
       assert.equal(bake.physics.pins, 7);
+      assert.equal(bake.physics.fabric, "light");
       assert.equal(bake.physics.steps, 30);
       assert.ok(Number.isFinite(bake.physics.maximumEdgeP99));
       assert.ok((await fs.stat(path.join(s.site,bake.blend))).size > 0);

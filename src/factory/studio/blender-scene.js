@@ -46,7 +46,7 @@ export async function blenderScene(session, args, signal) {
       await docker([...command, "--python", "/opt/bantam/cloth.py", "--", settings]);
       const timing = JSON.parse(await read("timing.json", 4096));
       for (const file of ["garment.npz", "body.npz"]) await fs.writeFile(path.join(dir, file), await read(file, 32 * mib));
-      physics = { ...timing, ...await solveCloth(session.config.nedo, dir, timing, bounded) };
+      physics = { ...timing, ...await solveCloth(session.config.nedo, dir, { ...timing, fabric: args.fabric }, bounded) };
     }
     await docker([...command, "--python", "/opt/bantam/render.py", "--", cloth ? settings : "recipe", JSON.stringify({ frames, renderer: args.renderer ?? "eevee" })]);
     const blendBytes = await read("result/scene.blend", sceneBytes);

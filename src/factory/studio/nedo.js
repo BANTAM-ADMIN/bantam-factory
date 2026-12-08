@@ -6,15 +6,21 @@ import { gpuLeasePath, withGpuRead } from "./gpu-lease.js";
 
 const run = promisify(execFile);
 
-export async function solveCloth({ root, python }, work, { start, end, fps }, signal) {
-  if (!Number.isInteger(start) || !Number.isInteger(end) || end <= start || end - start > 119 || !(fps >= 1 && fps <= 60))
+export async function solveCloth({ root, python }, work, { start, end, fps, fabric = "medium" }, signal) {
+  if (!Number.isInteger(start) || !Number.isInteger(end) || end <= start || end - start > 479 || !(fps >= 1 && fps <= 60))
     throw Error("Invalid cloth timeline");
+  const materials = {
+    light: { density: 0.15, tri_ke: 30, tri_ka: 42, edge_ke: 0.00002, friction: 0.45 },
+    medium: { density: 0.22, tri_ke: 18, tri_ka: 32, edge_ke: 0.00025, friction: 0.35 },
+    structured: { density: 0.27, tri_ke: 36, tri_ka: 55, edge_ke: 0.0007, friction: 0.48 },
+  };
+  if (!Object.hasOwn(materials, fabric)) throw Error("Choose light, medium or structured fabric");
   const substeps = Math.ceil(240 / fps);
   const plan = {
     base_config: path.join(root, "config.yaml"), sequence: ".",
     solver: { iterations: 6, query_radius: 0.008, filter_rings: 1 },
     physics: { dt: 1 / (fps * substeps), body_contact_radius: 0.004, body_contact_stiffness: 2000 },
-    material: { density: 0.22, tri_ke: 18, tri_ka: 32, edge_ke: 0.00025, friction: 0.35 },
+    material: materials[fabric],
     attachment_stiffness: 1000, steps: (end - start) * substeps, save_stride: substeps, check_stride: substeps * 4,
   };
   await fs.writeFile(path.join(work, "plan.yaml"), JSON.stringify(plan));
@@ -37,6 +43,6 @@ export async function solveCloth({ root, python }, work, { start, end, fps }, si
   } catch (error) {
     throw Error("NeDO produced incomplete or nonfinite measurements. Inspect the initial garment fit, attachment group and animated collision surfaces before retrying.", { cause: error });
   }
-  return { steps: result.steps, seconds: result.seconds, peakBodyDepthMm: Math.max(...rows.map(r => r.body_max_depth_mm)),
+  return { fabric, steps: result.steps, seconds: result.seconds, peakBodyDepthMm: Math.max(...rows.map(r => r.body_max_depth_mm)),
     maximumEdgeP99: Math.max(...rows.map(r => r.edge_p99)), badEdgeFraction: Math.max(...rows.map(r => r.bad_edge_fraction)) };
 }

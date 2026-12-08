@@ -32,7 +32,7 @@ export async function blenderScene(session, args, signal) {
   try {
     if (!cloth) await fs.copyFile(input, path.join(dir, "recipe.py"));
     await docker(["run", "--detach", "--pull=never", "--name", name, "--network=none", "--read-only",
-      "--cap-drop=ALL", "--security-opt=no-new-privileges", "--pids-limit=192", "--memory=2g", "--cpus=4",
+      "--cap-drop=ALL", "--security-opt=no-new-privileges", "--pids-limit=192", "--memory=4g", "--cpus=4",
       "--user", String(process.getuid?.() ?? 65534) + ":" + String(process.getgid?.() ?? 65534),
       "--tmpfs", "/tmp:rw,nosuid,nodev,size=384m,mode=1777", "-e", "HOME=/tmp",
       "-v", session.site + ":/project:ro", "-v", dir + ":/in:ro", image, "sleep", cloth ? "290" : "150"]);
@@ -70,6 +70,7 @@ export async function blenderScene(session, args, signal) {
       ...(cloth ? { physics, inputScene: blend, report: rev + "/physics.json" } : { recipe: rev + "/recipe.py" }), image: { type: "image", mimeType: "image/png", data: png.toString("base64") } };
   } catch (error) {
     if (bounded.aborted) throw bounded.reason;
+    if (error.code === 137) throw Error("Blender was killed during scene processing. Reduce the scene's texture sizes or subdivision levels, or try the CPU Cycles renderer.");
     const log = [error.stderr, error.stdout].filter(Boolean).join("\n").trim();
     if (/No such image|Unable to find image/i.test(log)) throw Error("Build the Studio Blender image with docker build -t " + image + " docker/studio-blender");
     throw Error((log || error.message).slice(-2200));

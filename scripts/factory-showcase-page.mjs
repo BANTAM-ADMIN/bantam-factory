@@ -8,6 +8,7 @@ const E=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;',
 const ROOT=new URL('../site/',import.meta.url);
 export const SHOWCASE_STATIC_FILES=Object.freeze([
   'style.css','chrome.css','brand.js','site.js','demos.js','rooster.js','hardware.json','img/bantam-mark.svg',
+  'img/pelagic-no-7.webp','img/pelagic-first-pass.webp',
   'fonts/barlow-condensed-800.woff2','fonts/manrope-400.woff2','fonts/manrope-700.woff2',
   'fonts/source-code-pro-400.woff2','fonts/source-code-pro-600.woff2',
   'fonts/barlow-OFL.txt','fonts/manrope-OFL.txt','fonts/source-code-pro-OFL.txt',

@@ -4,37 +4,39 @@
   </a>
 </p>
 
-<p align="center">
-  <strong>Get more from Codex. Give your model a factory.</strong><br>
-  Same Astra. Less waste. Finished work you can inspect.
-</p>
+# Bantam Factory
+
+Bantam Factory runs coding and creative projects with local models or Codex.
+Give a model a task, split the work across parallel workers, and inspect the
+files, renders, and checks it delivers.
+
+[Get started](#-getting-started) · [Factory Studio](docs/FACTORY-STUDIO.md) ·
+[Swarm guide](docs/FACTORY-SWARMS.md) · [GitHub releases](https://github.com/BANTAM-ADMIN/bantam-factory/releases)
+
+## From a brief to a Blender scene
 
 <p align="center">
-  <a href="#-getting-started"><strong>Get started</strong></a> ·
-  <a href="https://bantam-admin.github.io/bantam-factory/fights.html"><strong>Watch the fights</strong></a> ·
-  <a href="https://bantam-admin.github.io/bantam-factory/#builds"><strong>Play the builds</strong></a> ·
-  <a href="docs/README.md">Docs</a>
+  <a href="https://bantam-admin.github.io/bantam-factory/#studio">
+    <img src="site/img/pelagic-no-7.webp" alt="Pelagic No. 7, a brass marine chronometer with a blue dial on a rosewood stand." width="540">
+  </a>
 </p>
 
----
+**Pelagic No. 7** began as a brief for a marine chronometer. A local Qwen worker
+wrote the modeling code and materials in Bantam. Codex set up cameras and lights,
+inspected the Blender renders, and directed revisions to expose the dial and
+hour markers and seat both hands on the hub.
+[See the first pass](site/img/pelagic-first-pass.webp).
 
-Optional local knowledge and persistent memory: install it with
-`bantamfactory addons install commonplace`, start its service with
-`bantamfactory commonplace start`, then opt in using `--commonplace` or
-`:commonplace on`. Enabled tasks automatically look up relevant prior work and
-give the model standing instructions to save useful supported findings before
-finishing. [Commonplace setup](docs/COMMONPLACE.md). Off by default; installation
-reuses an existing setup and preserves saved memory.
+- **Factory Studio** builds and playtests web projects in an offline browser. Its
+  optional Blender tools author editable scenes and animation, run scene checks,
+  and bake garments with NeDO.
+- **Factory swarms** assign files to parallel workers, run independent builds,
+  and reconcile candidates against executable checks.
+- **Recorded builds** let you [play the games](https://bantam-admin.github.io/bantam-factory/#builds)
+  and [inspect the coding benchmarks](https://bantam-admin.github.io/bantam-factory/fights.html).
 
-# Bantam Factory 🏭
-
-> **"You provide the task; I provide the process."**
-
-Bantam is a bantamweight local-model coding agent harness designed to turn raw model intelligence into reliable, verifiable software. Actions are validated, observable, and verifiable.
-
-Run local file owners in parallel, give another slot the whole project, or let a model direct a browser playtest. [Swarm modes and worked example](docs/FACTORY-SWARMS.md)
-
----
+Optional local knowledge and persistent memory are available through
+[Commonplace](docs/COMMONPLACE.md).
 
 ## In-session turn limits
 

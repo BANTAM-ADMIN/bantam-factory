@@ -157,15 +157,18 @@ test('the scrolling race shares the table records and never includes private fie
   assert.equal(context.window.DEMOS.hardware.steps.flatMap(s=>s.out||[]).some(s=>s.includes('17.92 GB')),true);
   assert.doesNotMatch(context.window.DEMOS.hardware.steps.flatMap(s=>s.out||[]).join('\n'),/19.0 GB|0.6 GB|3.2 GB/);
   assert.match(html,/headerRooster/);assert.match(html,/data-demo="sandbox"/);
-  assert.match(html,/<meta property="og:description" content="Codex Astra, Sol, Terra, or a local 27B/);
-  assert.match(html,/<meta property="og:image" content="[^"]*bantam-factory-stations\.png"/);
-  assert.ok(html.indexOf('class="hero-factory"')<html.indexOf('id="stage"'));
+  assert.match(html,/<meta property="og:description" content="Build software, playtest web projects, and author editable Blender scenes/);
+  assert.match(html,/<meta property="og:image" content="[^"]*pelagic-no-7\.webp"/);
+  assert.match(html,/id="studio"[\s\S]*Pelagic No\. 7[\s\S]*id="stage"/);
 });
 
 test('the product page stages a finite local asset set without its template or private files',()=>{
   const files=showcaseAssets();
   assert.equal(files.length,SHOWCASE_STATIC_FILES.length);
   assert.ok(files.every(([name,bytes])=>name.startsWith('assets/showcase/')&&bytes.length>0));
+  for(const asset of ['pelagic-no-7.webp','pelagic-first-pass.webp']){
+    assert.ok(files.some(([name])=>name==='assets/showcase/img/'+asset));
+  }
   assert.ok(!files.some(([name])=>/README|\.md$/.test(name)||name==='assets/showcase/index.html'));
   assert.throws(()=>renderShowcaseResults({cards:[{id:'../private',recorded:true,rows:[]}]}),/Unrecognized/);
 });

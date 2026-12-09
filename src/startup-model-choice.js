@@ -82,7 +82,7 @@ export function startupModelChoices({
   // operator choice. Use the available catalog without exposing every legacy
   // manual model or changing the automatic roles used elsewhere.
   const selectableCodex = codexModelOptions(catalog)
-    .filter((entry) => entry.automatic || entry.model === "gpt-6-astra")
+    .filter((entry) => entry.automatic || entry.name === "codex-astra")
     .sort((a, b) => a.rank - b.rank || a.name.localeCompare(b.name));
   const codexChoices = selectableCodex.map((entry) => {
     const rememberedEffort = preference?.kind === "codex"

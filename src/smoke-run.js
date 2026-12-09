@@ -9,7 +9,12 @@
 // The task text names the invocation. Extract it, watch whether the model ever
 // runs it, and say so plainly.
 
-const INVOCATION_RE = /`([a-z][\w.-]*(?:\.js)?\s+[a-z][\w-]*)[^`]{0,60}`/gi;
+import { shellSegments, splitShellWords } from "./shell-lex.js";
+
+const NODE_ENTRY_RE = /^node\s+((?:\.\.?\/|\/)?[\w./-]+\.[mc]?js)(?:\s+[-\w./=]+)*$/;
+const TIMED_COMMAND = /^timeout\s+(?:-k\s+\d+(?:\.\d+)?[smh]?\s+)?\d+(?:\.\d+)?[smh]?\s+/;
+
+const INVOCATION_RE = /^[a-z][\w.-]*\s+[a-z][\w-]*/i;
 
 // Words that are not a command being built (the verify command, a package
 // manager, the test runner).
@@ -18,9 +23,11 @@ const NOT_A_DELIVERABLE = /^(npm|npx|node\s+--test|pnpm|yarn|pip|python|go|cargo
 /** The command the task is asking the model to BUILD, e.g. "bantam exec". */
 export function deliverableCommand(task) {
   const text = String(task ?? "");
-  for (const m of text.matchAll(INVOCATION_RE)) {
-    const candidate = m[1].trim().replace(/\s+/g, " ");
-    if (NOT_A_DELIVERABLE.test(candidate)) continue;
+  for (const [, source] of text.matchAll(/`([^`\r\n]{1,160})`/g)) {
+    const literal = source.trim().replace(/\s+/g, " ");
+    if (NODE_ENTRY_RE.test(literal)) return literal;
+    const candidate = INVOCATION_RE.exec(literal)?.[0];
+    if (!candidate || /^node\s/i.test(candidate) || NOT_A_DELIVERABLE.test(candidate)) continue;
     return candidate;
   }
   return null;
@@ -29,6 +36,18 @@ export function deliverableCommand(task) {
 /** Did this shell command actually invoke it? Tolerates ./bin/x.js and node prefixes. */
 export function invokesCommand(shellCommand, deliverable) {
   if (!deliverable) return false;
+  if (NODE_ENTRY_RE.test(deliverable)) {
+    const expected = splitShellWords(deliverable);
+    return shellSegments(shellCommand).some(segment => {
+      const words = splitShellWords(segment.replace(TIMED_COMMAND, ""));
+      if (words.some(word => /^(?:\d+)?</.test(word))) return false;
+      const redirectAt = words.findIndex(word => /^(?:\d+)?>/.test(word));
+      const actual = redirectAt < 0 ? words : words.slice(0, redirectAt);
+      return actual.length === expected.length && actual.every((word, index) =>
+        index === 1 ? word.replace(/^\.\//, "") === expected[index].replace(/^\.\//, "")
+          : word === expected[index]);
+    });
+  }
   const [bin, sub] = deliverable.split(" ");
   const c = String(shellCommand ?? "");
   const binRe = new RegExp(`(^|[\\s/])${escape(bin)}(\\.js)?\\b`, "i");
@@ -41,5 +60,5 @@ function escape(s) {
 }
 
 export function smokeNudge(deliverable, edits) {
-  return `\n[smoke] You have made ${edits} edits building \`${deliverable}\` and have never once RUN it. A suite pass is not evidence that the command works — the first invocation is. Run \`${deliverable}\` now (with the flags the task specifies), read its output and its exit code, and fix what you find before doing anything else.`;
+  return `\n[smoke] After ${edits} edits, the task invocation \`${deliverable}\` still needs a direct check. Run \`${deliverable}\` with the specified arguments and normal defaults. Check its exit, visible output, and the files the program or supplied inputs say it will produce. For a long-running program, bound the observation from outside the program.`;
 }

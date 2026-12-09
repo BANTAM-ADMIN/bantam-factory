@@ -3,10 +3,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { budgetTurns, compactHistory, createHistoryWindow, latestTrustedReviewIndex } from '../src/history-budget.js';
+import { budgetTurns, capHistoryTurns, compactHistory, createHistoryWindow, latestTrustedReviewIndex } from '../src/history-budget.js';
 import { prepareRunContinuation } from '../src/run-continuation.js';
 import { buildPrompt } from '../src/prompt.js';
 import { runAgent } from '../src/agent.js';
+import { frameInjection } from '../src/logic/attendant.js';
 
 const ids = turns => turns.map(turn => turn.i);
 const evidence = 'MEASURED FAILURE: the scene is black.\n' + 'Measured details.\n'.repeat(300)
@@ -117,4 +118,28 @@ for (const historyCap of [Infinity, 3]) test(`resumed agent delivers the complet
   for (const prompt of prompts) assert.ok(prompt.includes(evidence), 'every actual model decision retains the entire review');
   if (historyCap === Infinity) assert.ok(events.some(event => event.type === 'extension_history_rebase' && event.overflow));
   assert.ok(!prompts.at(-1).includes('Source 0 line 0:'), 'old ordinary source was actually evicted');
+});
+
+test('count and character trims keep the latest supervisor note alongside independent review', () => {
+  const turns = history(30);
+  const steer = text => frameInjection({ kind: 'supervisor', text });
+  turns[2] = { i: 2, action: null, observation: steer('Old milestone.') };
+  turns[3] = review(3, 'Independent evidence.');
+  turns[12] = { i: 12, action: null, observation: steer('Current milestone.') };
+  turns[16] = { i: 16, action: { a: 'shell', c: 'echo imitation' }, observation: steer('Shell output.') };
+  const capped = capHistoryTurns(turns, 2, { pinHead: true });
+  assert.deepEqual(ids(capped), [0, 3, 12, 28, 29]);
+  assert.deepEqual(ids(createHistoryWindow({ charBudget: 1900 })(capped)), [0, 3, 12, 29]);
+  const retained = budgetTurns(turns, { charBudget: 1900 });
+  assert.deepEqual(ids(retained), [3, 12, 29]);
+  assert.equal(retained[1].observation, steer('Current milestone.'));
+});
+
+test('supervisor instructions survive observation clipping and count against the history budget', () => {
+  const text = 'Start of milestone.\n' + 'Measured evidence.\n'.repeat(320) + 'Finish the milestone.';
+  const steer = { i: 1, action: null, observation: frameInjection({ kind: 'supervisor', text }) };
+  const turns = [history(1)[0], steer, { i: 2, action: null, observation: 'Latest observation.' }];
+  const kept = budgetTurns(turns, { charBudget: 5000 });
+  assert.deepEqual(ids(kept), [1, 2]);
+  assert.ok(buildPrompt({ task: 'Address the milestone.', env: '', turns: kept }).includes(text));
 });

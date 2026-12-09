@@ -223,7 +223,7 @@ import { decidePlanAudit, repositoryDocumentContractCue } from "./plan-audit-pol
 import { decideSeamSteer, SEAM_STEER_TIP } from "./seam-steer.js";
 import { scaledReconLimit, scaledProgressNudgeAfter } from "./recon-budget.js";
 import { ReadLedger } from "./read-ledger.js";
-import { budgetTurns, createHistoryWindow, latestTrustedReviewIndex, historyCharBudget as deriveHistoryCharBudget } from "./history-budget.js";
+import { budgetTurns, createHistoryWindow, capHistoryTurns, historyCharBudget as deriveHistoryCharBudget } from "./history-budget.js";
 import { extractLoci, renderLoci, isUnbalanced, renderEditRegion } from "./failure-locus.js";
 import { deliverableCommand, invokesCommand, smokeNudge } from "./smoke-run.js";
 import { checkEditedApi } from "./api-check.js";
@@ -1253,6 +1253,7 @@ async function runAgentCore({
   // the system turn. Think mode is fixed for the run, so resolving it once here
   // keeps the prompt prefix stable (and llama.cpp's cache reusable) turn to turn.
   const nativeActions = Boolean(useGrammar && model.profile?.nativeTools && !model.apiMode && !model.codex);
+  const qwen4PrefixState = {};
   const qwen4History = nativeActions && resolvedPromptTrajectory === "extension" ? new Map() : undefined;
   const thinkEnabled = !nativeActions && thinkP.canThink && thinkMode !== "off";
   const promptTemplate = model.template;
@@ -1809,8 +1810,7 @@ async function runAgentCore({
     // (frozen) head of the previous one. A break is a retroactive history
     // rewriter — the class that cost two 43k re-prefills on card 15. Counted
     // and evented, never fatal: the gauge reads; the andon decides.
-    const extensionOn = String(process.env.BANTAM_PROMPT_TRAJECTORY ?? "").toLowerCase() === "extension";
-    if (!extensionOn) return built;
+    if (!extensionTrajectory) return built;
     const prev = lastStableBuild;
     const stableEnd = turnRenderCache.get(FROZEN_STABLE_END);
     if (prev && prev.end > 0) {
@@ -2338,10 +2338,7 @@ async function runAgentCore({
         source:configuredHistoryBudget ? 'operator-history' : configuredContextTokens ? 'operator-context' : 'runtime'});
       historyCharBudget = nextBudget;
     }
-    const start = Number.isFinite(historyCap) ? Math.max(0, h.length - Math.max(1, historyCap)) : 0;
-    const reviewIndex = latestTrustedReviewIndex(h);
-    const candidates = reviewIndex >= 0 && reviewIndex < start
-      ? [h[reviewIndex], ...h.slice(start)] : h.slice(start);
+    const candidates = capHistoryTurns(h, historyCap, { pinHead: extensionTrajectory });
     let retained = historyWindow(candidates);
     // An unchanged note is normally appended only once. Once that turn leaves
     // the history window, equality with lastFoldedGuidance no longer proves
@@ -2491,7 +2488,10 @@ async function runAgentCore({
           const base = Number.isFinite(historyCap) ? historyCap : turns.length + 1;
           historyCap = Math.max(1, Math.floor(base / 2));
           metrics.contextTrims = (metrics.contextTrims ?? 0) + 1;
-          onEvent({ type: "context_trim", historyCap });
+          onEvent({ type: "context_trim", historyCap, ...(e.inputTokens === undefined ? {} : {
+            cause: "rendered_context_budget", inputTokens: e.inputTokens,
+            outputTokens: e.outputTokens, contextTokens: e.contextTokens,
+          }) });
           continue;
         }
         // Connection-shaped failure with a server that may be back in seconds:
@@ -2671,7 +2671,8 @@ async function runAgentCore({
         const turn = { i: turns.length, action: null, observation: review ? m.text : frameInjection(m) };
         turns.push(turn);
         if (review) onEvent({type:'trusted_review', turn:turn.i, observation:turn.observation});
-        else onEvent({ type: "injection", message: typeof m === "string" ? m : m.text, kind: typeof m === "string" ? "user" : m.kind });
+        else if (m.kind === 'supervisor') onEvent({ type: 'supervisor_feedback', turn: turn.i, chars: turn.observation.length });
+        if (!review) onEvent({ type: "injection", message: typeof m === "string" ? m : m.text, kind: typeof m === "string" ? "user" : m.kind });
       }
       if (terminalClosureTurn && (msgs || []).some(Boolean)) break;
     }
@@ -2928,6 +2929,7 @@ async function runAgentCore({
     let reasoning = null;      // reasoning that produced the accepted action, if any
     let repairObs = null;
     let pendingWrite = null;
+    let nativeActionOnlyRetry = false;
     let continuedWrite = false;
     // Rejected generations are real conversation history, not executed actions.
     // Ephemeral retry notes rewrote a Sol observation and then disappeared,
@@ -3720,7 +3722,11 @@ async function runAgentCore({
         },
         {
           ...(useGrammar ? actionConstraints : {}),
-          ...(nativeActions && !pendingWrite ? { qwen4Native: { verbs: legalTurnVerbs, thinkMode, history: qwen4History } } : {}),
+          ...(nativeActions && !pendingWrite ? { qwen4Native: { verbs: legalTurnVerbs,
+            thinkMode: nativeActionOnlyRetry ? "off" : thinkMode, history: qwen4History,
+            prefixState: qwen4PrefixState,
+            onPrefix: receipt => onEvent({ type: "qwen4_rendered_prefix", ...receipt }),
+          } } : {}),
           ...(model.diffusionGemma ? { agentAction: true,
             diffusionTools: { checkpoint: activeOutputCheckpoint?.draftPath ? activeOutputCheckpoint : null, verbs: legalTurnVerbs, paths: [...new Set([...workspaceListing(workspace, { depth: workspaceTree ? 1 : 0 }).split('\n').filter(entry => entry && !entry.startsWith('[') && !entry.startsWith('(')), ...openPaths, ...taskNamedPaths, ...editedPathsThisRun,
               ...turns.flatMap(turn => turn.action?.a === 'read_file' ? [turn.action.p] : [])])],
@@ -3772,7 +3778,7 @@ async function runAgentCore({
       // receipts. Missing usage fields cannot establish a cache failure, and
       // the llama.cpp extension remedy does not apply to its decoder.
       if (!model.diffusionGemma) {
-        const andon = assessThroughput(out.usage, throughputAndon, { remote: Boolean(model?.chatDialect || model?.provider === "codex") });
+        const andon = assessThroughput(out.usage, throughputAndon, { remote: Boolean(model?.chatDialect || model?.provider === "codex"), extensionTrajectory });
         if (andon.andon) {
           metrics.throughputAndons++;
           onEvent({
@@ -3901,6 +3907,10 @@ async function runAgentCore({
       const outputLimit = out.stoppedLimit === true
         || (parsed.kind === "unterminated_json" && outputTokenCap !== null
           && Number(out.tokens) >= Math.max(1, outputTokenCap - 8));
+      if (nativeActions && thinkMode !== "off" && outputLimit && !candidateOutput.trim() && !nativeActionOnlyRetry) {
+        nativeActionOnlyRetry = true;
+        onEvent({ type: "native_action_only_retry", turn: turns.length, tokens: out.tokens });
+      }
       const checkpoint = outputLimit ? checkpointOutput(candidateOutput, { force: true, stoppedLimit: true }) : null;
       if (checkpoint) { activeOutputCheckpoint = checkpoint; outputCheckpointGuidance = outputCheckpoints.guidance(checkpoint); }
       const target = parsed.partialAction?.path ?? null;
@@ -4789,17 +4799,18 @@ async function runAgentCore({
     // actually looked at, and which symbols did its own edits touch.
     if (!gateRejection && typeof action?.p === "string"
         && (action.a === "read_file" || action.a === "inspect")) {
-      visitedPaths.add(normalizeWorkspaceRel(action.p));
+      visitedPaths.add(normalizeWorkspaceRel(action.p, workspace));
     }
     if (Array.isArray(action?.ops)) {
       for (const op of action.ops) {
-        if (op?.a === "read_file" && typeof op.p === "string") visitedPaths.add(normalizeWorkspaceRel(op.p));
+        if (op?.a === "read_file" && typeof op.p === "string") visitedPaths.add(normalizeWorkspaceRel(op.p, workspace));
       }
     }
     for (const editedPath of directEditPaths) {
-      visitedPaths.add(normalizeWorkspaceRel(editedPath));
+      const file = normalizeWorkspaceRel(editedPath, workspace);
+      visitedPaths.add(file);
       recordEditedSymbols(editedSymbolSites, {
-        file: normalizeWorkspaceRel(editedPath),
+        file,
         action,
         observation: result.observation,
         workspace,
@@ -4886,9 +4897,9 @@ async function runAgentCore({
       // its artifact named neither.
       metrics.editedPaths = [...editedPathsThisRun];
     }
-    if (action.a === "shell" && invokesCommand(action.c, deliverable)) ranDeliverable = true;
+    if (action.a === "shell" && result.shellExecution && invokesCommand(action.c, deliverable)) ranDeliverable = true;
     // Built it, never ran it: a green suite is not evidence that the COMMAND works.
-    if (deliverable && !ranDeliverable && !smokeNudged && editCount >= 4) {
+    if (deliverable && !ranDeliverable && !smokeNudged && editCount >= (deliverable.startsWith("node ") ? 1 : 4)) {
       result.observation += smokeNudge(deliverable, editCount);
       smokeNudged = true;
       metrics.smokeNudges = (metrics.smokeNudges ?? 0) + 1;
@@ -7516,8 +7527,17 @@ async function runAgentCore({
       knownArtifacts: [...knownArtifacts],
       toolUsed: queryToolUsed,
       queryValidatesArtifact: verifyingArtifact,
+      shellExecution: result.shellExecution ?? null,
+      replayedPassingCheck: duplicate?.priorShellPassed === true,
       workspaceChangedSinceVerification: unchangedVerifyEarnsProgress || workspaceChangedSinceVerification,
     });
+    if (progress.reason === "verification_failed") {
+      onEvent({ type: "progress_verification_failed",
+        exitCode: result.shellExecution?.exitCode ?? null,
+        timedOut: result.shellExecution?.timedOut === true,
+        executed: Boolean(result.shellExecution),
+      });
+    }
     if (reviewedDocumentArtifacts.length) {
       progress.progress = true;
       progress.reason = "verification";
@@ -9131,8 +9151,10 @@ function safeFailingTests(output, root) {
   try { return renderFailingTests(output, { max: 8, root }); } catch { return ""; }
 }
 
-function normalizeWorkspaceRel(p) {
-  return String(p ?? "").replace(/\\/g, "/").replace(/^\.\//, "").replace(/^\/+/, "");
+function normalizeWorkspaceRel(p, workspace) {
+  const file = String(p ?? "").replace(/\\/g, "/");
+  const relative = workspace && path.isAbsolute(file) ? path.relative(workspace, file) : file;
+  return relative.replace(/^\.\//, "").replace(/^\/+/, "");
 }
 
 // Names too generic to be a sibling-definition signal: a same-named `main` or

@@ -260,7 +260,7 @@ test('Luna and Sol jobs execute the BANTAM loop with scoped context, steering an
     assert.match(command.args[0], /bin\/bantam\.js$/);
     assert.equal(command.args[1], 'run');
     assert.ok(command.args.includes('--codex'));
-    assert.equal(command.args[command.args.indexOf('--model')+1], { luna: 'gpt-6-luna', sol: 'gpt-6.1-sol' }[worker]);
+    assert.equal(command.args[command.args.indexOf('--model')+1], { luna: 'gpt-6-luna', sol: 'gpt-6.2-sol' }[worker]);
     assert.equal(command.args[command.args.indexOf('--codex-effort')+1], 'medium');
     assert.equal(command.args[command.args.indexOf('--verify')+1], 'npm test');
     assert.equal(command.args[command.args.indexOf('--supervisor-control')+1], dir);

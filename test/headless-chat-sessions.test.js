@@ -45,3 +45,40 @@ test('headless CLI discovers bridge sessions even when the grammar probe is skip
     assert.equal(requests.filter(r => r.method === 'DELETE').length, calls.length);
   }
 });
+
+test('headless run learns the slot window from an explicit llama.cpp endpoint', {timeout: 15000}, async t => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'bantam-headless-context-'));
+  t.after(() => fs.rmSync(workspace, {recursive: true, force: true}));
+  const requestedCaps = [];
+  let renderedTokens = 3000;
+  const server = http.createServer(async (req, res) => {
+    res.setHeader('content-type', 'application/json');
+    if (req.url === '/health') return res.end('{"status":"ok"}');
+    if (req.url === '/props') return res.end('{"default_generation_settings":{"n_ctx":65536}}');
+    if (req.url === '/v1/models') return res.end('{"data":[{"id":"Qwen4-35B-A3B-Unbound"}]}');
+    if (req.url === '/apply-template') return res.end('{"prompt":"rendered request"}');
+    if (req.url === '/tokenize') return res.end(JSON.stringify({count: renderedTokens}));
+    if (req.url !== '/v1/chat/completions') return res.writeHead(404).end();
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    requestedCaps.push(JSON.parse(body).max_tokens);
+    res.end(JSON.stringify({choices: [{message: {tool_calls: [{
+      function: {name: 'done', arguments: JSON.stringify({summary: 'Hello.'})},
+    }]}, finish_reason: 'tool_calls'}]}));
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('BANTAM_')));
+  const cli = fileURLToPath(new URL('../bin/bantam.js', import.meta.url));
+
+  const run = () => promisify(execFile)(process.execPath, [cli, 'run', '--task', 'Say hello.',
+    '--workspace', workspace, '--endpoint', `http://127.0.0.1:${server.address().port}`,
+    '--think', 'off', '--max-turns', '1', '--no-ground'],
+  {cwd: workspace, env: {...env, BANTAM_SKIP_GRAMMAR_CHECK: '1', BANTAM_STREAM: '0'}, timeout: 12000});
+
+  await run();
+  assert.deepEqual(requestedCaps, [16384]);
+  renderedTokens = 64000;
+  await assert.rejects(run(), error => /64000 input \+ 16384 reply/.test(error.stdout));
+  assert.deepEqual(requestedCaps, [16384], 'the oversized prompt never reached generation');
+});

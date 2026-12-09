@@ -167,3 +167,42 @@ test('a small context can retry an overflow without optional native history', as
   assert.deepEqual(requests[0].tools, requests[1].tools);
   assert.equal(history.size,0);
 });
+
+test('native prefix telemetry compares rendered token IDs and keeps rejected prompts out of the baseline', async t => {
+  const client = new ModelClient({ profile: 'qwen4-native', endpoint: 'http://127.0.0.1:8080',
+    apiUrl: null, contextWindow: 2048 });
+  const tokenizations = [[1, 2, 3], { count: 2048 }, [1, 2, 8, 9], { count: 4 }];
+  const requests = [], events = [];
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    const route = new URL(url).pathname;
+    const body = JSON.parse(options.body);
+    requests.push({ route, body });
+    if (route === '/apply-template') return Response.json({ prompt: 'rendered by server' });
+    if (route === '/tokenize') {
+      const result = tokenizations.shift();
+      return Response.json(Array.isArray(result) ? { tokens: result } : result);
+    }
+    const response = reply(['read_file', { path: 'x' }]);
+    response.usage = { prompt_tokens: 4, completion_tokens: 1 };
+    if (requests.filter(request => request.route === '/v1/chat/completions').length === 2) {
+      response.usage.prompt_tokens_details = { cached_tokens: 0 };
+    }
+    return Response.json(response);
+  });
+  const options = { nPredict: 128, qwen4Native: { verbs: ['read_file'], thinkMode: 'off',
+    prefixState: {}, onPrefix: receipt => events.push(receipt) } };
+  await client.complete(prompt, options);
+  await assert.rejects(client.complete(prompt, options), { code: 'context_overflow' });
+  await client.complete(prompt, options);
+  await client.complete(prompt, options);
+  assert.deepEqual(events, [
+    { inputTokens: 3, previousInputTokens: null, commonPrefixTokens: null, cacheHitTokens: null },
+    { inputTokens: 4, previousInputTokens: 3, commonPrefixTokens: 2, cacheHitTokens: 0 },
+    { inputTokens: 4, previousInputTokens: 4, commonPrefixTokens: null, cacheHitTokens: null },
+  ]);
+  const render = requests[0].body;
+  assert.equal(render.reasoning_effort, 'none');
+  assert.equal(render.tool_choice, 'required');
+  assert.equal(render.parallel_tool_calls, false);
+  assert.equal(requests.filter(request => request.route === '/v1/chat/completions').length, 3);
+});

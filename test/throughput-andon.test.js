@@ -104,3 +104,12 @@ test("threshold overrides are honored", () => {
   assert.equal(ok.andon, false);
   assert.equal(ok.streak, 0);
 });
+
+test("active extension mode points to rendered overlap instead of suggesting another mode switch", () => {
+  const result = assessThroughput(miss(), createThroughputAndonState(), {
+    extensionTrajectory: true, streakToAndon: 1,
+  });
+  assert.match(result.message, /Extension context is active/);
+  assert.match(result.message, /rendered prefix overlap/);
+  assert.doesNotMatch(result.message, /:context extension/);
+});

@@ -8,6 +8,7 @@
 import { clipText as clipObservation } from "./clip.js";
 import { fullObservation } from "./observation-delivery.js";
 import { verificationWorkflowPromptText } from "./contract-audit-phase.js";
+import { isSupervisorFeedback } from "./logic/attendant.js";
 import { trustedReviewEvidenceEnd } from "./run-continuation.js";
 
 export function latestTrustedReviewIndex(turns) {
@@ -21,12 +22,20 @@ function pinnedIndices(list, { pinHead = false, pinLatestReview = true } = {}) {
   const pins = new Set(pinHead && list.length ? [0] : []);
   const review = pinLatestReview ? latestTrustedReviewIndex(list) : -1;
   if (review >= 0) pins.add(review);
+  const supervisor = list.findLastIndex(isSupervisorFeedback);
+  if (supervisor >= 0) pins.add(supervisor);
   return pins;
 }
 
 function retainedIndices(length, start, pins) {
   return [...pins].filter(i => i < start).sort((a, b) => a - b)
     .concat(Array.from({ length: length - start }, (_, i) => start + i));
+}
+
+export function capHistoryTurns(list, cap, { pinHead = false } = {}) {
+  if (!Number.isFinite(cap)) return list;
+  const start = Math.max(0, list.length - Math.max(1, cap));
+  return retainedIndices(list.length, start, pinnedIndices(list, { pinHead })).map(i => list[i]);
 }
 
 export function latestRepeatedReadIndex(turns) {
@@ -311,7 +320,7 @@ export function compactHistory(turns, { refreshedReads = new Set(), fullReadCont
     }
     // Operator feedback is a resumable input. Do not replace quoted source or
     // an identical review with a pointer to an older, evictable observation.
-    if (trustedReviewEvidenceEnd(turn) !== null) return turn;
+    if (trustedReviewEvidenceEnd(turn) !== null || isSupervisorFeedback(turn)) return turn;
     const turnNumber = Number.isInteger(turn.i) ? turn.i + 1 : index + 1;
     let observation = turn.observation;
     // Older artifacts predate RepetitionGuard's compact-pointer contract and
@@ -496,7 +505,7 @@ function turnSize(turn, readObservationMaxChars = 4000, fullReadContext = false)
   // previously frozen fragments are also accounted separately by the caller.
   const action = turn.action ?? turn.parsedAction ?? null;
   const reviewEnd = trustedReviewEvidenceEnd(turn);
-  const observationChars = fullObservation(action, fullReadContext)
+  const observationChars = fullObservation(action, fullReadContext) || isSupervisorFeedback(turn)
     ? String(turn.observation ?? "").length
     : reviewEnd !== null
     ? reviewEnd + clipObservation(turn.observation.slice(reviewEnd), 4000).length

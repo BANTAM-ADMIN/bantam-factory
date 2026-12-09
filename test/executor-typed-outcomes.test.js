@@ -142,3 +142,11 @@ test("timeout, output cap, signal and interruption survive shell rendering", asy
   assert.equal(result.shellExecution.bufferExceeded, true);
   assert.equal(result.shellExecution.signal, "SIGTERM");
 });
+
+test("read_file identifies its display line numbers for tab-separated data", async t => {
+  const { root, executor } = setup(t);
+  fs.writeFileSync(path.join(root, "spectrum.dat"), "12,5\t4,0\n13,0\t4,2\n");
+  const result = await executor.execute({ a: "read_file", p: "spectrum.dat", limit: 1 });
+  assert.match(result.observation, /\n1\t12,5\t4,0\n/);
+  assert.match(result.observation, /leading line number and tab.*added by read_file/);
+});

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { ModelClient } from "../src/model.js";
 
 import {
   codexModelOptions,
@@ -73,16 +74,19 @@ test("Codex model options provide a complete offline fallback catalog", () => {
   assert.deepEqual(options.map((entry) => entry.name), [
     "codex-sol",
     "codex-astra",
+    "codex-terra",
+    "codex-6.1-sol",
+    "codex-6-astra",
     "codex-6-sol",
     "codex-luna",
     "codex-5.6-sol",
-    "codex-terra",
+    "codex-5.6-terra",
     "codex-5.6-luna",
   ]);
   assert.deepEqual(options[0].supportedReasoningEfforts, [
     "low", "medium", "high", "xhigh", "max", "ultra",
   ]);
-  assert.deepEqual(options[3].supportedReasoningEfforts, [
+  assert.deepEqual(options.find(entry => entry.name === "codex-luna").supportedReasoningEfforts, [
     "low", "medium", "high", "xhigh", "max",
   ]);
 });
@@ -91,7 +95,7 @@ test("Codex reasoning selection accepts names, menu numbers, and the model defau
   const entry = codexModelOptions([]).find((candidate) => candidate.name === "codex-terra");
   assert.deepEqual(resolveCodexReasoningEffort(entry), {
     ok: true,
-    effort: "medium",
+    effort: "low",
   });
   assert.deepEqual(resolveCodexReasoningEffort(entry, "4"), {
     ok: true,
@@ -121,9 +125,9 @@ test("Codex policy presents measured automatic roles in recommended order", () =
 });
 
 test("Codex CLI aliases resolve roles while preserving exact live model IDs", () => {
-  assert.equal(resolveCodexModelAlias(), "gpt-6.1-sol");
-  assert.equal(resolveCodexModelAlias("terra"), "gpt-5.6-terra");
-  assert.equal(resolveCodexModelAlias("codex-sol"), "gpt-6.1-sol");
+  assert.equal(resolveCodexModelAlias(), "gpt-6.2-sol");
+  assert.equal(resolveCodexModelAlias("terra"), "gpt-6.1-terra");
+  assert.equal(resolveCodexModelAlias("codex-sol"), "gpt-6.2-sol");
   assert.equal(resolveCodexModelAlias("luna"), "gpt-6-luna");
   assert.equal(resolveCodexModelAlias("codex-5.6-luna"), "gpt-5.6-luna");
   assert.equal(resolveCodexModelAlias("gpt-5.6-luna"), "gpt-5.6-luna");
@@ -132,11 +136,11 @@ test("Codex CLI aliases resolve roles while preserving exact live model IDs", ()
 
 test("Astra is an exact manual option with supported native reasoning levels", () => {
   const entry = codexModelOptions([]).find(entry => entry.name === "codex-astra");
-  assert.equal(entry.model, "gpt-6-astra");
-  assert.equal(entry.effort, "medium");
+  assert.equal(entry.model, "gpt-6.2-astra");
+  assert.equal(entry.effort, "low");
   assert.equal(entry.automatic, false);
-  for (const alias of ["astra", "codex-astra", "gpt-6-astra"]) {
-    assert.equal(resolveCodexModelAlias(alias), "gpt-6-astra");
+  for (const alias of ["astra", "codex-astra", "gpt-6.2-astra"]) {
+    assert.equal(resolveCodexModelAlias(alias), "gpt-6.2-astra");
   }
   for (const effort of ["low", "medium", "high", "xhigh", "max", "ultra"]) {
     assert.deepEqual(resolveCodexReasoningEffort(entry, effort), { ok: true, effort });
@@ -169,4 +173,21 @@ test("the newest version of each family takes its role and alias from the live c
   assert.equal(by["gpt-6.10-sol"].name, "codex-sol", "6.10 is newer than 6.9");
   assert.equal(by["gpt-6.10-sol"].effort, "high");
   assert.equal(resolveCodexModelAlias("luna", { catalog: live(["gpt-5.6-luna", "gpt-7-luna"]) }), "gpt-7-luna");
+});
+
+
+test("headless Codex aliases use the live catalog while exact IDs stay pinned", async t => {
+  const list = t.mock.method(ModelClient.prototype, "listCodexModels", async () => [
+    { model: "gpt-6.2-sol" },
+    { model: "gpt-6.3-sol" },
+    { model: "gpt-6.4-sol", hidden: true },
+    { model: "gpt-6.2-terra" },
+  ]);
+  assert.equal(await ModelClient.resolveLiveCodexModel("gpt-6.1-sol"), "gpt-6.1-sol");
+  assert.equal(list.mock.callCount(), 0);
+  assert.equal(await ModelClient.resolveLiveCodexModel(), "gpt-6.3-sol");
+  assert.equal(await ModelClient.resolveLiveCodexModel("codex-terra"), "gpt-6.2-terra");
+  assert.equal(await ModelClient.resolveLiveCodexModel("luna"), "gpt-6-luna");
+  list.mock.mockImplementation(async () => { throw new Error("catalog unavailable"); });
+  assert.equal(await ModelClient.resolveLiveCodexModel("sol"), "gpt-6.2-sol");
 });

@@ -102,7 +102,7 @@ export const ACTION_DEFINITIONS = deepFreeze([
     positiveInteger("limit", { optional: true }),
   ], {
     example: { a: "read_file", p: "path", start: 1, limit: 200 },
-    help: "   read a file (start/limit optional, lines)",
+    help: "   read numbered lines from a file (start/limit optional). The leading line number and tab are display metadata, never a file field.",
   }, { groups: ["readOnly"] }),
   define("list_dir", [
     string("p"),

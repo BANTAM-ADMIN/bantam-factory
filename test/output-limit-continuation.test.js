@@ -116,3 +116,28 @@ describe('output-limit continuation', () => {
     assert.ok(events.some(e => e.type === 'invalid' && e.continuing === false && e.checkpointContinuing === false));
   });
 });
+
+it('retries an empty capped Qwen4 reply with thinking off for the current action', async t => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'bantam-native-output-retry-'));
+  t.after(() => fs.rmSync(workspace, { recursive: true, force: true }));
+  const modes = [];
+  const events = [];
+  const model = {
+    profile: { nativeTools: true }, assistantPrefill: '', nPredict: 16384,
+    async complete(_prompt, opts) {
+      modes.push(opts.qwen4Native.thinkMode);
+      if (modes.length === 1) return { content: '', tokens: 16384, stoppedLimit: true };
+      return { content: '{"a":"done","summary":"Ready."}', tokens: 8 };
+    },
+  };
+
+  const result = await runAgent({
+    task: 'Say ready.', workspace, model, maxTurns: 1, useGrammar: true,
+    grounding: false, shellSandbox: 'host', thinkMode: 'always',
+    onEvent: event => events.push(event),
+  });
+
+  assert.deepEqual(modes, ['always', 'off']);
+  assert.equal(result.done, true);
+  assert.equal(events.filter(event => event.type === 'native_action_only_retry').length, 1);
+});

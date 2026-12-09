@@ -202,6 +202,14 @@ import { classifyTaskIntent, ADVISORY_EXCLUDED_ACTIONS } from "../src/task-inten
 
 const cliArgs = process.argv.slice(2);
 const args = parseArgs(cliArgs);
+const invalidModelLimit = ["context-window", "max-output-tokens"].find((option) => {
+  const value = args[option];
+  return value !== undefined && (typeof value !== "string" || !/^\d+$/.test(value)
+    || !Number.isSafeInteger(Number(value)) || Number(value) < 1);
+});
+if (args._[0] !== "exec" && invalidModelLimit) {
+  fail(`--${invalidModelLimit} requires a positive integer`);
+}
 // A saved OpenAI-API config (`bantam doctor --api-url …`) is the persistent
 // fallback for cliModelOptions when no --api-url flag/env is given.
 const savedApi = loadApiConfig();
@@ -303,6 +311,8 @@ Options:
                       (default: network is OFF; interactive sessions ask per request)
   --max-turns <n>     maximum agent turns (default: 30)
   --endpoint <url>    model server endpoint
+  --context-window <n>    usable model context in tokens
+  --max-output-tokens <n> default maximum tokens per model reply
   --write-batch       expose the opt-in atomic multi-file write action
   --json              output one JSON object per line (progress + final result)
   --help              show this help
@@ -1231,6 +1241,7 @@ let modelOptions = explicitApiRequested || explicitCodexRequested
       apiDialect: undefined,
       deepseek: false,
     });
+if (explicitCodexRequested) modelOptions.model = await ModelClient.resolveLiveCodexModel(args.model);
 const rememberedConnection=loadConnection();
 if (!automaticChatStartup && !explicitApiRequested && !explicitCodexRequested && !args.endpoint && !process.env.BANTAM_ENDPOINT) {
   if(rememberedConnection?.kind==='api')modelOptions={...modelOptions,apiUrl:rememberedConnection.apiUrl,apiKey:args['api-key']??process.env.BANTAM_API_KEY??rememberedConnection.apiKey,model:args.model??rememberedConnection.model,apiDialect:args['api-dialect']??rememberedConnection.dialect,deepseek:false};
@@ -2206,6 +2217,10 @@ if (cmd === undefined || cmd === "chat") {
   if (args["review-file"] === true) fail("--review-file requires a file path");
   if (args['watch-review'] !== undefined && args['watch-review'] !== true) fail('--watch-review is a flag');
   if (args['watch-review'] && !args['review-file']) fail('--watch-review requires --review-file');
+
+  // An explicit headless endpoint skips the interactive startup checks.
+  // Discover its usable model window before setting the first turn's budget.
+  if (!model.codex && model.contextWindowTokens == null) await model.health();
 
   let continuation = null;
   let resumeArtifact = null;   // hoisted: the workspace restore below (after --workspace resolves) needs it
@@ -3655,6 +3670,8 @@ function cliModelOptions(overrides = {}) {
     model: explicitCodex
       ? resolveCodexModelAlias(typeof args.model === "string" ? args.model : null)
       : (typeof args.model === "string" ? args.model : (useSavedApi ? savedApi?.model : undefined)),
+    contextWindow: args["context-window"] === undefined ? undefined : Number(args["context-window"]),
+    nPredict: args["max-output-tokens"] === undefined ? undefined : Number(args["max-output-tokens"]),
     apiDialect: typeof args["api-dialect"] === "string" ? args["api-dialect"] : (useSavedApi ? savedApi?.dialect : undefined),
     deepseek: args.deepseek === true ? true : (useSavedApi && savedApi?.deepseek === true),
     codex: args.codex === true,
@@ -3854,12 +3871,14 @@ async function execCommand() {
     process.on(sig, () => finish(sig === "SIGINT" ? 130 : 143, `interrupted-${sig.toLowerCase()}`));
   }
   const usageError = (error) => finish(2, "usage-error", { error });
+  if (invalidModelLimit) usageError(`--${invalidModelLimit} requires a positive integer`);
 
   const supportedOptions = new Set([
     "help", "json", "workspace", "verify", "max-turns", "endpoint",
     "profile", "temperature", "act-temperature", "top-p", "top-k", "think",
     "ground", "no-ground", "shell-network", "allow-installs", "api-url", "api-key", "api-dialect",
     "model", "deepseek", "codex", "codex-effort", "write-batch", "context-mode",
+    "context-window", "max-output-tokens",
     "commonplace", "no-commonplace", "commonplace-url", "commonplace-token-file",
   ]);
   const unknown = Object.keys(args).find((key) => key !== "_" && !supportedOptions.has(key));
@@ -3918,6 +3937,7 @@ async function execCommand() {
   let client;
   try {
     let options = cliModelOptions();
+    if (options.codex) options.model = await ModelClient.resolveLiveCodexModel(args.model);
     if (!options.codex && !options.apiUrl) {
       let ep = endpoint;
       if (!ep) {
@@ -6843,6 +6863,7 @@ bantam run --task "..." [--workspace . | --lane ID [--state-home DIR]] [--max-tu
            [--self-review [--self-review-home DIR] [--self-review-every 40] [--self-review-turns 40] [--self-review-spec DESIGN.md]]
            --self-review alternates a local builder and an independent inspector; evidence stays outside the project.
            --max-turns unlimited removes the turn deadline; --save-run preserves resumable checkpoints. Ctrl-C stops the run.
+           --context-window N and --max-output-tokens N set model limits for custom endpoints.
            [--resume-run artifact.json [--through-turn N]] [--review-file evidence.txt [--watch-review]] [--factory [--factory-home DIR]]
 bantam exec [options] "<task text>"   one-shot: run a task, verify, exit (headless, no TUI)
 bantam factory list|show|audit|report ...

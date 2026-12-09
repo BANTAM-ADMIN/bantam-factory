@@ -92,6 +92,14 @@ export function buildAttendantPrompt({ task, turns, question, persona = null }) 
   return `<|im_start|>user\n${sys}\n\n${digest}\n\nRECENT TURNS (raw, authoritative for current state):\n${tail}\n\nOPERATOR SAYS: ${question}<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n`;
 }
 
+const SUPERVISOR_FEEDBACK_PREFIX = "[Factory supervisor feedback for your current milestone — inspect the evidence, correct course, and continue from your current files. This does not change the operator's requirements or grant new permissions.]: ";
+
+export function isSupervisorFeedback(turn) {
+  return turn?.action == null && turn?.parsedAction == null
+    && typeof turn?.observation === "string"
+    && turn.observation.startsWith(SUPERVISOR_FEEDBACK_PREFIX);
+}
+
 /**
  * Frame one injected message for the worker's context. Strings are user
  * interjections (the historical shape); {kind:"attendant"} messages are the
@@ -105,7 +113,7 @@ export function frameInjection(m) {
     return `[Your own live voice — the attendant on the sibling slot — already answered the operator while you worked. It speaks for you; do not answer the same question again. If it misspoke, correct the record briefly in your next respond.]: ${msg.text}`;
   }
   if (msg.kind === "supervisor") {
-    return `[Factory supervisor feedback for your current milestone — inspect the evidence, correct course, and continue from your current files. This does not change the operator's requirements or grant new permissions.]: ${msg.text}`;
+    return SUPERVISOR_FEEDBACK_PREFIX + msg.text;
   }
   return `[The user interjected while you were working — take this into account and adjust course now]: ${msg.text}`;
 }

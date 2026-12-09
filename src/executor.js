@@ -533,7 +533,10 @@ export class Executor {
     // meant a 1,200-line file cost 12+ model turns to see once (the
     // self-hosting runs spent 65 of 100 actions on reads). Big chunks in one
     // turn beat many small turns; history is char-budgeted anyway.
-    const rendered = `${p} (${lines.length} lines, showing ${startLine}-${endIdx}):\n${numbered}${more}`;
+    const columnNote = shown.some(line => /^[^\t]+\t[^\t]+/.test(line))
+      ? "\n[The leading line number and tab on each displayed row were added by read_file. They are not file data.]"
+      : "";
+    const rendered = `${p} (${lines.length} lines, showing ${startLine}-${endIdx}):\n${numbered}${more}${columnNote}`;
     const fixtureHint = this.fixtureDefaultHints && rendered.length < READ_OBS_MAX - 1000
       ? fixtureDefaultHints({ path:p, source:text, startLine, endLine:endIdx }) : '';
     const output = rendered + (fixtureHint ? `\n\n${fixtureHint}` : '');

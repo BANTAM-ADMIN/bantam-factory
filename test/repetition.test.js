@@ -158,3 +158,18 @@ test("normalized commands bind via requestedCommand and use actual execution sta
   assert.ok(duplicate, "real normalized pass is reusable immediately");
   assert.doesNotMatch(duplicate.observation, /FAILED|UNVERIFIED/);
 });
+
+test("an executed install invalidates shell receipts without dropping unchanged file reads", () => {
+  const guard = new RepetitionGuard({ dedupeShell: true });
+  const read = { a: "read_file", p: "spectrum.dat" };
+  const probe = { a: "shell", c: "python3 - <<'PY'\nimport numpy\nprint(numpy.__version__)\nPY" };
+  const install = { a: "shell", c: "pip install numpy scipy 2>&1 | tail -3" };
+  guard.record(read, "1\t123", { turn: 1 });
+  guard.record(probe, "ModuleNotFoundError: No module named 'numpy'", {
+    turn: 2, shellWorkspaceUnchanged: true, result: typedResult(probe, "fail"),
+  });
+  assert.equal(guard.check(probe)?.duplicateOfTurn, 2);
+  guard.record(install, "installed", { turn: 3, result: typedResult(install, "pass") });
+  assert.equal(guard.check(probe), null);
+  assert.equal(guard.check(read)?.duplicateOfTurn, 1);
+});

@@ -95,7 +95,7 @@ export function assessThroughput(usage, state, opts = {}) {
   };
 }
 
-function throughputAndonMessage(streak, reuseRatio, promptTokens, cfg, { remote = false } = {}) {
+function throughputAndonMessage(streak, reuseRatio, promptTokens, cfg, { remote = false, extensionTrajectory = false } = {}) {
   const pct = (x) => `${Math.round(x * 100)}%`;
   if (remote) {
     return (
@@ -105,6 +105,11 @@ function throughputAndonMessage(streak, reuseRatio, promptTokens, cfg, { remote 
       + `On this remote transport: verify cache_prompt/sessions are honored and the prompt prefix is not `
       + `being rewritten between turns (a re-rendered tail or reordered head breaks provider-side caching).`
     );
+  }
+  if (extensionTrajectory) {
+    return `[throughput-andon] ${streak} consecutive large prompts reused under ${pct(cfg.reuseFloor)} of their tokens `
+      + `(last turn ${pct(reuseRatio)} of ~${promptTokens}). Extension context is active. Compare rendered prefix `
+      + `overlap with server-reported reuse to distinguish a prompt change from a slot or cache issue.`;
   }
   return (
     `[throughput-andon] Prompt prefix cache is MISSING: ${streak} consecutive turns reused `

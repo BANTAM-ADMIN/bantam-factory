@@ -16,6 +16,7 @@ import { clipText as clipObservation, OBS_MAX } from "./clip.js";
 import { fullObservation } from "./observation-delivery.js";
 import { ACTION_DECISION_CONTEXT } from "./thinking.js";
 import { clipReadObservation } from "./read-observation.js";
+import { isSupervisorFeedback } from "./logic/attendant.js";
 import { trustedReviewEvidenceEnd } from "./run-continuation.js";
 import { actionContractUpdateValid } from "./context-updates.js";
 import { editPaths, turnEditApplied } from "./edit-actions.js";
@@ -734,7 +735,8 @@ export function buildPrompt({
       enabled: slimSuccessfulShellActions,
     });
     const reviewEnd = trustedReviewEvidenceEnd(turn, shellReplay.observation);
-    const sourceObservation = fullObservation(turn.action, fullReadContext) || reviewEnd !== null || refreshedReads.has(sourceReadKey(turn)) ? shellReplay.observation
+    const supervisorFeedback = isSupervisorFeedback(turn);
+    const sourceObservation = fullObservation(turn.action, fullReadContext) || reviewEnd !== null || supervisorFeedback || refreshedReads.has(sourceReadKey(turn)) ? shellReplay.observation
       : compactSourceRanges(shellReplay.observation, deliveredSourceLines, recordedTurn);
     const toolFrame = turn.nativeToolRecipient && template.toolFrame?.(turn.nativeToolRecipient, turn.action?.a, scrub(turn.reasoning));
     if (turn.action) {
@@ -806,7 +808,7 @@ export function buildPrompt({
       : "";
     // REA owns summary and paging contracts. Character clipping here destroys
     // JSON rows and can hide the very facts the model requested.
-    const observation = (turn.action?.a === 'query' && turn.queryTool === 'commonplace') || fullObservation(turn.action, fullReadContext)
+    const observation = (turn.action?.a === 'query' && turn.queryTool === 'commonplace') || fullObservation(turn.action, fullReadContext) || supervisorFeedback
       ? sourceObservation
       : reviewEnd !== null
       ? sourceObservation.slice(0, reviewEnd)

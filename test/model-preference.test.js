@@ -50,7 +50,7 @@ test("Codex choices expose role, recommendation, and last-used state", () => {
     locals: [],
     preference: {
       kind: "codex",
-      model: "gpt-6.1-sol",
+      model: "gpt-6.2-sol",
       effort: "high",
     },
   });
@@ -68,7 +68,7 @@ test("Codex choices expose role, recommendation, and last-used state", () => {
 test("a registered local model displaces the cloud default as the lit button", () => {
   const choices = startupModelChoices({
     locals: [{ name: "bantam-q4", endpoint: "http://127.0.0.1:8085", slots: 1, priority: 100 }],
-    preference: { kind: "codex", model: "gpt-5.6-terra", effort: "medium" },
+    preference: { kind: "codex", model: "gpt-6.1-terra", effort: "medium" },
   });
   assert.equal(choices[0].name, "bantam-q4");
   assert.equal(choices[0].recommended, true);

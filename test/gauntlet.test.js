@@ -30,7 +30,7 @@ test("gauntlet creates a normalized same-task local/Sol/Luna experiment", () => 
   assert.deepEqual(normalized.arms.map((arm) => arm.name), ["local", "sol", "luna"]);
   assert.deepEqual(normalized.arms[1].model, {
     runtime: "codex",
-    name: "gpt-6.1-sol",
+    name: "gpt-6.2-sol",
     effort: "high",
   });
   assert.ok(normalized.fixtures.every((fixture) => path.isAbsolute(fixture)));
@@ -67,9 +67,9 @@ test("gauntlet registry exposes every non-hidden live Codex model as an alias", 
 
 test("Astra gauntlet selection is explicit and leaves the historical default roster intact", () => {
   const spec = createGauntletSpec({ root, models: ["astra"], quick: true });
-  assert.deepEqual(spec.arms[0].model, { runtime: "codex", name: "gpt-6-astra", effort: "medium" });
+  assert.deepEqual(spec.arms[0].model, { runtime: "codex", name: "gpt-6.2-astra", effort: "low" });
   assert.deepEqual(modelOptionsForGauntletArm(spec.arms[0].model), {
-    apiUrl: null, apiKey: null, deepseek: false, codex: true, model: "gpt-6-astra", codexEffort: "medium",
+    apiUrl: null, apiKey: null, deepseek: false, codex: true, model: "gpt-6.2-astra", codexEffort: "low",
   });
   assert.deepEqual(createGauntletSpec({ root }).arms.map(arm => arm.name), ["local", "sol", "luna"]);
 });
@@ -102,7 +102,7 @@ test("quick selection and per-arm routing remain explicit and credential-free", 
     apiKey: null,
     deepseek: false,
     codex: true,
-    model: "gpt-6.1-sol",
+    model: "gpt-6.2-sol",
     codexEffort: "xhigh",
   });
   assert.deepEqual(parseGauntletList("local, SOL,local", ["terra"]), ["local", "sol", "local"]);

@@ -1,8 +1,14 @@
 // Offline fallback only: menus and aliases use the account's live catalog
 // (ModelClient.listCodexModels) whenever Codex answers. Mirrors that catalog
-// as of 2026-10-17.
+// as of 2026-12-09.
 const FALLBACK_MODELS = Object.freeze([
-  model("gpt-6.1-sol", "GPT-6.1-Sol", "Latest workhorse model for coding and everyday work.", "low",
+  model("gpt-6.2-sol", "GPT-6.2-Sol", "Workhorse model for coding and everyday work.", "low",
+    ["low", "medium", "high", "xhigh", "max", "ultra"]),
+  model("gpt-6.2-astra", "GPT-6.2-Astra", "Frontier model for demanding work.", "low",
+    ["low", "medium", "high", "xhigh", "max", "ultra"]),
+  model("gpt-6.1-terra", "GPT-6.1-Terra", "Balanced model for everyday work.", "low",
+    ["low", "medium", "high", "xhigh", "max", "ultra"]),
+  model("gpt-6.1-sol", "GPT-6.1-Sol", "Previous workhorse model.", "low",
     ["low", "medium", "high", "xhigh", "max", "ultra"]),
   model("gpt-6-astra", "GPT-6-Astra", "Frontier intelligence for the most demanding work.", "medium",
     ["low", "medium", "high", "xhigh", "max", "ultra"]),
@@ -163,7 +169,7 @@ export function gauntletAliasForCodex(entry) {
 /** BANTAM's Codex default: the current Sol in the catalog, with its effort. */
 export function defaultCodexModel(catalog = []) {
   const sol = codexModelOptions(catalog).find((entry) => entry.name === "codex-sol");
-  return sol ? { model: sol.model, effort: sol.effort } : { model: "gpt-6.1-sol", effort: "high" };
+  return sol ? { model: sol.model, effort: sol.effort } : { model: FALLBACK_MODELS[0].model, effort: "high" };
 }
 
 export function resolveCodexModelAlias(value, { catalog = [], fallback = defaultCodexModel(catalog).model } = {}) {

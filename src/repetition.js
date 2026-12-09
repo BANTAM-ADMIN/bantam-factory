@@ -14,6 +14,7 @@ import { deliverableRunOutcome } from "./logic/runlog.js";
 import { shellFailureSignature } from "./logic/deliverable-signals.js";
 import { createHash } from "node:crypto";
 import { verificationEvidence } from "./verification-evidence.js";
+import { classifyOfflineInstall } from "./offline-install.js";
 
 const READ_ONLY_ACTIONS = new Set(["read_file", "list_dir", "search", "inspect"]);
 
@@ -164,6 +165,18 @@ export class RepetitionGuard {
     if (action?.a === "shell" && typed
         && (!result?.shellExecution || result.shellExecution.blocked || result.shellExecution.error
           || (result.shellExecution.command !== action.c && result.shellExecution.requestedCommand !== action.c))) return;
+    if (this.enabled && action?.a === "shell" && Number.isInteger(result?.shellExecution?.exitCode)
+        && classifyOfflineInstall(action.c)?.operation === "install") {
+      // A package install can change the runtime outside the tracked workspace,
+      // even if it only partly succeeds. Let shell probes check that new state.
+      for (const [key, prior] of this._seen) {
+        if (!prior.shell) continue;
+        this._seen.delete(key);
+        this._attempts.delete(key);
+      }
+      this._failStreak = { sig: null, count: 0, steeredAt: 0 };
+      this._resultStreak = { sig: null, count: 0, steeredAt: 0 };
+    }
     // A landing verifier may attach a separate npm-test PASS to this turn.
     // Classify only the actual shell process, with its own status propagation.
     const shellEvidence = action?.a === "shell" && typed ? verificationEvidence({
@@ -215,12 +228,12 @@ export class RepetitionGuard {
     // pass/fail is a property of a deliverable run only. Storing `false` for a
     // read made every deduplicated listing claim "its last real run FAILED".
     const passed = outcome === "pass" ? true : outcome === "fail" ? false : null;
-    this._seen.set(key, { turn, sig, sameCount, passed, outcome });
+    this._seen.set(key, { turn, sig, sameCount, passed, outcome, shell: action?.a === "shell" });
     for (const op of readOnlyOps(action)) this._seenOps.set(actionKey(op), turn);
   }
 
   /**
-   * @returns {null | { observation: string, duplicateOfTurn: number }}
+   * @returns {null | { observation: string, duplicateOfTurn: number, priorShellPassed?: boolean }}
    *   null when the action should execute normally.
    */
   check(action) {
@@ -297,6 +310,7 @@ export class RepetitionGuard {
     return {
       observation: this._message(action, prior, attempts),
       duplicateOfTurn: prior.turn,
+      ...(action.a === "shell" && prior.passed === true ? { priorShellPassed: true } : {}),
     };
   }
 

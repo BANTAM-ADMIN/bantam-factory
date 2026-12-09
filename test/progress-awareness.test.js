@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { describe, it } from "node:test";
+import { runAgent } from "../src/agent.js";
 
-import { limitedVerificationCheck, vacuousRecoveryAssertion, classifyProgress, outputOnlyRecoveryCheck, progressGateRejection } from "../src/progress-awareness.js";
+import { artifactVerificationGateRejection, limitedVerificationCheck, vacuousRecoveryAssertion, classifyProgress, outputOnlyRecoveryCheck, progressGateRejection, isVerificationShellCommand } from "../src/progress-awareness.js";
 
 it("distinguishes a file check and a circular recovery check from independent validation", () => {
   const task = "Recover observations from samples.bin and create result.csv";
@@ -58,6 +62,18 @@ describe("classifyProgress: verification credit", () => {
     const p = classifyProgress(VERIFY, GREEN, { workspaceChangedSinceVerification: true });
     assert.equal(p.progress, true);
     assert.equal(p.reason, "verification");
+  });
+
+  it("does not award verification credit to red, interrupted, or unexecuted commands", () => {
+    for (const shellExecution of [null, { exitCode: 1 }, { exitCode: 0, timedOut: true },
+      { exitCode: 0, interrupted: true }, { exitCode: 0, signal: "SIGKILL" }]) {
+      assert.deepEqual(classifyProgress(VERIFY, GREEN, { shellExecution }), {
+        progress: false, reason: "verification_failed",
+      });
+    }
+    assert.deepEqual(classifyProgress(VERIFY, GREEN, { shellExecution: { exitCode: 0 } }), {
+      progress: true, reason: "verification",
+    });
   });
 
   it("does not credit a rerun of an unchanged suite", () => {
@@ -125,4 +141,54 @@ it("a recovery check cannot certify a branch with an unconditional Python assert
   assert.equal(vacuousRecoveryAssertion(script("assert 'or True' in 'or True'"), check), null);
   assert.equal(vacuousRecoveryAssertion(script("# assert False or True\nassert 1 == 1"), check), null);
   assert.equal(vacuousRecoveryAssertion(script("assert False or True"), {sources: []}), null);
+});
+
+it("lets a timeout-wrapped boot check execute after the solver stalls", () => {
+  const stalled = { progresslessTurns: 12, hasAuthoredWork: true, knownArtifacts: ["vm.js"] };
+  const command = 'cd /app && timeout 60 node vm.js 2>&1 | head -30; echo "EXIT:$?"; ls -la *.bmp';
+  assert.equal(progressGateRejection({ a: "shell", c: command }, stalled), null);
+  assert.ok(progressGateRejection({ a: "shell", c: 'echo "timeout 60 node vm.js"' }, stalled));
+});
+
+it("does not treat dumping source through node eval as running the deliverable", () => {
+  const stalled = { progresslessTurns: 12, hasAuthoredWork: true, knownArtifacts: ["vm.js"] };
+  const c = String.raw`node -e "const s=require('fs').readFileSync('vm.js','utf8').split('\\n'); console.log(s.slice(0,80));"`;
+  const verify = { ...stalled, needsVerification: true, turnsSinceArtifact: 12 };
+  const numbered = String.raw`cd /app && node -e "const s=require('fs').readFileSync('vm.js','utf8').split('\n'); for(let i=67;i<90;i++) console.log((i+1)+': '+s[i]);" | head -20`;
+  for (const viewer of [c, numbered, numbered.replace("i<90", "i<Math.min(s.length,90)"), numbered.replace("i<90", "i<s.length")]) {
+    assert.equal(isVerificationShellCommand(viewer, stalled), false);
+    assert.match(progressGateRejection({ a: "shell", c: viewer }, stalled), /analysis-only/);
+    assert.match(artifactVerificationGateRejection({ a: "shell", c: viewer }, verify), /Artifact verification gate/);
+  }
+  for (const allowed of [
+    'node vm.js',
+    `${numbered} && node vm.js`,
+    `node -e "const s=require('fs').readFileSync('dump.txt','utf8'); console.log(JSON.parse(s).length);"`,
+  ]) {
+    assert.equal(progressGateRejection({ a: "shell", c: allowed }, stalled), null);
+    assert.equal(artifactVerificationGateRejection({ a: "shell", c: allowed }, verify), null);
+  }
+  assert.equal(isVerificationShellCommand("node vm.js", stalled), true);
+});
+
+
+it("keeps artifact verification pending after the worker runs a failing check", async t => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "bantam-red-check-"));
+  t.after(() => fs.rmSync(workspace, { recursive: true, force: true }));
+  const actions = [
+    { a: "write_file", p: "result.json", content: "invalid JSON" },
+    { a: "shell", c: `node -e 'JSON.parse(require("fs").readFileSync("result.json","utf8"))'` },
+    { a: "list_dir", p: "." },
+  ];
+  const events = [];
+  await runAgent({
+    workspace, task: "Create result.json containing a valid JSON object.", maxTurns: actions.length,
+    artifactVerifyAfter: 1, grounding: false, useGrammar: false, shellSandbox: "host", thinkMode: "never",
+    model: { assistantPrefill: "", async complete() {
+      return { content: JSON.stringify(actions.shift()), tokens: 1, stoppedEos: true };
+    } },
+    onEvent: event => events.push(event),
+  });
+  assert.equal(events.find(event => event.type === "progress_verification_failed")?.exitCode, 1);
+  assert.ok(events.some(event => event.type === "artifact_verification_gate" && event.action.a === "list_dir"));
 });

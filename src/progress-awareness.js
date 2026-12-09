@@ -11,7 +11,7 @@ import path from "node:path";
 import { REPOSITORY_DOCUMENT_CONTRACT_CHECK } from "./plan-audit-policy.js";
 import { queryBudgetGateRejection } from "./query-budget.js";
 import { editPaths, editSucceeded } from "./edit-actions.js";
-import { isTestCommand } from "./logic/deliverable-signals.js";
+import { isDeliverableRun, isInlineEvalProbe, isTestCommand } from "./logic/deliverable-signals.js";
 import { isFocusedAuditCommand } from "./contract-audit-recovery.js";
 import { hasShellControlOutsideQuotes, shellSegments, splitShellWords } from "./shell-lex.js";
 import { extractNamedDataPaths } from "./logic/source-provenance.js";
@@ -57,6 +57,8 @@ const DOCUMENT_ARTIFACT_EDIT_ACTIONS = new Set(["write_file", "write_batch", "re
 export function classifyProgress(action, observation, {
   workspaceChanged = false,
   doneAccepted = false,
+  shellExecution,
+  replayedPassingCheck = false,
   knownArtifacts = [],
   toolUsed = null,
   queryValidatesArtifact = false,
@@ -81,6 +83,20 @@ export function classifyProgress(action, observation, {
   }
   if (a === "shell") {
     if (isVerificationShellCommand(action.c, { knownArtifacts })) {
+      if (replayedPassingCheck) {
+        return workspaceChangedSinceVerification
+          ? { progress: true, reason: "verification_replay" }
+          : { progress: false, reason: "verification_unchanged" };
+      }
+      // A live command is verified only by its process receipt. Preserve the
+      // historical behavior for callers supplying only a legacy observation.
+      if (shellExecution !== undefined && (shellExecution?.exitCode !== 0
+          || shellExecution.timedOut || shellExecution.interrupted || shellExecution.blocked
+          || shellExecution.bufferExceeded || shellExecution.error || shellExecution.signal)) {
+        return workspaceChanged
+          ? { progress: true, reason: "artifact" }
+          : { progress: false, reason: "verification_failed" };
+      }
       return workspaceChangedSinceVerification
         ? { progress: true, reason: "verification" }
         : { progress: false, reason: "verification_unchanged" };
@@ -237,7 +253,7 @@ export function artifactVerificationGateRejection(action, {
   // schema/reconstruction lecture while NOTES.md merely awaits a whole-file
   // reread sends the model toward the wrong proof.
   if (pendingDocuments.length) return documentArtifactReviewGateMessage(pendingDocuments, action);
-  return `${PROGRESS_TAG} Artifact verification gate: a draft deliverable has already been produced or modified, but it has not been checked. This action was not executed. Run a concrete validation command against the output artifact now: load it, assert the required schema, check row count/duplicates/malformed fields, and verify representative values against the source evidence or decoded input. For executable query, rule, regex, or script deliverables, run the artifact against the provided input and inspect semantic output or warnings; parser/syntax checks alone are not sufficient. If a SQL evaluator is unavailable, use the SQLite query substrate against the provided database. Do not treat shape/count checks as sufficient for recovered or reconstructed data; only then rewrite from the validation failure.`;
+  return `${PROGRESS_TAG} Artifact verification gate: a draft deliverable has already been produced or modified, but it has not been checked. This action was not executed. Run a concrete validation command against the output artifact now: load it, assert the required schema, check row count/duplicates/malformed fields, and verify representative values against the source evidence or decoded input. For executable query, rule, regex, or script deliverables, run the artifact against the provided input and inspect semantic output or warnings; parser/syntax checks alone are not sufficient. When the task names a command, exercise that invocation with its normal defaults and check the observable result, including the output path. Bound a long-running check from outside the program so test-only flags do not change the behavior being checked. If a SQL evaluator is unavailable, use the SQLite query substrate against the provided database. Do not treat shape/count checks as sufficient for recovered or reconstructed data; only then rewrite from the validation failure.`;
 }
 
 // Installing a package neither produces nor verifies the deliverable. If installs count as
@@ -267,6 +283,7 @@ export function isProductiveShellCommand(command, { knownArtifacts = [] } = {}) 
   if (!productiveCandidate.trim()) return false;
 
   if (isVerificationShellCommand(productiveCandidate, { knownArtifacts })) return true;
+  if (isIdleReconCommand(productiveCandidate)) return false;
 
   // Executing a parser, solver, archive/crypto tool, or test program computes
   // new task evidence even when it does not mutate the workspace. Do not let
@@ -351,6 +368,29 @@ const VIEWER_COMMANDS = new Set([
   "wc", "du", "df", "pwd", "cd", "echo", "find", "grep", "egrep", "fgrep", "rg", "ack",
 ]);
 
+// Recognize the Node equivalents of cat and numbered line windows. Require
+// the whole script to match so parsing, assertions, and mixed work stay runnable.
+const NODE_TEXT_READ = String.raw`require\(\s*["'](?:node:)?fs["']\s*\)\.readFileSync\(\s*(?:"[^"\x60$\\\n]*"|'[^'\x60$\\\n]*')\s*,\s*["']utf-?8["']\s*\)`;
+const NODE_PRINT_TEXT = new RegExp(String.raw`^${NODE_TEXT_READ}\s*;?$`);
+const NODE_READ_AND_PRINT = new RegExp(String.raw`^console\.log\(\s*${NODE_TEXT_READ}\s*\)\s*;?$`);
+const NODE_LINE_WINDOW = new RegExp(
+  String.raw`^(?:const|let)\s+([a-zA-Z_]\w*)\s*=\s*${NODE_TEXT_READ}\.split\(\s*["']\\{1,2}n["']\s*\)\s*;\s*`
+  + String.raw`(?:console\.log\(\s*\1\.slice\(\s*\d+\s*,\s*\d+\s*\)\s*\)|`
+  + String.raw`for\s*\(\s*let\s+([a-zA-Z_]\w*)\s*=\s*\d+\s*;\s*\2\s*<\s*(?:\d+|\1\.length|Math\.min\(\s*\1\.length\s*,\s*\d+\s*\))\s*;\s*\2\+\+\s*\)\s*`
+  + String.raw`console\.log\(\s*\(\s*\2\s*\+\s*1\s*\)\s*\+\s*["']:\s*["']\s*\+\s*\1\[\s*\2\s*\]\s*\))\s*;?$`,
+);
+
+function isNodeSourceViewer(segment) {
+  const match = /^node\s+-([ep])\s+(["'])([\s\S]*)\2$/.exec(segment);
+  if (!match) return false;
+  const [, mode, , source] = match;
+  if (/[\x60$]/.test(source)) return false;
+  const script = source.trim();
+  return mode === "e"
+    ? NODE_READ_AND_PRINT.test(script) || NODE_LINE_WINDOW.test(script)
+    : NODE_PRINT_TEXT.test(script);
+}
+
 export function isIdleReconCommand(command) {
   const c = String(command ?? "").trim();
   if (!c) return false;
@@ -366,9 +406,10 @@ export function isIdleReconCommand(command) {
     const end = new RegExp(`^\\s*${m[2]}\\s*$`, "m").exec(after);
     text = text.slice(0, m.index) + (end ? after.slice(end.index + end[0].length) : "");
   }
-  const segments = text.split(/\|\||&&|[;|\n\r]/).map((x) => x.trim()).filter(Boolean);
+  const segments = shellSegments(text);
   if (!segments.length) return false;
   for (const segment of segments) {
+    if (isNodeSourceViewer(segment)) continue;
     // Writing a file is not viewing it, however the bytes get there.
     if (/(?:^|\s)>>?\s*\S/.test(segment)) return false;
     const tokens = segment.split(/\s+/).filter((t) => !/^\S+=\S*$/.test(t));
@@ -407,11 +448,18 @@ export function runsArtifact(command, knownArtifacts = []) {
   // A local binary is almost always the compiled deliverable being exercised.
   if (LOCAL_BINARY_RE.test(c)) return true;
   if (!mentionsKnownArtifact(c, knownArtifacts) && !hasLikelyArtifactPath(c)) return false;
-  return ARTIFACT_EXECUTION_RE.test(c);
+  return isDeliverableRun(c) || (!isInlineEvalProbe(c) && ARTIFACT_EXECUTION_RE.test(c));
 }
 
 export function isVerificationShellCommand(command, { knownArtifacts = [] } = {}) {
-  const c = String(command ?? "");
+  let c = String(command ?? "");
+  // A formatter downstream of a Node source viewer cannot validate the code
+  // merely because the filename appeared inside that viewer's script.
+  if (c.includes("readFileSync")) {
+    const segments = shellSegments(c);
+    const checks = segments.filter(segment => !isNodeSourceViewer(segment));
+    if (checks.length !== segments.length) c = checks.join("\n");
+  }
   if (!c.trim()) return false;
   if (isTestCommand(c) || isFocusedAuditCommand(c)) return true;
   // Executing the deliverable IS checking it, whatever diagnostic vocabulary the
@@ -716,7 +764,7 @@ export function formatArtifactVerificationNudge({ document = false, limitedCheck
   if (document) {
     return `\n${PROGRESS_TAG} Draft document produced. Before finishing, use read_file to reread the complete document and audit it instruction-by-instruction beside the exact assignment. Check every explicitly requested section, behavior, named file or symbol, edge case, risk, compatibility or rollout condition, test, and item of evidence. ${REPOSITORY_DOCUMENT_CONTRACT_CHECK} A green code suite may prove only that the file exists; it is not semantic validation of the document. Fix omissions supported by the assignment or inspected repository evidence, then reread the revised document before done.`;
   }
-  return `\n${PROGRESS_TAG} Draft artifact produced. Before further reconstruction, validate the output artifact against the task requirements: load it, check schema, count rows, detect duplicates or malformed fields, and verify value-level content against the source evidence. For executable query, rule, regex, or script deliverables, run the artifact against the provided input and inspect semantic output or warnings; parser/syntax checks alone are not sufficient. If a SQL evaluator is unavailable, use the SQLite query substrate against the provided database. Do not stop at shape/count checks; for recovered, decoded, or reconstructed data, assert representative expected values and their provenance from the original source. Use that concrete validation result for the next rewrite.`;
+  return `\n${PROGRESS_TAG} Draft artifact produced. Before further reconstruction, validate the output artifact against the task requirements: load it, check schema, count rows, detect duplicates or malformed fields, and verify value-level content against the source evidence. For executable query, rule, regex, or script deliverables, run the artifact against the provided input and inspect semantic output or warnings; parser/syntax checks alone are not sufficient. When the task names a command, exercise that invocation with its normal defaults and check the observable result, including the output path. Bound a long-running check from outside the program so test-only flags do not change the behavior being checked. If a SQL evaluator is unavailable, use the SQLite query substrate against the provided database. Do not stop at shape/count checks; for recovered, decoded, or reconstructed data, assert representative expected values and their provenance from the original source. Use that concrete validation result for the next rewrite.`;
 }
 
 export function formatDocumentArtifactReviewContext(task, {

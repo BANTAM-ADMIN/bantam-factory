@@ -1,5 +1,10 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import test from "node:test";
+
+import { runAgent } from "../src/agent.js";
 
 import { detectSiblings } from "../src/logic/completeness-critic.js";
 
@@ -52,4 +57,37 @@ test("a genuine second implementation is still reported", () => {
   const out = findings("src/agent.js", "src/platform/agent.js");
   assert.equal(out.length, 1, "a real sibling in the source tree is exactly what this gate is for");
   assert.match(JSON.stringify(out), /src\/platform\/agent\.js/);
+});
+
+test("an absolute edit path does not list the edited file as its own sibling", async (t) => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "bantam-sibling-"));
+  t.after(() => fs.rmSync(workspace, { recursive: true, force: true }));
+  const file = path.join(workspace, "transform.py");
+  fs.writeFileSync(file, "def normalize_record(value):\n    return value\n");
+  const actions = [
+    { a: "replace", p: file, old: "return value\n", new: "return value.strip()\n" },
+    { a: "shell", c: 'python3 -c "from transform import normalize_record; assert normalize_record(\' value \') == \'value\'"' },
+  ];
+  const events = [];
+  const result = await runAgent({
+    workspace,
+    task: "Make normalize_record in transform.py trim whitespace.",
+    model: {
+      assistantPrefill: "",
+      actTemperature: null,
+      async complete() {
+        const action = actions.shift() ?? { a: "done", summary: "Trimmed whitespace and checked the result." };
+        return { content: JSON.stringify(action), tokens: 1, stoppedEos: true, stoppedLimit: false, timings: {} };
+      },
+    },
+    shellSandbox: "host",
+    useGrammar: false,
+    grounding: true,
+    maxTurns: 5,
+    onEvent: (event) => events.push(event),
+  });
+
+  assert.match(fs.readFileSync(file, "utf8"), /return value\.strip\(\)/);
+  assert.equal(result.done, true);
+  assert.ok(!events.some((event) => event.type === "done_rejected" && event.gate === "sibling_symbol"));
 });

@@ -96,3 +96,40 @@ test('the bounded health probe still reports a reachable server', async t => {
   assert.equal(await client.health(), true);
   assert.equal(client.contextWindowTokens, 106496, 'the timeout must not cost the window it now reads');
 });
+
+test('explicit model limits survive discovery and reach Chat Completions', async t => {
+  const requests = [];
+  const server = http.createServer(async (req, res) => {
+    res.setHeader('content-type', 'application/json');
+    if (req.url === '/v1/models') {
+      res.end(JSON.stringify({ data: [{ id: 'benchmark-model', max_model_len: 8192 }] }));
+      return;
+    }
+    if (req.url === '/v1/chat/completions') {
+      let body = '';
+      for await (const chunk of req) body += chunk;
+      requests.push({ body: JSON.parse(body), auth: req.headers.authorization });
+      res.end(JSON.stringify({ choices: [{ message: { content: 'done' }, finish_reason: 'stop' }] }));
+      return;
+    }
+    res.writeHead(404).end();
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => { server.closeAllConnections(); return new Promise(resolve => server.close(resolve)); });
+  const client = new ModelClient({
+    apiUrl: `http://127.0.0.1:${server.address().port}/v1`,
+    apiDialect: 'chat',
+    apiKey: 'test-token',
+    model: 'benchmark-model',
+    contextWindow: 262144,
+    nPredict: 32768,
+  });
+
+  assert.equal(await client.health(), true);
+  assert.equal(client.contextWindowTokens, 262144);
+  assert.equal((await client.complete('Reply briefly.')).content, 'done');
+  assert.equal(requests[0].auth, 'Bearer test-token');
+  assert.equal(requests[0].body.model, 'benchmark-model');
+  assert.equal(requests[0].body.max_tokens, 32768);
+});

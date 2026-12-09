@@ -38,6 +38,19 @@ hour markers and seat both hands on the hub.
 Optional local knowledge and persistent memory are available through
 [Commonplace](docs/COMMONPLACE.md).
 
+## Run on cloud Codex
+
+Sign in with the Codex CLI, then select a Codex model from Bantam. Inference runs
+through your Codex account, so Bantam can work while your local GPU is busy.
+
+```sh
+bantam run --codex --model sol --task "Fix the failing project tests."
+```
+
+Use `terra` for the current Terra model or an exact model ID to reproduce a run.
+Read the [MIPS benchmark write-up](docs/MIPS-BENCHMARK.md) for
+the verifier results and the harness changes they prompted.
+
 ## In-session turn limits
 
 In `bantamfactory` chat, type `:max-turns` to show the current limit or

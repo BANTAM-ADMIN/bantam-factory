@@ -14,7 +14,7 @@ import { MODEL_PROFILES, resolveProfile } from "./profiles.js";
 import { ChatSessionPlanner } from "./chat-sessions.js";
 import { grammarFieldFor, buildOpenAiBody, buildChatCompletionsBody, buildDeepSeekBody, extractCompletionText, extractStreamDelta, isStreamDone } from "./openai-transport.js";
 import { addModelUsage, emptyModelUsage, usageFromResponse } from "./model-usage.js";
-import { defaultCodexModel } from "./codex-models.js";
+import { defaultCodexModel, resolveCodexModelAlias } from "./codex-models.js";
 import { CodexAppServer, normalizeCodexStructuredContent } from "./codex-transport.js";
 import { activeProfile, recordSample } from "./logic/model-cards.js";
 import { formatLunaReserveNotice, lunaReserveModel, shouldOfferLunaReserve } from "./logic/luna-reserve.js";
@@ -207,6 +207,7 @@ export class ModelClient {
     this.diffusionCoordinator = null;
     this.lastContextBudget = null;
     this.grammarField = grammarFieldFor(this.apiDialect);
+    this.configuredContextWindow = opts.contextWindow ?? null;
     // Usable context window reported by the connected server. Seeded by
     // startup discovery (which already read /v1/models) and refreshed by health().
     this.apiContextWindow = Number.isSafeInteger(opts.apiContextWindow) && opts.apiContextWindow > 0
@@ -454,18 +455,44 @@ export class ModelClient {
     // A held-open chat session can vanish server-side (409 session_unavailable);
     // the retry must then carry the full transcript on a new id, not the delta.
     if (this.chatSessions) request.rebuild = () => this.buildRequest(prompt, requestOptions);
-    if (!request.qwen4Prefix || !requestOptions.qwen4Native.history.size) {
-      return this._executeRequest(request, requestOptions);
-    }
+    if (!request.qwen4Tools) return this._executeRequest(request, requestOptions);
+    const executeNative = async (candidate, options) => {
+      const rendered = await this._checkQwen4Context(candidate, options.signal);
+      const result = await this._executeRequest(candidate, options);
+      const { prefixState, onPrefix } = options.qwen4Native;
+      if (prefixState && onPrefix) {
+        const previous = prefixState.url === candidate.url ? prefixState.tokens : null;
+        const tokens = rendered?.tokens ?? null;
+        let commonPrefixTokens = null;
+        if (previous && tokens) {
+          commonPrefixTokens = 0;
+          const limit = Math.min(previous.length, tokens.length);
+          while (commonPrefixTokens < limit && previous[commonPrefixTokens] === tokens[commonPrefixTokens]) {
+            commonPrefixTokens++;
+          }
+        }
+        prefixState.url = candidate.url;
+        prefixState.tokens = result.truncated ? null : tokens;
+        if (rendered) {
+          onPrefix({
+            inputTokens: rendered.inputTokens,
+            previousInputTokens: previous?.length ?? null,
+            commonPrefixTokens,
+            cacheHitTokens: result.qwen4ReportedCacheHitTokens ?? null,
+          });
+        }
+      }
+      return result;
+    };
     try {
-      return await this._executeRequest(request, requestOptions);
+      return await executeNative(request, requestOptions);
     } catch (error) {
-      if (error.code !== "context_overflow" || requestOptions.signal?.aborted) throw error;
-      // The server rejected the prompt before generating. Retry the same legal
-      // actions without optional past reasoning or historical function menus.
-      requestOptions.qwen4Native.history.clear();
+      const history = requestOptions.qwen4Native.history;
+      if (error.code !== "context_overflow" || requestOptions.signal?.aborted || !history?.size) throw error;
+      // Retry without optional past reasoning or historical function menus.
+      history.clear();
       const compact = { ...requestOptions, qwen4Native: { ...requestOptions.qwen4Native, menu: null } };
-      return this._executeRequest(this.buildRequest(prompt, compact), compact);
+      return executeNative(this.buildRequest(prompt, compact), compact);
     }
   }
 
@@ -496,7 +523,7 @@ export class ModelClient {
     if (this.codex) return this.codexRuntime?.contextWindowFor?.(this.modelName) ?? null;
     // An OpenAI-compatible server states its own window on /v1/models; health()
     // records it there, and startup discovery can supply it without a probe.
-    return this.apiContextWindow ?? (this.diffusionGemma ? 16384 : null);
+    return this.configuredContextWindow ?? this.apiContextWindow ?? (this.diffusionGemma ? 16384 : null);
   }
 
   // A known large window can afford a longer response. Preserve operator
@@ -528,6 +555,39 @@ export class ModelClient {
     this.pendingBackendRelease?.catch(() => {});
     this.diffusionGemma = false;
     this.lastContextBudget = null;
+  }
+
+  async _checkQwen4Context(request, signal) {
+    const window = this.contextWindowTokens;
+    if (!window || this._qwen4ContextUnsupported === this.endpoint) return;
+    const { messages, tools, tool_choice, parallel_tool_calls, chat_template_kwargs, reasoning_effort, max_tokens: outputTokens } = JSON.parse(request.body);
+    const post = async (route, payload) => {
+      const response = await fetch(this.endpoint + route, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(payload),
+        signal: AbortSignal.any([AbortSignal.timeout(5000), ...(signal ? [signal] : [])]),
+      });
+      if (response.status === 404 || response.status === 405 || response.status === 501) {
+        this._qwen4ContextUnsupported = this.endpoint;
+        return null;
+      }
+      if (!response.ok) throw Error(`Qwen4 context preflight ${route} returned HTTP ${response.status}`);
+      return response.json();
+    };
+    const rendered = await post("/apply-template", { messages, tools, tool_choice, parallel_tool_calls, chat_template_kwargs, reasoning_effort, add_generation_prompt: true });
+    if (rendered === null) return;
+    if (typeof rendered.prompt !== "string") throw Error("Qwen4 context preflight returned no rendered prompt");
+    const tokenized = await post("/tokenize", { content: rendered.prompt, add_special: true, parse_special: true });
+    if (tokenized === null) return;
+    const inputTokens = tokenized.count ?? tokenized.tokens?.length;
+    if (!Number.isSafeInteger(inputTokens) || inputTokens < 0) throw Error("Qwen4 context preflight returned no token count");
+    if (inputTokens + outputTokens + 256 > window) {
+      const error = new Error(`Qwen4 context overflow: ${inputTokens} input + ${outputTokens} reply + 256 margin exceeds ${window}`);
+      Object.assign(error, { code: "context_overflow", inputTokens, outputTokens, contextTokens: window });
+      throw error;
+    }
+    return { inputTokens, tokens: Array.isArray(tokenized.tokens) ? tokenized.tokens : null };
   }
 
   async _inspectDiffusionRequest(request, signal) {
@@ -1104,6 +1164,10 @@ export class ModelClient {
           && message?.tool_calls?.length && message.tool_calls.every(call => call.id)) {
         opts.qwen4Native.history.set(request.qwen4Prefix, { action: result.content, message, menu: opts.qwen4Native.menu });
       }
+      if (request.qwen4Tools) {
+        const cacheHit = data.usage?.prompt_tokens_details?.cached_tokens ?? data.timings?.cache_n;
+        if (Number.isSafeInteger(cacheHit) && cacheHit >= 0) result.qwen4ReportedCacheHitTokens = cacheHit;
+      }
       if (request.qwen4Tools && !result.content && !result.stoppedLimit) {
         result.toolCallIssue = qwen4ToolIssue(data, request.qwen4Tools);
       }
@@ -1457,6 +1521,20 @@ export class ModelClient {
     } catch {
       return false;
     }
+  }
+
+  static async resolveLiveCodexModel(value) {
+    const requested = typeof value === "string" ? value.trim() : "";
+    // Exact model IDs keep runs pinned and need no discovery process.
+    if (requested && !/^(?:codex-)?(?:sol|terra|luna|astra)$/i.test(requested)) {
+      return resolveCodexModelAlias(requested);
+    }
+    const probe = new ModelClient({ codex: true });
+    const catalog = await probe.listCodexModels().catch(() => []);
+    const family = (requested || "sol").toLowerCase().replace(/^codex-/, "");
+    const fallback = resolveCodexModelAlias(family);
+    const resolved = resolveCodexModelAlias(family, { catalog });
+    return resolved === family ? fallback : resolved;
   }
 
   async listCodexModels() {

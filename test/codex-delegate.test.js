@@ -46,15 +46,15 @@ test("Codex delegate arguments pin native safety, model, effort, and workspace",
   assert.ok(args.includes("--ephemeral"));
   assert.ok(args.includes("--ignore-user-config"));
   assert.ok(args.includes("workspace-write"));
-  assert.ok(args.includes("gpt-6.1-sol"));
+  assert.ok(args.includes("gpt-6.2-sol"));
   assert.ok(args.includes('model_reasoning_effort="xhigh"'));
   assert.equal(args.at(-1), "fix it");
 });
 
 test("native delegation selects exact Astra without substituting another model or weakening isolation", () => {
-  for (const model of ["astra", "codex-astra", "gpt-6-astra"]) {
+  for (const model of ["astra", "codex-astra", "gpt-6.2-astra"]) {
     const args = buildCodexExecArgs({ model, effort: "medium", workspace: "/tmp/work", task: "fix it" });
-    assert.equal(args[args.indexOf("--model") + 1], "gpt-6-astra");
+    assert.equal(args[args.indexOf("--model") + 1], "gpt-6.2-astra");
     assert.ok(args.includes('model_reasoning_effort="medium"'));
     assert.ok(args.includes("--ignore-user-config"));
     assert.ok(args.includes("workspace-write"));
@@ -128,7 +128,7 @@ test("delegate runs in an external snapshot, verifies, persists evidence, and le
   assert.equal(path.relative(source, observedWorkspace).startsWith(`..${path.sep}`), true);
   assert.equal(fs.existsSync(path.join(source, "answer.js")), false);
   assert.equal(result.artifact.result.pass, true);
-  assert.equal(result.artifact.model, "gpt-5.6-terra");
+  assert.equal(result.artifact.model, "gpt-6.1-terra");
   assert.equal(result.artifact.usage.cachedInputTokens, 750);
   assert.equal(fs.readFileSync(result.artifact.transcript.streamPath, "utf8"), jsonl);
   assert.equal(result.artifact.transcript.eventCount, 6);

@@ -2,7 +2,6 @@ import fs from "node:fs";
 import path from "node:path";
 
 import { parseArgs } from "./cli-args.js";
-import { resolveCodexModelAlias } from "./codex-models.js";
 import { ModelClient } from "./model.js";
 import { fetchModelId } from "./artifact.js";
 import { loadModelPreference } from "./model-preference.js";
@@ -566,11 +565,7 @@ export async function runFactoryCommand(argv, {
     let ownedModel = null;
     try {
       if (selectedModel === undefined) {
-        ownedModel = new ModelClient(args.codex ? {
-          codex: true,
-          model: normalizeCodexModel(args.model),
-          codexEffort: normalizeEffort(args.effort),
-        } : {
+        ownedModel = new ModelClient(args.codex ? await factoryCodexOptions(args) : {
           endpoint: typeof args.endpoint === "string" ? args.endpoint : undefined,
           ...(typeof args.endpoint === "string" ? { apiUrl: null, apiDialect: "llamacpp" } : {}),
           profile: typeof args.profile === "string" ? args.profile : undefined,
@@ -627,11 +622,7 @@ export async function runFactoryCommand(argv, {
     let ownedModel = null;
     try {
       if (selectedModel === undefined) {
-        ownedModel = new ModelClient(args.codex ? {
-          codex: true,
-          model: normalizeCodexModel(args.model),
-          codexEffort: normalizeEffort(args.effort),
-        } : {
+        ownedModel = new ModelClient(args.codex ? await factoryCodexOptions(args) : {
           endpoint: typeof args.endpoint === "string" ? args.endpoint : undefined,
           ...(typeof args.endpoint === "string" ? { apiUrl: null, apiDialect: "llamacpp" } : {}),
           profile: typeof args.profile === "string" ? args.profile : undefined,
@@ -725,11 +716,7 @@ export async function runFactoryCommand(argv, {
         }
       }
       if (selectedModel === undefined && (args.codex || typeof args.endpoint === "string" || typeof args.profile === "string" || typeof args.model === "string")) {
-        ownedModel = new ModelClient(args.codex ? {
-          codex: true,
-          model: normalizeCodexModel(args.model),
-          codexEffort: normalizeEffort(args.effort),
-        } : {
+        ownedModel = new ModelClient(args.codex ? await factoryCodexOptions(args) : {
           endpoint: typeof args.endpoint === "string" ? args.endpoint : undefined,
           ...(typeof args.endpoint === "string" ? { apiUrl: null, apiDialect: "llamacpp" } : {}),
           modelId: typeof args.endpoint === "string" && !args.profile && !process.env.BANTAM_PROFILE
@@ -1046,7 +1033,7 @@ export function resolveFactoryHome({ cwd = process.cwd(), env = process.env, exp
 export function factoryUsage() {
   return `bantam factory engineer <job-id> [--json]
 bantam factory claims [--verify] [--require C0..C6] [--ladder FILE] [--json]
-bantam factory build "<task>" --verify "<command>" [--cell general|keyed-lifecycle] [--think auto|always|off (general cell; default auto)] [--focused-verify "<command>"] [--editable PATH[,PATH...]] [--preserve-tests] [--allow-error-channel-change] [--handoff-file PATH [--handoff-probe CHECK.mjs]] [--public-verify "<command>"] [--codex --model sol|luna --effort LEVEL] [--workspace DIR] [--max-turns N] [--job-id ID] [--factory-home DIR] [--json]
+bantam factory build "<task>" --verify "<command>" [--cell general|keyed-lifecycle] [--think auto|always|off (general cell; default auto)] [--focused-verify "<command>"] [--editable PATH[,PATH...]] [--preserve-tests] [--allow-error-channel-change] [--handoff-file PATH [--handoff-probe CHECK.mjs]] [--public-verify "<command>"] [--codex --model sol|terra|luna|astra|MODEL_ID --effort LEVEL] [--workspace DIR] [--max-turns N] [--job-id ID] [--factory-home DIR] [--json]
 bantam factory settings modeling-worker [off|sculta|sculta-blender]
 bantam factory settings nedo [--root DIR --python EXECUTABLE | off]
 bantam factory settings image-worker [local|codex|off] [--cui-root CUI_DIR] [--comfy-config FILE]
@@ -1127,11 +1114,16 @@ function wait(milliseconds, signal) {
   });
 }
 
-function normalizeCodexModel(value) {
-  const key = typeof value === "string" ? value.trim().toLowerCase() : "sol";
-  if (["sol", "luna", "terra", "astra"].includes(key)) return resolveCodexModelAlias(key);
-  if (/^gpt-[a-z0-9.-]+$/.test(key)) return key;
-  throw new Error(`factory: invalid Codex model ${value}`);
+async function factoryCodexOptions(args) {
+  const key = typeof args.model === "string" ? args.model.trim().toLowerCase() : "sol";
+  const codexEffort = normalizeEffort(args.effort);
+  if (/^gpt-[a-z0-9.-]+$/.test(key)) return { codex: true, model: key, codexEffort };
+
+  const family = key.replace(/^codex-/, "");
+  if (!["sol", "luna", "terra", "astra"].includes(family)) {
+    throw new Error(`factory: invalid Codex model ${args.model}`);
+  }
+  return { codex: true, model: await ModelClient.resolveLiveCodexModel(family), codexEffort };
 }
 
 function normalizeEffort(value) {

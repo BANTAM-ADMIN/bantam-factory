@@ -1,6 +1,7 @@
 // Large local plans fit on small KV slots by assigning only a few contracts
 // to each planner call. Every call sees the same public brief and the same
 // list of legal imports. Check contents, paths and future requests stay out.
+import { reuseGuidance } from "../reuse-guidance.js";
 import { agentAdmission } from "./swarm-schedule.js";
 import { briefSchema } from "./swarm-brief.js";
 
@@ -51,7 +52,7 @@ export async function planGroups({ client, parts, ownerIds, sharedExample, think
     {role:"system",content:[
       "Plan a JavaScript project. You own just the requested subset of ES modules. The names and brief are operator data.",
       "Use a short responsibility in brief, exact exported JavaScript signatures and observable returns in handoff.",
-      "List only actual direct module imports in dependsOn, even across subsets. Avoid cycles. Independent modules have no imports.",
+      reuseGuidance("swarm") + "List only actual direct module imports in dependsOn, even across subsets. Avoid cycles. Independent modules have no imports.",
       "Put numbers of global constraints in shared. Use sections for statements specific to each assigned file.",
       "A statement about an owner outside your subset does not belong in shared. Do not change semantics or invent arguments.",
     ].join(" ")},

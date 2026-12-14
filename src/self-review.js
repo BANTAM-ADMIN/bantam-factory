@@ -6,6 +6,7 @@ import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
 import { writeJsonAtomic, writeTextAtomic } from './atomic-file.js';
+import { reuseGuidance } from './reuse-guidance.js';
 import { ModelClient } from './model.js';
 import { ALL_ACTION_VERBS } from './action-protocol.js';
 import { runAgent } from './agent.js';
@@ -108,7 +109,7 @@ ${units.map(u => `UNIT ${u.id} — ${u.path}:${u.start}-${u.end} — ${u.label}\
 
 ${prior ? `PREVIOUS INSPECTION (retest its findings; do not assume they remain true):\n${JSON.stringify(prior)}\n` : ''}
 The product in this workspace is a frozen copy. Existing product files are read-only. Write any new independent checks and screenshots ONLY inside .inspection/. Do not edit product code or supplied tests, install dependencies, use the network, or weaken a check. Existing dependencies and the project's browser harness may be used. Keep browser checks CPU-only when the supplied harness configures them that way.
-Read the relevant current implementation and the original specification around a slice when needed. Run the actual entrypoints/UI: a button must do its intended work, not merely exist without throwing. For graphics, inspect actual rendered pixels; counters alone cannot establish visibility. Test controls and resets as well as the ordinary path. Use the project's actual manual-clock API for simulation checks; avoid rendering every simulated tick unless rendering is what you are checking. Read diagnostic data shapes before assuming event IDs or timestamps. Check your own fixture assumptions; a failed assertion can mean the fixture is wrong. Reproduce findings on this snapshot, with expected behavior derived from the specification. Preserve working behavior. Do not invent requirements.
+${reuseGuidance('review')}Read the relevant current implementation and the original specification around a slice when needed. Run the actual entrypoints/UI: a button must do its intended work, not merely exist without throwing. For graphics, inspect actual rendered pixels; counters alone cannot establish visibility. Test controls and resets as well as the ordinary path. Use the project's actual manual-clock API for simulation checks; avoid rendering every simulated tick unless rendering is what you are checking. Read diagnostic data shapes before assuming event IDs or timestamps. Check your own fixture assumptions; a failed assertion can mean the fixture is wrong. Reproduce findings on this snapshot, with expected behavior derived from the specification. Preserve working behavior. Do not invent requirements.
 For a large slice, enumerate its obligations and inspect all of them before marking it verified. If any obligation or required visual quality remains untested, report inconclusive or needs-work. A whole-project requirement is not satisfied by one module passing. Honor the original tier gates; do not direct optional later-tier work ahead of its prerequisites.
 Return a respond action whose text is ONLY a JSON object:
 {"units":[{"id":"assigned unit ID","status":"verified|needs-work|inconclusive","summary":"coverage and concrete expected versus actual findings","evidence":[{"turn":0,"quote":"exact excerpt from that tool observation"}]}],"nextTask":"one coherent next implementation/verification milestone supported by the original assignment"}.

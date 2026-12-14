@@ -5,6 +5,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { runFactoryCommand } from '../src/factory-cli.js';
 import { startLocalSwarm } from '../src/factory/swarm-start.js';
+import { enableReuseGuidance } from './helpers/reuse-guidance.js';
 import { briefRouting, scopedRequirements, splitBrief } from '../src/factory/swarm-brief.js';
 import { readSwarmPlan } from '../src/factory/swarm-cell.js';
 import { FactoryStore } from '../src/factory/store.js';
@@ -99,6 +100,7 @@ test('swarm start rejects incompatible options before calling the local model',a
 import { proposeSwarmPlan } from '../src/factory/swarm-cell.js';
 
 test('a wide local plan covers 48 exact ids, keeps checks private and resolves cross-group imports', async t=>{
+  enableReuseGuidance(t);
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'bantam-wide-'));
   t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
   const ids=Array.from({length:48},(_,i)=>'metric-'+String(i).padStart(2,'0'));
@@ -106,6 +108,7 @@ test('a wide local plan covers 48 exact ids, keeps checks private and resolves c
   let active=0, peak=0, calls=0, cycle=false;
   const worker={model:'Qwen4-35B-A3B-Heretic',slots:3,contextTokens:6144,async generate({responseSchema,messages}) {
     assert.equal(responseSchema.name,'plan_group');
+    assert.match(messages[0].content,/built-ins/);
     assert.doesNotMatch(JSON.stringify(messages),/private-|bantam-wide-/);
     const keys=responseSchema.schema.properties.owners.required;
     calls++; peak=Math.max(peak,++active);
@@ -173,6 +176,7 @@ test('direct assignments preserve original per-file lines, common text and indep
     assert.match(w.task,/Shared rule/);
     assert.match(w.task,/alpha\.mjs and beta\.mjs return numbers/);
     assert.match(w.task,/Other rules apply/);
+    assert.doesNotMatch(w.task,/built-ins/);
     assert.doesNotMatch(w.task,/fail-private|release-fixture/);
   }
   assert.equal(JSON.parse(fs.readFileSync(result.plan,'utf8')).routing.parts.join(''),requirements);

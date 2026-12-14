@@ -6,6 +6,7 @@ import path from "node:path";
 import { createHash } from "node:crypto";
 import { runSwarmPair } from "../src/factory/swarm-pair.js";
 import { runFactoryCommand } from "../src/factory-cli.js";
+import { enableReuseGuidance } from "./helpers/reuse-guidance.js";
 
 function fixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "bantam-pair-test-"));
@@ -68,6 +69,7 @@ test("pair runs all four slots, keeps acceptance private, and selects the indepe
 });
 
 test("held pair compares both projects and reworks only the named owner without disclosing private checks", async t => {
+  enableReuseGuidance(t);
   const fx = fixture(t);
   const plan = JSON.parse(fs.readFileSync(fx.file));
   plan.modules[2].dependsOn = ["alpha", "beta"];
@@ -75,9 +77,13 @@ test("held pair compares both projects and reworks only the named owner without 
   const worker = { model: "test", slots: 2, generate: async request => {
     const prompt = JSON.stringify(request.messages);
     assert.doesNotMatch(prompt, /private (release|acceptance) sentinel/);
+    if (request.responseSchema?.name !== "peer_review") assert.doesNotMatch(prompt, /style alone/);
     if (request.responseSchema?.name === "project_sources") return stop(Object.fromEntries(fx.ids.map(id => [id, code(2)])));
     if (request.responseSchema?.name === "peer_review") {
       assert.ok(prompt.includes(code(0)) && prompt.includes(code(2)));
+      assert.match(request.messages[0].content, /callers.*public contract/);
+      assert.match(request.messages[0].content, /arguments, units, returns and errors/);
+      assert.match(request.messages[0].content, /first wrong result/);
       assert.deepEqual(request.responseSchema.schema.properties.entry.enum, ["gamma"]);
       return stop({ entry: "gamma", owner: "alpha", test: "assert unit value", expected: "alpha is one. " + "文".repeat(1600), correction: "Use the unit value for alpha" });
     }

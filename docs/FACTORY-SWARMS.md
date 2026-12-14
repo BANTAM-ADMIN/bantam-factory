@@ -71,6 +71,33 @@ printf '%s\n' 'Exercise a repeated request after the caller changes the first re
 
 ## Plan a new job or direct a web project
 
+By default, the planner looks for permitted built-ins and existing exports before
+adding code. It checks how callers use arguments, results and failure cases.
+This also applies to repository plans and replans. Peer review and self-review
+look for a concrete failure and the smallest complete fix. For example, if
+the contract says `record(receipt)`, a caller cannot assume that
+`record(id, receipt)` works or that the method returns the receipt.
+
+Set `BANTAM_REUSE_FIRST=0` for one command to restore the previous prompts.
+Use `BANTAM_REUSE_FIRST=1` to enable the guidance explicitly. The switch
+does not change saved plans, module writer instructions, scheduling, code
+reuse from previous builds or verification gates. A plan generated with the
+guidance can change the brief that a writer receives.
+
+Two failures in the supplied examples motivated this guidance. In the box
+office, passing an ID as the first argument of `journal.record` broke receipt
+replay. In copydesk, counting UTF-16 units in one module and code points in
+another broke edits after an emoji. In two local trials of the three example
+briefs with three seed offsets, each setting passed 17 of 18 builds. The
+guided peer reviewer repaired the Unicode case on replay. Both reviewers
+missed the empty booking name and declined booking cases. This small
+comparison gives no evidence of a higher overall build pass rate.
+
+To compare prompts yourself, run the following plan command once per
+setting, save each plan separately and run both against the same operator
+checks. Changing the switch only when running a saved plan skips the
+planner comparison.
+
 For a new module swarm, give the planner the public behavior, name the exported functions and specify what callers should observe across files. The example writes a proposed plan. Review its interfaces and supply the test files it names before building. To use existing checks, put `<owner>.check.mjs` for each owner and `release.check.mjs` in a dedicated directory and pass `--checks-dir` with its path. [Plans, shared examples and owner reuse](FACTORY-GETTING-STARTED.md#build-several-javascript-modules-in-parallel)
 
 ```sh

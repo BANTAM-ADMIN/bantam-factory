@@ -7,6 +7,7 @@ import { parse } from "acorn";
 import { base, recursive, simple as walk } from "acorn-walk";
 import { writeTextAtomic } from "../atomic-file.js";
 import { nodeTestAssertionFrames } from "../failed-assertion-site.js";
+import { reuseGuidance } from "../reuse-guidance.js";
 import { summarizeSwarmExports } from "./swarm-peer-exports.js";
 import { MODEL_PROFILES, resolveProfile } from "../profiles.js";
 import { parseTestFailures } from "../logic/test-focus.js";
@@ -442,7 +443,7 @@ export async function proposeSwarmPlan({ task, sharedExample = null, referenceMo
       "For shared state, name the owner of each required transition, including failure, retry and out-of-order completion where applicable. When work can outlive the current value for a key, carry the original request object or its completion callback through each interface. Specify separately who delivers the result to the original caller and who may change the currently stored value.",
       ownerIds ? "The operator supplies the executable checks. Plan the responsibilities, public interfaces and dependencies for these required owner ids: " + ownerIds.join(", ") + "."
         : "Write handoffExample as a short executable JavaScript test body. The api binding is this module’s actual ES module namespace; assert is node:assert/strict. Define every input fixture inside its example, including sample data for injected dependencies. Exercise the exports, await asynchronous results, and assert an observable value. Trace each callback argument to its input or captured value and check the callback payload in order. If instances must be independent, interleave two of them in the owning example.",
-      "Use real dependencies through exported methods. dependsOn lists only module ids directly imported, with no cycles. "
+      reuseGuidance("swarm") + "Use real dependencies through exported methods. dependsOn lists only module ids directly imported, with no cycles. "
         + (ownerIds ? "" : "Give one concrete input, sequence and expected output shared by every owner. ")
         + "Preserve all required behavior and keep independent acceptance tests outside the plan.",
       ...(publicReview !== undefined ? ["Use the public product review as evidence and creative guidance within the requirements. Write sharedDirection as a short original, concrete direction for the finished product. Put actionable responsibilities in each owner's brief, including what someone should see, do or understand on first use, what feedback follows their actions, how the experience develops, and how visuals and voice fit together where relevant."] : []),

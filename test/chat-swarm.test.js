@@ -17,6 +17,10 @@ test("a small related edit and its tests stay together unless the operator wants
   const choose = request => chatSwarmTools({ info, request, workerLimit: 4 });
   assert.equal(choose(task).swarmDispatch, undefined);
   assert.equal(choose(task).modelSlotCapacity, info.slots);
+  const multi = "Check each unit in one.js, two.js, three.js and four.js.";
+  assert.equal(choose(multi).swarmQueueFirst, true);
+  assert.equal(choose("Work alone. " + multi).swarmQueueFirst, false);
+  assert.equal(choose(task + " Also fix runner.ts.").swarmQueueFirst, false);
   for (const request of ["Use two workers. " + task, "Split this. " + task, "In parallel, " + task,
     task + " Also fix runner.ts.", "Review reader.ts and types.ts for errors.", "Find tests and fix the regression."])
     assert.equal(typeof choose(request).swarmDispatch, "function");

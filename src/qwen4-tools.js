@@ -80,7 +80,7 @@ export function qwen4ToolMessages(prompt, allowed) {
   return qwen4ToolConversation(prompt, allowed).messages;
 }
 
-export function qwen4ToolConversation(prompt, allowed, history, menu, sharedMenu = false) {
+export function qwen4ToolConversation(prompt, allowed, history, menu, sharedMenu = false, fileMode = null) {
   const rendered = decomposeRenderedPrompt(prompt);
   if (!rendered) throw new Error('Qwen4 native tools require a structured Bantam prompt');
   const messages = [];
@@ -137,15 +137,20 @@ export function qwen4ToolConversation(prompt, allowed, history, menu, sharedMenu
   }
   if (menu) appendMenu(menu);
   else if (allowed) {
-    const rule = qwen4SelectionRule(allowed);
+    const rule = qwen4SelectionRule(allowed, fileMode);
     if (messages[0]?.role === 'system') messages[0].content += "\n\n" + rule;
     else messages.unshift({role:'system', content:rule});
   }
   return { messages, prefix: digest?.digest('hex') };
 }
 
-function qwen4SelectionRule(allowed) {
+function qwen4SelectionRule(allowed, fileMode) {
   const instructions = ["Select one top-level function per turn, then wait for its observation."];
+  if (fileMode && allowed.includes("parallel_files")) {
+    return "Use parallel_files now in " + fileMode + " mode for all independent targets (up to 16). "
+      + "This reads each target and its tests concurrently before any edit. Set reference once to the shared check file "
+      + "or matching test directory shown in the workspace, when available. Workers already have the original request.";
+  }
   const reads = actionDefinitionsInGroup('readOnly').map(d => d.verb).filter(verb => allowed.includes(verb));
   if (allowed.includes('parallel_files'))
     instructions.push(allowed.includes('apply_drafts')
@@ -156,27 +161,29 @@ function qwen4SelectionRule(allowed) {
   else if (allowed.includes('inspect') && reads.length)
     instructions.push("For independent reads, call inspect once with ops drawn from: " + reads.join(", ") + ".");
   if (allowed.includes('query')) instructions.push("Call query on its own turn.");
-  if (allowed.includes('apply_drafts')) instructions.push("Check proposals and use apply_drafts with the accepted numbers. Use none if all are unsuitable.");
+  if (allowed.includes('parallel_files') && allowed.includes('shell'))
+    instructions.push("Run the requested check directly in the workspace. Omit cd.");
+  if (allowed.includes('apply_drafts')) instructions.push("Check proposals and use apply_drafts with at most eight accepted IDs per call. Use none if all are unsuitable.");
   else if (allowed.includes('write_batch')) instructions.push("Use one write_batch call to create several files.");
   return instructions.join(" ");
 }
 
 // Use the server's own formatting and confirm that it can suppress the early
 // copy. Other OpenAI-compatible servers continue receiving ordinary native tools.
-export async function qwen4TurnMenu(endpoint, verbs, cache, lean = false, focusJs = false, append = false) {
+export async function qwen4TurnMenu(endpoint, verbs, cache, lean = false, focusJs = false, append = false, fileMode = null) {
   if (cache.unsupported) return null;
-  const key = JSON.stringify([endpoint, verbs, lean, focusJs, append]);
+  const key = JSON.stringify([endpoint, verbs, lean, focusJs, append, fileMode]);
   if (cache.has(key)) return cache.get(key);
   cache.pending ??= new Map();
   if (cache.pending.has(key)) return cache.pending.get(key);
-  const request = renderMenu(endpoint, verbs, cache, key, lean, focusJs, append);
+  const request = renderMenu(endpoint, verbs, cache, key, lean, focusJs, append, fileMode);
   cache.pending.set(key, request);
   try { return await request; }
   finally { cache.pending.delete(key); }
 }
 
-async function renderMenu(endpoint, verbs, cache, key, lean, focusJs, append) {
-  const payload = { messages: [{role: 'user', content: 'OK'}], tools: qwen4Tools(verbs, lean, focusJs, append) };
+async function renderMenu(endpoint, verbs, cache, key, lean, focusJs, append, fileMode) {
+  const payload = { messages: [{role: 'user', content: 'OK'}], tools: qwen4Tools(verbs, lean, focusJs, append, fileMode) };
   async function render(kwargs) {
     const response = await fetch(endpoint + '/apply-template', {method: 'POST',
       headers: {'Content-Type': 'application/json'}, signal: AbortSignal.timeout(1500),
@@ -191,7 +198,7 @@ async function renderMenu(endpoint, verbs, cache, key, lean, focusJs, append) {
       cache.unsupported = true;
       return null;
     }
-    const menu = match[1] + '\n\nThis is the current function list. ' + qwen4SelectionRule(verbs);
+    const menu = match[1] + '\n\nThis is the current function list. ' + qwen4SelectionRule(verbs, fileMode);
     cache.set(key, menu);
     return menu;
   } catch {
@@ -200,7 +207,7 @@ async function renderMenu(endpoint, verbs, cache, key, lean, focusJs, append) {
   }
 }
 
-export function qwen4Tools(allowed, lean = false, focusJs = false, append = false) {
+export function qwen4Tools(allowed, lean = false, focusJs = false, append = false, fileMode = null) {
   if (append) return !focusJs && allowed.includes('replace') ? [{ type: 'function', function: {
     name: 'append_javascript',
     description: 'Add JavaScript to the end of your assigned module. Supply only the additional code for the new request. Keep existing definitions in place. The supervisor checks the combined file.',
@@ -219,7 +226,12 @@ export function qwen4Tools(allowed, lean = false, focusJs = false, append = fals
     // A correction bundle is optional and only useful during repair. Keep
     // the original schema for recovery, including nested assertion evidence.
     const fields = lean ? definition.fields.filter(f => !(f.key === 'repair' && f.optional)) : definition.fields;
-    return { type: 'function', function: { name: verb, description: definition.prompt.help.trim(), parameters: parameters(fields, verb, allowed) } };
+    const schema = parameters(fields, verb, allowed);
+    if (fileMode && verb === "parallel_files") schema.properties.mode = { type: "string", enum: [fileMode] };
+    const description = fileMode && verb === "read_file"
+      ? "Read a shared contract only if needed to identify the assignments. Use parallel_files for the targets and their tests."
+      : definition.prompt.help.trim();
+    return { type: 'function', function: { name: verb, description, parameters: schema } };
   });
 }
 

@@ -127,17 +127,20 @@ function assignWorkers(tasks, limit) {
   });
 }
 
+function namedFiles(request) {
+  if (typeof request !== "string" || request.length > 8000) return 0;
+  return new Set(request.match(/[\w./-]*[\w-]\.[a-z][a-z\d]{0,9}\b/gi)).size;
+}
+
 // A short change and the tests that define its behaviour share a contract.
-// Paying another model to infer that contract independently can cost more
-// than the edit, especially when it invents different edge-case behaviour.
 // An explicit request for parallelism takes precedence over this heuristic.
 function smallRelatedEdit(request) {
   if (typeof request !== "string" || request.length > 640 ||
       /\b(?:agents?|workers?|swarm|team|parallel\w*|delegate\w*|independent\w*|concurrent\w*|separate\w*|pair|quad|split)\b/i.test(request) ||
       !/\b(?:fix|change|edit|upgrade|adjust|update|add|modify|make|implement|write|refactor)\b/i.test(request) ||
       !/\b(?:small|minor|simple|tiny|trivial|tests?|testing|coverage)\b/i.test(request)) return false;
-  const paths = new Set(request.match(/[\w./-]*[\w-]\.[a-z][a-z\d]{0,9}\b/gi));
-  return paths.size > 0 && paths.size <= 3 && classifyTaskIntent(request) === "implementation";
+  const count = namedFiles(request);
+  return count > 0 && count <= 3 && classifyTaskIntent(request) === "implementation";
 }
 
 // Created afresh for each user request. No task, draft or report is appended to
@@ -192,6 +195,9 @@ export function chatSwarmTools({
   }
   return {
     ...common,
+    // A routing hint only. Never infer read or write targets from prose.
+    swarmQueueFirst: namedFiles(request) >= 4 && /\b(?:each|independent\w*|per file|parallel\w*|workers)\b/i.test(request)
+      && !/\b(?:alone|solo|sequential\w*|without workers|no workers)\b/i.test(request),
     swarmFiles: fileTeam({ request, info, signal, parallel }),
     async swarmDispatch(tasks) {
       signal?.throwIfAborted();

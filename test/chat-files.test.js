@@ -33,11 +33,10 @@ function rig(t, { submit, signal, allowDrafts = true, width = 2, options } = {})
         },
         usageTotals: {},
         async complete(prompt, opts) {
-          const verbs = opts.qwen4Native?.verbs ?? ["write_file"];
-          if (verbs.includes("write_file")) {
-            assert.match(opts.grammar, /write_file/);
-            assert.doesNotMatch(opts.grammar, /shell/);
-          }
+          const verbs = ["replace", "respond", "write_file"].filter(v => opts.grammar.includes(v));
+          assert.ok(verbs.length);
+          assert.doesNotMatch(opts.grammar, /shell|delegate|parallel_files/);
+          assert.ok(opts.streamToStop);
           const { messages } = qwen4ToolConversation(prompt, verbs);
           const input = JSON.parse(messages.find(m => m.role === "user").content);
           entered.push(input);
@@ -73,15 +72,21 @@ test("parallel file tools are gated, use ordinary path translation and preserve 
   const schema = tools[0].function.parameters.properties.files;
   assert.ok(schema.items.properties.path);
   assert.equal(schema.maxItems, 16);
+  for (const mode of ["draft", "review"]) {
+    const focus = qwen4Tools(["parallel_files", "inspect", "read_file"], false, false, false, mode);
+    assert.deepEqual(focus[0].function.parameters.properties.mode.enum, [mode]);
+    assert.ok(focus.some(t => t.function.name === "inspect"));
+  }
+  assert.equal(tools[0].function.parameters.properties.mode.enum, undefined);
   for (const verb of verbs) assert.ok(ADVISORY_EXCLUDED_ACTIONS.includes(verb));
   const files = [{ path: "src/a.js", reference: "test/a.js" }, { path: "b.js" }];
   const payload = { choices: [{ message: { tool_calls: [{ function: {
-    name: "parallel_files", arguments: JSON.stringify({ mode: "draft", files }),
+    name: "parallel_files", arguments: JSON.stringify({ mode: "draft", files, reference: "test" }),
   } }] } }] };
   const raw = qwen4ToolAction(payload, verbs);
   const result = parseAction(raw);
   assert.deepEqual(result.action, {
-    a: "parallel_files", mode: "draft", files: [{ p: "src/a.js", reference: "test/a.js" }, { p: "b.js" }],
+    a: "parallel_files", mode: "draft", files: [{ p: "src/a.js", reference: "test/a.js" }, { p: "b.js" }], reference: "test",
   });
   assert.equal(fullObservation(result.action), true);
   assert.equal(qwen4ToolAction(payload, ["inspect", "respond"]), "");
@@ -267,6 +272,19 @@ test("declining proposals keeps the workspace empty, and raw IDs cannot bypass t
   assert.match(declined.observation, /declined/);
   assert.throws(() => h.select("1"), /current draft/);
   assert.deepEqual(fs.readdirSync(h.workspace), []);
+});
+
+test("a shared reference supports overrides and is validated before dispatch", async t => {
+  const h = rig(t);
+  h.put("all.mjs", "// common");
+  h.put("one.mjs", "// specific");
+  const run = reference => h.exec.execute({ a: "parallel_files", mode: "draft",
+    files: [{ p: "a.mjs" }, { p: "b.mjs", reference: "one.mjs" }], reference });
+  assert.match((await run("../all.mjs")).observation, /relative/);
+  assert.equal(h.entered.length, 0);
+  await run("all.mjs");
+  assert.match(h.entered.find(v => v.assignedPath === "a.mjs").reference, /common/);
+  assert.match(h.entered.find(v => v.assignedPath === "b.mjs").reference, /specific/);
 });
 
 test("a directory reference supplies just the matching test, and ambiguous matches stay out of prompts", async t => {

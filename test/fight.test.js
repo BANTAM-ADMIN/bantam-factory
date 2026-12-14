@@ -77,21 +77,32 @@ test("a live fight with stub arms streams lines, records artifacts, and ends", a
 test("local corners fight one at a time; cloud corners overlap", async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "fight-s-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const mk = (pool, ms) => ({ corner: "x", sub: "stub", color: "#fff", pool,
-    cmd: () => ({ exe: "bash", args: ["-c", `echo start $(date +%s%3N); sleep ${ms / 1000}; echo end $(date +%s%3N)`] }) });
-  ARMS["l1"] = mk("local", 300); ARMS["l2"] = mk("local", 300);
-  ARMS["c1"] = mk("cloud", 300); ARMS["c2"] = mk("cloud", 300);
+  // The cloud children must both start before either can leave. The timeout
+  // only bounds a broken scheduler. No ordering depends on wall-clock time.
+  const meet = `
+    : > "$1"
+    until [[ -f "$2" ]]; do
+      (( SECONDS < 10 )) || exit 1
+      sleep 0.02
+    done`;
+  const mk = (name, peer) => ({ corner: "x", sub: "stub", color: "#fff", pool: peer ? "cloud" : "local",
+    cmd: () => ({ exe: "bash", args: peer
+      ? ["-c", meet, "meet", path.join(dir, name + ".ready"), path.join(dir, peer + ".ready")]
+      : ["-c", "exit 0"] }) });
+  ARMS.l1 = mk("l1"); ARMS.l2 = mk("l2");
+  ARMS.c1 = mk("c1", "c2"); ARMS.c2 = mk("c2", "c1");
   t.after(() => { for (const k of ["l1", "l2", "c1", "c2"]) delete ARMS[k]; });
-  const spans = {};
-  const f = startFight({ task: "t", arms: ["l1", "l2", "c1", "c2"], dir, port: 18462, narrate: false, onEvent: (e) => {
-    if (e.kind === "line" && /^(start|end) \d+$/.test(e.text)) {
-      const [w, ts] = e.text.split(" ");
-      (spans[e.arm] ??= {})[w] = Number(ts);
-    }
+  const locals = [];
+  const f = startFight({ task: "t", arms: ["l1", "l2", "c1", "c2"], dir, port: 0, narrate: false, onEvent: (e) => {
+    if (e.arm !== "l1" && e.arm !== "l2") return;
+    if (e.kind === "status" && !e.queued) locals.push(e.arm + " start");
+    if (e.kind === "done") locals.push(e.arm + " end");
   } });
-  await f.done; f.stop();
-  assert.ok(spans.l2.start >= spans.l1.end - 50, "l2 enters the ring only after l1 leaves");
-  assert.ok(spans.c2.start < spans.c1.end, "cloud corners overlap");
+  t.after(() => f.stop());
+  const post = await f.done;
+  assert.deepEqual(locals, ["l1 start", "l1 end", "l2 start", "l2 end"]);
+  assert.deepEqual(post.corners.map(c => c.arm).sort(), ["c1", "c2", "l1", "l2"]);
+  for (const c of post.corners) assert.equal(c.exitCode, 0, c.arm + " failed to finish successfully");
 });
 
 test("the fight brief carries the conversation and the same bytes for all", async () => {

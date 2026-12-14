@@ -46,8 +46,21 @@ export function usageFromResponse(data, { provider = "local", model = "local" } 
     ?? data?.tokens_cached;
   const cacheHitTokens = Math.min(inputTokens, nonnegativeInt(reportedHit ?? 0));
   const reportedMiss = raw.prompt_cache_miss_tokens;
+  // Local OpenAI chat reports the whole prompt and a measured reused
+  // prefix. Legacy /completion may only report the evaluated portion or
+  // the population of a slot. Neither is a denominator for a hit rate.
+  const measuredPrefix = raw.prompt_cache_hit_tokens ?? raw.prompt_tokens_details?.cached_tokens
+    ?? data?.timings?.cache_n;
+  const localChat = provider === "local" && Number.isSafeInteger(raw.prompt_tokens)
+    && Number.isSafeInteger(measuredPrefix) && measuredPrefix >= 0 && measuredPrefix <= inputTokens;
+  // Long chats can also issue /completion requests without an OpenAI usage
+  // object. Accept their measured fresh count only when the timing split
+  // reconciles with the request total. Slot population is never a split.
+  const fresh = data?.timings?.prompt_n, reused = data?.timings?.cache_n;
+  const measuredSplit = provider === "local" && Number.isSafeInteger(fresh) && fresh >= 0
+    && Number.isSafeInteger(reused) && reused >= 0 && reused === cacheHitTokens && fresh + reused === inputTokens;
   const cacheMissTokens = nonnegativeInt(
-    reportedMiss ?? (provider === "deepseek" ? Math.max(0, inputTokens - cacheHitTokens) : 0),
+    reportedMiss ?? (provider === "deepseek" || localChat || measuredSplit ? Math.max(0, inputTokens - cacheHitTokens) : 0),
   );
   const reasoningTokens = nonnegativeInt(raw.completion_tokens_details?.reasoning_tokens ?? 0);
   const totalTokens = nonnegativeInt(raw.total_tokens ?? (inputTokens + outputTokens));

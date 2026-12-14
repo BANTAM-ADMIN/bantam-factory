@@ -5,6 +5,7 @@
 // hooks, clean filters, and the user's staging area never run or change.
 
 import fs from "node:fs";
+import { stage } from "./workflow-profile.js";
 import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
@@ -52,20 +53,52 @@ export class WorkspaceStore {
     const temp = fs.mkdtempSync(path.join(os.tmpdir(), "bantam-index-"));
     const index = path.join(temp, "index");
     try {
-      gitStore(this.gitDir, ["read-tree", "--empty"], { index });
       const entries = [];
+      const filesToHash = [];
+      // ls-files also returns tracked names below a directory that was
+      // deleted or replaced. Never descend through a replacement symlink
+      // while collecting those old index entries.
+      const directories = new Map([[base,true]]);
+      const directoryIsLocal = dir => {
+        if (directories.has(dir)) return directories.get(dir);
+        const parent = path.dirname(dir);
+        const ok = parent !== dir && directoryIsLocal(parent)
+          && fs.lstatSync(dir, {throwIfNoEntry:false})?.isDirectory() === true;
+        directories.set(dir,ok);
+        return ok;
+      };
+      let argumentBytes = 0;
+      const flush = () => {
+        if (!filesToHash.length) return;
+        // Pass literal paths as arguments. A newline in a name cannot start
+        // another record. --no-filters preserves raw file bytes, including
+        // CRLF, regardless of the source repository's attributes.
+        const oids = gitStore(this.gitDir, ["hash-object", "-w", "--no-filters", "--",
+          ...filesToHash.map(entry => entry.full)]).trim().split("\n");
+        if (oids.length !== filesToHash.length) throw Error("incomplete git hash-object batch");
+        filesToHash.forEach(({ rel, mode }, i) => entries.push(`${mode} ${oids[i]}\t${rel}\0`));
+        filesToHash.length = 0;
+        argumentBytes = 0;
+      };
       for (const rel of files) {
         const full = safeJoin(base, rel);
+        if (!directoryIsLocal(path.dirname(full))) continue;
         let stat;
         try { stat = fs.lstatSync(full); } catch { continue; }
         if (!stat.isFile() && !stat.isSymbolicLink()) continue;
-        const bytes = stat.isSymbolicLink()
-          ? Buffer.from(fs.readlinkSync(full), "utf8")
-          : fs.readFileSync(full);
-        const oid = gitStore(this.gitDir, ["hash-object", "-w", "--stdin"], { input: bytes }).trim();
-        const mode = stat.isSymbolicLink() ? "120000" : ((stat.mode & 0o111) ? "100755" : "100644");
-        entries.push(`${mode} ${oid}\t${rel}\0`);
+        if (stat.isSymbolicLink()) {
+          flush();
+          const input = Buffer.from(fs.readlinkSync(full), "utf8");
+          const oid = gitStore(this.gitDir, ["hash-object", "-w", "--stdin"], { input }).trim();
+          entries.push(`120000 ${oid}\t${rel}\0`);
+          continue;
+        }
+        const length = Buffer.byteLength(full) + 1;
+        if (filesToHash.length >= 256 || argumentBytes + length > 24 * 1024) flush();
+        filesToHash.push({ full, rel, mode: (stat.mode & 0o111) ? "100755" : "100644" });
+        argumentBytes += length;
       }
+      flush();
       if (entries.length) {
         gitStore(this.gitDir, ["update-index", "-z", "--index-info"], {
           index,
@@ -98,23 +131,45 @@ export class WorkspaceStore {
     }
     const tree = this.treeOf(commit);
     fs.mkdirSync(target, { recursive: true });
-    const raw = gitStore(this.gitDir, ["ls-tree", "-r", "-z", String(commit)], { encoding: "buffer" });
+    const raw = gitStore(this.gitDir, ["ls-tree", "-lr", "-z", tree], { encoding: "buffer" });
+    let batch = [], batchSize = 0;
+    const flush = () => {
+      if (!batch.length) return;
+      const input = Buffer.from(batch.map(e => e.oid + "\n").join(""));
+      const records = gitStore(this.gitDir, ["cat-file", "--batch"], { input, encoding: "buffer" });
+      let offset = 0;
+      for (const { mode, oid, full, size } of batch) {
+        const newline = records.indexOf(10, offset);
+        if (newline < 0 || records.toString("ascii", offset, newline) !== `${oid} blob ${size}`)
+          throw Error("unexpected git cat-file batch header");
+        const end = newline + 1 + size;
+        if (records[end] !== 10) throw Error("truncated git cat-file batch");
+        writeEntry(full, mode, records.subarray(newline + 1, end));
+        offset = end + 1;
+      }
+      if (offset !== records.length) throw Error("extra git cat-file batch output");
+      batch = [];
+      batchSize = 0;
+    };
     for (const record of splitNul(raw)) {
       const tab = record.indexOf(0x09);
       if (tab === -1) throw new Error("invalid git tree record");
       const header = record.subarray(0, tab).toString("utf8");
       const rel = record.subarray(tab + 1).toString("utf8");
-      const [mode, type, oid] = header.split(" ");
+      const [mode, type, oid, length] = header.trim().split(/ +/);
       if (type !== "blob") continue;
+      const size = Number(length);
+      if (!Number.isSafeInteger(size) || size < 0) throw Error("invalid git blob size");
       const full = safeJoin(target, rel);
-      fs.mkdirSync(path.dirname(full), { recursive: true });
-      const bytes = gitStore(this.gitDir, ["cat-file", "blob", oid], { encoding: "buffer" });
-      if (mode === "120000") fs.symlinkSync(bytes.toString("utf8"), full);
-      else {
-        fs.writeFileSync(full, bytes, { mode: mode === "100755" ? 0o755 : 0o644 });
-        fs.chmodSync(full, mode === "100755" ? 0o755 : 0o644);
+      if (batch.length >= 256 || batchSize + size > 16 * 1024 * 1024) flush();
+      if (size > 16 * 1024 * 1024) {
+        writeEntry(full, mode, gitStore(this.gitDir, ["cat-file", "blob", oid], { encoding: "buffer" }));
+      } else {
+        batch.push({ full, mode, size, oid });
+        batchSize += size;
       }
     }
+    flush();
     return { commit: String(commit), tree, destination: target };
   }
 
@@ -142,6 +197,16 @@ export class WorkspaceStore {
     } catch {
       return false;
     }
+  }
+}
+
+function writeEntry(full, mode, bytes) {
+  fs.mkdirSync(path.dirname(full), { recursive: true });
+  if (mode === "120000") fs.symlinkSync(bytes.toString("utf8"), full);
+  else {
+    const permissions = mode === "100755" ? 0o755 : 0o644;
+    fs.writeFileSync(full, bytes, { mode: permissions, flag: "wx" });
+    fs.chmodSync(full, permissions);
   }
 }
 
@@ -197,9 +262,7 @@ function listWithExternalIndex(root, gitDir, baselineCommit, excluded) {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), "bantam-list-index-"));
   const index = path.join(temp, "index");
   try {
-    gitStore(gitDir, baselineCommit
-      ? ["read-tree", String(baselineCommit)]
-      : ["read-tree", "--empty"], { index });
+    if (baselineCommit) gitStore(gitDir, ["read-tree", String(baselineCommit)], { index });
     const raw = git([
       `--git-dir=${gitDir}`,
       `--work-tree=${root}`,
@@ -307,11 +370,11 @@ function gitStore(gitDir, args, options = {}) {
 }
 
 function git(args, { input = undefined, encoding = "utf8", env = process.env } = {}) {
-  return execFileSync("git", args, {
+  return stage("workspace.git", () => execFileSync("git", args, {
     input,
     encoding,
     env,
     maxBuffer: 128 * 1024 * 1024,
     stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
-  });
+  }));
 }

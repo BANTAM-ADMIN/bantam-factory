@@ -7,6 +7,8 @@
 // grammar-constrained (self-contained GBNF here, no change to the action grammar)
 // and advisory — the hidden verifier still has the final word.
 
+import { reuseGuidance } from "./reuse-guidance.js";
+
 // GBNF constraining the planning call to one well-formed plan object.
 export const PLAN_GRAMMAR = String.raw`
 root    ::= ws "{" ws "\"goal\"" ws ":" ws string ws "," ws "\"steps\"" ws ":" ws strarray ws "}" ws
@@ -27,7 +29,7 @@ TASK: ${task}
 WORKSPACE:
 ${env}
 
-Author a SHORT plan: a one-line goal and 3-6 concrete ordered steps. Investigate
+${reuseGuidance("plan")}Author a SHORT plan: a one-line goal and 3-6 concrete ordered steps. Investigate
 before editing; end with running the tests/verification before finishing. Keep each
 step to one imperative line. Output one JSON object: {"goal": "...", "steps": ["...", ...]}.`;
 
@@ -81,7 +83,7 @@ ${currentPlan.steps.map((s, i) => `${i + 1}. ${s}`).join("\n")}
 RECENT ACTIONS AND RESULTS:
 ${recent}
 
-Reflect on what is going wrong and produce a REVISED plan (one-line goal + 3-6 concrete steps) that gets unstuck. Output one JSON object: {"goal": "...", "steps": ["...", ...]}.`;
+${reuseGuidance("plan")}Reflect on what is going wrong and produce a REVISED plan (one-line goal + 3-6 concrete steps) that gets unstuck. Output one JSON object: {"goal": "...", "steps": ["...", ...]}.`;
 
   let out;
   try {

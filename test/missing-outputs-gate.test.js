@@ -211,3 +211,16 @@ test("resume authorship never credits a symlink as the recorded regular-file out
     workspaceCoherence: { fingerprints: { "result.js": `file:${stat.mode}:${stat.size}:${crypto.createHash("sha256").update(content).digest("hex")}` } } };
   assert.match(missingOutputsObjection([turn], 0, { workspace, task: "Write result.js", runStartedAt: Date.now() }), /untouched/);
 });
+
+test("JavaScript logical OR is not evidence of a file feeding a shell pipeline", () => {
+  for (const key of ["spans","requests","events"]) {
+    const field = "profile." + key;
+    for(const suffix of [" || []", "||[]"]) {
+      const example = "Public interface: export function measure(profile) { const data = " + field + suffix + "; return data.length; }";
+      assert.deepEqual(requiredOutputPaths(example),[]);
+    }
+  }
+  assert.deepEqual(requiredOutputPaths("Produce data.frob then use data.frob | validate."),["data.frob"]);
+  assert.deepEqual(requiredOutputPaths("Produce data.frob then use cat data.frob || exit 1."),["data.frob"]);
+  assert.deepEqual(requiredOutputPaths("Save report.txt or exit."),["report.txt"]);
+});

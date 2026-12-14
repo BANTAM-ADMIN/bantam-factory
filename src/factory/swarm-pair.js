@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { randomUUID } from "node:crypto";
+import { reuseGuidance } from "../reuse-guidance.js";
 import { writeTextAtomic } from "../atomic-file.js";
 import { checkSources, localSwarmWorker, readSwarmPlan, runFactorySwarm, swarmDependencies } from "./swarm-cell.js";
 import { readSwarmAcceptanceTest, readSwarmCandidate, reconcileSwarmCandidates } from "./swarm-reconcile.js";
@@ -130,7 +131,7 @@ async function requestPeerReview({ plan, teamDir, soloDir, checks, worker, maxTo
   const startingPoints = failures.length ? failures : ids.filter(id => !dependencies.has(id));
   const gates = side => ({ failedOwners: failedOwners(side), integration: side.release?.status, acceptance: side.acceptance?.status });
   const messages = [
-    { role: "system", content: "Trace the public behavior that can fail across these implementations. If individual checks pass, exercise an end-to-end interaction through the indicated entry points. Use only stated APIs and outcomes. Select an entry module for an executable Node ES module test, and separately select the team owner responsible. Import the entry by its relative .mjs filename. Supply input setup, await asynchronous results, and assert the expected observable output with node:assert/strict. Do not infer private fields, counters or timing guarantees. Write one short test and one sentence each for the expected result and correction. The verifier will run the test against both projects." },
+    { role: "system", content: reuseGuidance("review") + "Trace the public behavior that can fail across these implementations. If individual checks pass, exercise an end-to-end interaction through the indicated entry points. Use only stated APIs and outcomes. Select an entry module for an executable Node ES module test, and separately select the team owner responsible. Import the entry by its relative .mjs filename. Supply input setup, await asynchronous results, and assert the expected observable output with node:assert/strict. Do not infer private fields, counters or timing guarantees. Write one short test and one sentence each for the expected result and correction. The verifier will run the test against both projects." },
     { role: "user", content: JSON.stringify({ assignment: publicAssignment(plan), startingPoints,
       gates: {team:gates(checks.base), solo:gates(checks.peer)}, team: project(team), solo: project(solo) }) },
   ];

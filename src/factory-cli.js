@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { parseArgs } from "./cli-args.js";
 import { ModelClient } from "./model.js";
@@ -7,8 +8,14 @@ import { fetchModelId } from "./artifact.js";
 import { loadModelPreference } from "./model-preference.js";
 import { readModelRegistry } from "./model-launcher.js";
 import { normalizeThinkMode, THINK_MODES } from "./thinking.js";
+import { formatWorkflowReport, workflowReport } from "./factory/workflow-report.js";
 import { FactoryStore } from "./factory/store.js";
-import { proposeSwarmPlan, runFactorySwarm } from "./factory/swarm-cell.js";
+import { localSwarmStatus, localSwarmWorker, proposeSwarmPlan, runFactorySwarm } from "./factory/swarm-cell.js";
+import { validateAgentMode } from "./factory/agent-mode.js";
+import { withCodexPlanner } from "./factory/codex-planner.js";
+import { runWithSwarmScreen, SwarmScreen, swarmLayout, useSwarmTui } from "./factory/swarm-tui.js";
+import { readSwarmPlanning, startLocalSwarm } from "./factory/swarm-start.js";
+import { MODEL_PROFILES } from "./profiles.js";
 import { readSwarmAcceptanceTest, reconcileSwarmCandidates } from "./factory/swarm-reconcile.js";
 import { runSwarmPair } from "./factory/swarm-pair.js";
 import { auditFactoryTraveler, factoryFrameAt, projectFactorySupervisor } from "./factory/traveler.js";
@@ -39,23 +46,27 @@ import {
   loadProofLadder,
 } from "./factory/claim-ledger.js";
 
-const FACTORY_BOOLEAN_FLAGS = new Set(["help", "json", "yes", "once", "codex", "review-edits", "preserve-tests", "allow-error-channel-change"]);
+const FACTORY_BOOLEAN_FLAGS = new Set(["help", "json", "tui", "no-tui", "yes", "once", "codex", "review-edits", "measure", "scope-brief", "independent", "reuse-check", "interleave-checks", "batch-public-checks", "compact-history", "full-brief", "agent-loop", "preserve-tests", "allow-error-channel-change"]);
 
 export async function runFactoryCommand(argv, {
   cwd = process.cwd(),
   env = process.env,
   stdout = process.stdout,
+  stdin = process.stdin,
+  interrupt,
   stderr = process.stderr,
   model = undefined,
   runAgentFn = undefined,
   verifier,
   runLifecycleCohortFn = runLifecycleCohort,
+  connectPlanner,
   startFloorServerFn = startFactoryFloorServer,
   startYardServerFn = startFactoryYardServer,
   onboardLocalWorkerFn = onboardLocalWorker,
   runContractEdgeFactoryCellFn = runContractEdgeFactoryCell,
   runContractTestPlanFactoryCellFn = runContractTestPlanFactoryCell,
   runTestScenarioFactoryCellFn = runTestScenarioFactoryCell,
+  onSwarmJob,
   signal = null,
 } = {}) {
   let args;
@@ -64,21 +75,50 @@ export async function runFactoryCommand(argv, {
     stderr.write(`factory: ${error.message}\n`);
     return 2;
   }
-  const subcommand = String(args._[1] ?? "list").toLowerCase();
-  if (args.help) {
-    stdout.write(`${factoryUsage()}\n`);
+  let subcommand = String(args._[1] ?? "list").toLowerCase();
+  const swarm = subcommand === "swarm";
+  if (args.help || (swarm && (args._[2] === "help" || (args._.length === 2 && Object.keys(args).length === 1)))) {
+    stdout.write((swarm ? swarmUsage(args._[2]) : factoryUsage()) + "\n");
     return 0;
   }
+  if (swarm && args._[2] === "demo") {
+    const allowed = ["_", "json", "endpoint", "factory-home", "slots", "job-id", "tui", "no-tui"];
+    if (args._.length !== 3 || Object.keys(args).some(k => !allowed.includes(k))) {
+      stderr.write("factory swarm demo: use --help for the available options\n");
+      return 2;
+    }
+    const dir = fileURLToPath(new URL("../examples/factory/swarm-metrics/", import.meta.url));
+    args._[2] = "start";
+    Object.assign(args, { "brief-file": path.join(dir, "brief.txt"), "checks-dir": dir,
+      independent: true, "reuse-check": true });
+  }
+  if (swarm && args._.length === 2) {
+    if (args.status === true) {
+      args._.push("status");
+      delete args.status;
+    } else if (args.task !== undefined || args["brief-file"] !== undefined) {
+      args._.push("start");
+      if (typeof args.task === "string") {
+        args._.push(args.task);
+        delete args.task;
+      }
+    }
+  }
+  // Reuse Factory's job readers for the short swarm forms.
+  if (swarm && ["watch", "workflow", "floor"].includes(args._[2])) {
+    args._.splice(1, 1);
+    subcommand = args._[1];
+  }
   const unknown = Object.keys(args).find((key) => !new Set([
-    "_", "help", "json", "yes", "once", "codex", "factory-home", "at", "timeline", "output",
+    "_", "help", "json", "tui", "no-tui", "yes", "once", "codex", "factory-home", "at", "timeline", "output",
     "workspace", "verify", "focused-verify", "handoff-file", "handoff-probe", "shared-example", "reference-module", "checks-dir", "review-file", "max-turns", "verify-timeout", "job-id", "think",
     "interval", "idle-after", "port",
     "cell", "public-verify", "editable", "preserve-tests", "allow-error-channel-change", "diagnosis-turns", "mutation-turns", "rework-cycles",
-    "model", "effort", "endpoint", "profile", "id", "order", "timeout",
+    "model", "effort", "endpoint", "profile", "id", "order", "timeout", "agent-mode", "measure", "scope-brief", "independent", "reuse-check", "interleave-checks", "batch-public-checks", "compact-history", "full-brief", "brief-file", "dispatch-policy", "in-flight", "dispatchers", "follow-ups",
     "station-ref", "task-family", "status", "evidence", "limits", "reason",
     "condition", "code", "ttl", "slots", "quota", "capabilities", "max-p95", "max-cost",
     "source-home", "catalog", "expected", "n-predict", "edge-id",
-    "ladder", "require", "reuse-from", "review-owner", "review-edits", "cui-root", "comfy-config", "root", "python", "image-worker", "modeling-worker", "history-mode", "acceptance-test",
+    "ladder", "require", "reuse-from", "review-owner", "review-edits", "agent-loop", "cui-root", "comfy-config", "root", "python", "image-worker", "modeling-worker", "history-mode", "acceptance-test",
   ]).has(key));
   if (unknown) {
     stderr.write(`factory: unknown option --${unknown}\n`);
@@ -90,10 +130,88 @@ export async function runFactoryCommand(argv, {
     return 2;
   }
   const swarmAction = subcommand === "swarm" ? args._[2] : null;
+  const watchSwarm = swarm && subcommand === "watch";
+  if ((args.tui || args["no-tui"]) && (!watchSwarm && !["start", "run"].includes(swarmAction))) {
+    stderr.write("factory: --tui and --no-tui apply to swarm start, run and watch\n");
+    return 2;
+  }
+  if (args.tui && args["no-tui"]) {
+    stderr.write("factory swarm: choose --tui or --no-tui\n");
+    return 2;
+  }
+  if (swarmAction === "status") {
+    try {
+      if (args._.length !== 3 || Object.keys(args).some(key => !["_", "endpoint", "json"].includes(key)))
+        throw Error("expected status [--endpoint URL] [--json]");
+      if (args.endpoint !== undefined && (typeof args.endpoint !== "string" || !args.endpoint.trim()))
+        throw Error("--endpoint requires a loopback URL");
+      const info = await localSwarmStatus(args.endpoint, signal);
+      stdout.write((args.json ? JSON.stringify(info, null, 2) : formatSwarmStatus(info)) + "\n");
+      return 0;
+    } catch (error) {
+      stderr.write("factory swarm status: " + error.message + "\n");
+      return 2;
+    }
+  }
+  const agentMode = args["agent-mode"] ?? null;
+  try {
+    validateAgentMode(agentMode);
+    if (args["dispatch-policy"] !== undefined && (typeof args["dispatch-policy"] !== "string"
+        || !args["dispatch-policy"].trim() || (swarmAction !== "start"
+        && !(swarmAction === "run" && args["agent-loop"] && agentMode === "adaptive"))))
+      throw Error("--dispatch-policy FILE requires swarm start or an adaptive swarm run");
+    if (args["interleave-checks"] && (args["follow-ups"] || (swarmAction !== "start"
+        && !(swarmAction === "run" && args["agent-loop"] && agentMode === "adaptive"))))
+      throw Error("--interleave-checks needs an adaptive swarm without follow-ups");
+    if (args["compact-history"] && !args["follow-ups"])
+      throw Error("--compact-history requires --follow-ups");
+    if (args["batch-public-checks"] && !args["follow-ups"])
+      throw Error("--batch-public-checks requires --follow-ups");
+    if (args["reuse-check"] && swarmAction !== "start"
+        && !(swarmAction === "run" && args["agent-loop"] && agentMode === "adaptive"))
+      throw Error("--reuse-check requires swarm start or an adaptive swarm run");
+    if ((args["full-brief"] || args["brief-file"] !== undefined) && swarmAction !== "start")
+      throw Error("--full-brief and --brief-file require swarm start");
+    if (args.independent && (swarmAction !== "start" || !args["checks-dir"] || args["full-brief"]))
+      throw Error("--independent requires swarm start with --checks-dir and cannot use --full-brief");
+    if (args["scope-brief"] && swarmAction !== "plan") throw Error("--scope-brief requires swarm plan");
+    if (args.codex && swarmAction && swarmAction !== "plan" && swarmAction !== "studio")
+      throw Error("--codex coordinates swarm plan. Run the approved plan on the local worker without --codex");
+    if (args.measure && !(swarmAction === "run" || (subcommand === "build" && (!args.cell || args.cell === "general"))))
+      throw Error("--measure requires a general build or swarm run");
+    if (args["follow-ups"] !== undefined && swarmAction !== "start" && (swarmAction !== "run" || !args["agent-loop"] || agentMode !== "adaptive"
+        || typeof args["follow-ups"] !== "string" || !args["follow-ups"].trim()))
+      throw Error("--follow-ups FILE requires swarm run --agent-loop --agent-mode adaptive");
+    if (args.dispatchers !== undefined && swarmAction !== "start" && (swarmAction !== "run" || !args["agent-loop"] || typeof args.dispatchers !== "string"))
+      throw Error("--dispatchers N requires swarm run --agent-loop");
+    if (args["in-flight"] !== undefined && swarmAction !== "start" && (swarmAction !== "run" || !args["agent-loop"] || typeof args["in-flight"] !== "string"))
+      throw Error("--in-flight N requires swarm run --agent-loop");
+    if (swarmAction === "run" && (args.slots === true || args["n-predict"] === true))
+      throw Error("--slots and --n-predict require a positive integer");
+    if (agentMode && subcommand !== "build" && !(swarmAction === "run" && args["agent-loop"]))
+      throw Error("--agent-mode requires build or swarm run --agent-loop");
+    if (agentMode && subcommand === "build" && (args.codex || (args.cell && args.cell !== "general")
+        || (args.profile !== undefined && args.profile !== "qwen4-native")
+        || (model === undefined && typeof args.endpoint !== "string")))
+      throw Error("--agent-mode needs a general build and a local Qwen4 --endpoint");
+  } catch (error) {
+    stderr.write("factory: " + error.message + "\n");
+    return 2;
+  }
+  if (args["agent-loop"] && swarmAction !== "run") {
+    stderr.write("factory: --agent-loop requires swarm run\n");
+    return 2;
+  }
+  if (swarmAction === "run" && args["max-turns"] !== undefined) {
+    if (!args["agent-loop"] || typeof args["max-turns"] !== "string") {
+      stderr.write("factory swarm: --max-turns N requires --agent-loop and a positive turn count\n");
+      return 2;
+    }
+  }
   const acceptance = args["acceptance-test"];
   if (acceptance !== undefined) {
-    if (!["pair", "reconcile"].includes(swarmAction)) {
-      stderr.write("factory: --acceptance-test applies to swarm pair and swarm reconcile\n");
+    if (!["pair", "reconcile", "start"].includes(swarmAction)) {
+      stderr.write("factory: --acceptance-test applies to swarm start, pair and reconcile\n");
       return 2;
     }
     if (typeof acceptance !== "string" || !acceptance.trim()) {
@@ -105,8 +223,8 @@ export async function runFactoryCommand(argv, {
     stderr.write("factory: --history-mode applies to swarm studio\n");
     return 2;
   }
-  if (args["checks-dir"] !== undefined && swarmAction !== "plan") {
-    stderr.write("factory: --checks-dir applies to swarm plan\n");
+  if (args["checks-dir"] !== undefined && !["start","plan"].includes(swarmAction)) {
+    stderr.write("factory: --checks-dir applies to swarm start and plan\n");
     return 2;
   }
   if (args["review-owner"] !== undefined && swarmAction !== "run") {
@@ -127,6 +245,17 @@ export async function runFactoryCommand(argv, {
   }
   const root = resolveFactoryHome({ cwd, env, explicit: args["factory-home"] });
   const store = new FactoryStore(root);
+  const screen = (watchSwarm || ["start", "run"].includes(swarmAction)) && useSwarmTui(args, stdout, env)
+    ? new SwarmScreen({ stdout, stdin, env, store, interrupt, watch: watchSwarm }) : null;
+
+  if (subcommand === "workflow") {
+    try {
+      if (args._.length !== 3) throw Error("expected a job id");
+      const report = workflowReport(root, args._[2]);
+      stdout.write((args.json ? JSON.stringify(report, null, 2) : formatWorkflowReport(report)) + "\n");
+      return 0;
+    } catch (error) { stderr.write("factory workflow: " + error.message + "\n"); return 2; }
+  }
 
   if (subcommand === "settings" && args._[2] === "nedo") {
     try {
@@ -199,6 +328,42 @@ export async function runFactoryCommand(argv, {
       return 2;
     }
     const reviewFile = review === undefined ? null : path.resolve(cwd, review);
+    if (swarmAction === "start") {
+      try {
+        const allowed = new Set(["_", "json", "tui", "no-tui", "factory-home", "job-id", "endpoint", "slots", "n-predict", "max-turns",
+          "acceptance-test", "think", "checks-dir", "follow-ups", "in-flight", "dispatchers", "brief-file", "full-brief", "independent", "reuse-check", "interleave-checks", "batch-public-checks", "compact-history", "shared-example", "dispatch-policy"]);
+        for (const [name, value] of Object.entries(args)) {
+          if (!allowed.has(name)) throw Error("unsupported swarm start option --" + name);
+          if (!["_","json","tui","no-tui","full-brief","independent","reuse-check","interleave-checks","batch-public-checks","compact-history"].includes(name) && (typeof value !== "string" || !value.trim()))
+            throw Error("--" + name + " requires a value");
+        }
+        const file = key => args[key] && path.resolve(cwd, args[key]);
+        const count = key => args[key] === undefined ? undefined : Number(args[key]);
+        if (args._.length !== (args["brief-file"] ? 3 : 4)) throw Error("provide one project brief or --brief-file FILE");
+        const result = await runWithSwarmScreen(screen, onProgress => startLocalSwarm({
+          onProgress,
+          root, signal, verifier, jobId: args["job-id"], endpoint: args.endpoint, reuseCheck: args["reuse-check"], batchPublicChecks: args["batch-public-checks"], compactHistory: args["compact-history"], interleaveChecks: args["interleave-checks"],
+          task: args["brief-file"] ? fs.readFileSync(file("brief-file"),"utf8") : args._[3],
+          dispatchPolicy: file("dispatch-policy"), checksDir: file("checks-dir"), acceptanceFile: file("acceptance-test"), followUps: file("follow-ups"),
+          sharedExample: args["shared-example"], thinkMode: args.think, scopeBrief: !args["full-brief"], independent: args.independent,
+          slots: count("slots"), maxTokens: count("n-predict"), maxTurns: count("max-turns"),
+          dispatchers: count("dispatchers"), inFlight: count("in-flight"),
+        }));
+        const preview = result.status === "completed-unverified";
+        onSwarmJob?.({ root, jobId: result.jobId, status: result.status });
+        stdout.write(args.json ? JSON.stringify(result,null,2) + "\n" : [
+          result.jobId + " " + result.status + " · " + (result.candidate ?? result.reason),
+          "Plan  " + result.plan,
+          result.planning.ms + "ms planning · " + result.totalMs + "ms total",
+          ...(preview ? ["Preview passed model-generated checks only. Provide independent acceptance for release."] : []),
+        ].join("\n") + "\n");
+        return result.status === "released" || preview ? 0 : signal?.aborted ? 130 : 1;
+      } catch (error) {
+        if (signal?.aborted) { stderr.write("factory swarm start: interrupted\n"); return 130; }
+        stderr.write("factory swarm start: " + error.message + "\n");
+        return 2;
+      }
+    }
     if (swarmAction === "pair") {
       try {
         if (args._.length !== 4) throw Error("expected a swarm plan JSON file");
@@ -247,31 +412,57 @@ export async function runFactoryCommand(argv, {
         const checks = args["checks-dir"];
         if (checks !== undefined && (typeof checks !== "string" || !checks.trim()))
           throw Error("--checks-dir requires a directory");
-        const plan = await proposeSwarmPlan({ task: args._[3], sharedExample: args["shared-example"],
+        if (args.codex && args.endpoint !== undefined) throw Error("choose --codex or a local --endpoint");
+        if (args.codex && args.think !== undefined) throw Error("use --effort with --codex");
+        if (args.think !== undefined && !["off","always","auto"].includes(args.think))
+          throw Error("planner --think requires auto, always, or off");
+        if (!args.codex && (args.model !== undefined || args.effort !== undefined))
+          throw Error("swarm plan --model and --effort require --codex");
+        for (const key of ["model", "effort"]) if (args[key] !== undefined && (typeof args[key] !== "string" || !args[key].trim()))
+          throw Error("--" + key + " requires a value");
+        const propose = worker => proposeSwarmPlan({ worker, thinkMode: args.think, scopeBrief: args["scope-brief"], task: args._[3], sharedExample: args["shared-example"],
           reviewFile,
           checksDir: checks ? path.resolve(cwd, checks) : null,
           referenceModule: reference ? path.resolve(cwd, reference) : null, endpoint: args.endpoint, signal, verifier });
+        const plan = args.codex ? await withCodexPlanner(await factoryCodexOptions(args), propose, connectPlanner) : await propose();
         stdout.write(JSON.stringify(plan, null, 2) + "\n");
         return 0;
       } catch (error) { stderr.write("factory swarm plan: " + error.message + "\n"); return 2; }
     }
-    if (args._[2] !== "run" || args._.length !== 4) {
+    if (swarmAction !== "run") {
+      stderr.write("factory swarm: expected a command. See bantamfactory swarm --help\n");
+      return 2;
+    }
+    if (args._.length !== 4) {
       stderr.write("factory swarm run requires a plan JSON file\n");
       return 2;
     }
     try {
-      const result = await runFactorySwarm({
+      const result = await runWithSwarmScreen(screen, onProgress => runFactorySwarm({
+        onProgress,
         file: path.resolve(cwd, args._[3]), root, signal,
+        agentLoop: args["agent-loop"] === true,
+        agentMode, measure: args.measure, reuseCheck: args["reuse-check"], batchPublicChecks: args["batch-public-checks"], compactHistory: args["compact-history"], interleaveChecks: args["interleave-checks"],
+        dispatchPolicy: args["dispatch-policy"] && path.resolve(cwd,args["dispatch-policy"]),
+        inFlight: args["in-flight"] === undefined ? undefined : Number(args["in-flight"]),
+        dispatchers: args.dispatchers === undefined ? undefined : Number(args.dispatchers),
+        followUps: args["follow-ups"] ? path.resolve(cwd, args["follow-ups"]) : null,
+        maxTurns: args["max-turns"] === undefined ? undefined : Number(args["max-turns"]),
         reviewOwner: args["review-owner"], reviewFile, reviewEdits: args["review-edits"] === true,
         endpoint: args.endpoint, jobId: args["job-id"], reuseFrom: args["reuse-from"],
         slots: args.slots === undefined ? undefined : Number(args.slots),
         maxTokens: args["n-predict"] === undefined ? undefined : Number(args["n-predict"]),
         verifier,
-      });
+      }));
+      onSwarmJob?.({ root, jobId: result.jobId, status: result.status });
       stdout.write(args.json ? JSON.stringify(result, null, 2) + "\n"
         : result.jobId + " " + result.status + " · " + (result.candidate ?? result.reason) + "\n");
-      return result.status === "released" ? 0 : 1;
-    } catch (error) { stderr.write("factory swarm: " + error.message + "\n"); return 2; }
+      return result.status === "released" ? 0 : signal?.aborted ? 130 : 1;
+    } catch (error) {
+      if (signal?.aborted) { stderr.write("factory swarm: interrupted\n"); return 130; }
+      stderr.write("factory swarm: " + error.message + "\n");
+      return 2;
+    }
   }
 
   if (subcommand === "engineer") {
@@ -715,6 +906,18 @@ export async function runFactoryCommand(argv, {
           if (entry?.endpoint) args = { ...args, endpoint: entry.endpoint, profile: entry.profile };
         }
       }
+      if (agentMode && selectedModel === undefined) {
+        const worker = await localSwarmWorker(args.endpoint, signal);
+        if (!MODEL_PROFILES.qwen4.match(worker.model)) throw Error("--agent-mode requires a local Qwen4 worker");
+        const nPredict = positiveIntegerOption(args["n-predict"], Math.min(2048, Math.floor(worker.contextTokens / 4)), "--n-predict");
+        if (nPredict.error || !Number.isSafeInteger(worker.contextTokens) ||
+            nPredict.value < 1 || nPredict.value + 256 >= worker.contextTokens)
+          throw Error(nPredict.error ?? "--n-predict must leave room for input within a worker slot");
+        selectedModel = ownedModel = new ModelClient({
+          endpoint: args.endpoint, apiUrl: null, profile: "qwen4-native", model: worker.model,
+          contextWindow: worker.contextTokens, nPredict: nPredict.value, cachePrompt: true, contextPreflightTimeoutMs: 30_000,
+        });
+      }
       if (selectedModel === undefined && (args.codex || typeof args.endpoint === "string" || typeof args.profile === "string" || typeof args.model === "string")) {
         ownedModel = new ModelClient(args.codex ? await factoryCodexOptions(args) : {
           endpoint: typeof args.endpoint === "string" ? args.endpoint : undefined,
@@ -753,6 +956,7 @@ export async function runFactoryCommand(argv, {
           })
           : await runFactoryCodingCell({
             ...common,
+            agentMode, measure: args.measure, signal,
             preserveTests: args["preserve-tests"] === true,
             allowErrorChannelChange: args["allow-error-channel-change"] === true,
             handoffFile: args["handoff-file"] ?? null,
@@ -832,24 +1036,54 @@ export async function runFactoryCommand(argv, {
       stderr.write(`factory: ${interval.error ?? idleAfter.error}\n`);
       return 2;
     }
-    let prior = null;
-    while (!signal?.aborted) {
-      let events;
-      try { events = store.load(jobId); }
-      catch (error) {
-        stderr.write(`factory: cannot watch ${jobId}: ${error.message}\n`);
-        return 1;
+    let prior = null, awaitingRoute = watchSwarm;
+    try {
+      while (!signal?.aborted) {
+        const planning = awaitingRoute && readSwarmPlanning(root, jobId);
+        if (planning) {
+          if (screen) {
+            if (!args.once && !screen.active) screen.start();
+            screen.update(planning);
+            if (args.once) stdout.write(screen.frame() + "\n");
+          } else if (prior !== planning.phase) {
+            const status = planning.phase.toLowerCase().replaceAll(" ", "-");
+            const live = { schema: 1, kind: "bantam.factory-liveness", jobId, condition: "active",
+              terminal: false, status, sequence: 0, lastEventType: null, lastActivityAt: null,
+              idleMs: null, idleAfterMs: idleAfter.value, activeStations: [], firstAbnormal: null };
+            stdout.write(args.json ? JSON.stringify(live) + "\n" : jobId + "  " + planning.phase + "\n");
+            prior = planning.phase;
+          }
+          if (args.once) return 0;
+          await wait(interval.value, signal);
+          continue;
+        }
+        const events = store.load(jobId);
+        const live = projectFactoryLiveness(events, { idleAfterMs: idleAfter.value });
+        const signature = `${live.sequence}:${live.condition}:${live.idleMs >= live.idleAfterMs}`;
+        if (screen) {
+          screen.idleAfterMs = idleAfter.value;
+          if (awaitingRoute || !screen.info.model) Object.assign(screen.info, swarmLayout(root, jobId));
+          if (args.once || live.terminal) {
+            screen.stop();
+            stdout.write(screen.frame(events) + "\n");
+          } else {
+            if (!screen.active) screen.start();
+            screen.update({ readEvents: () => events });
+          }
+        } else if (signature !== prior) {
+          stdout.write(args.json ? `${JSON.stringify(live)}\n` : `${formatFactoryLiveness(live)}\n`);
+          prior = signature;
+        }
+        awaitingRoute = false;
+        if (args.once || live.terminal) return live.condition === "released" ? 0 : (live.terminal ? 1 : 0);
+        await wait(interval.value, signal);
       }
-      const live = projectFactoryLiveness(events, { idleAfterMs: idleAfter.value });
-      const signature = `${live.sequence}:${live.condition}:${live.idleMs >= live.idleAfterMs}`;
-      if (signature !== prior) {
-        stdout.write(args.json ? `${JSON.stringify(live)}\n` : `${formatFactoryLiveness(live)}\n`);
-        prior = signature;
-      }
-      if (args.once || live.terminal) return live.condition === "released" ? 0 : (live.terminal ? 1 : 0);
-      await wait(interval.value, signal);
-    }
-    return 130;
+      return screen?.detached ? 0 : 130;
+    } catch (error) {
+      screen?.stop();
+      stderr.write(`factory: cannot watch ${jobId}: ${error.message}\n`);
+      return 1;
+    } finally { screen?.stop(); }
   }
 
   if (subcommand === "list") {
@@ -1030,18 +1264,65 @@ export function resolveFactoryHome({ cwd = process.cwd(), env = process.env, exp
   return path.resolve(cwd, configured);
 }
 
+function formatSwarmStatus(info) {
+  const model = String(info.model ?? "No active model").replace(/[\x00-\x1f\x7f-\x9f]/g, "");
+  const lines = [model + "  ·  " + info.state + "  ·  " + info.endpoint];
+  if (info.slots) {
+    const context = info.minTokens == null ? "unknown" : info.minTokens === info.maxTokens
+      ? String(info.minTokens) : info.minTokens + "–" + info.maxTokens;
+    lines.push(info.slots + " slots  ·  " + (info.busy ?? "?") + " busy  ·  " + context + " tokens per slot");
+    if (!info.nativeTools) lines.push("swarm start requires a local Qwen4 worker with native tools.");
+  }
+  return lines.join("\n");
+}
+
+function swarmUsage(action) {
+  if (action === "demo") return "bantamfactory swarm demo [--slots N] [--endpoint URL] [--job-id ID] [--factory-home DIR] [--tui | --no-tui] [--json]";
+  const command = ["watch", "workflow", "floor"].includes(action) ? action : "swarm " + action;
+  const usage = factoryUsage().split("\n").find(line => line.startsWith("bantam factory " + command + " "));
+  if (usage) return usage.replace("bantam factory " + command, "bantamfactory swarm " + action)
+    + (action === "watch" ? " [--tui | --no-tui]" : "");
+  return `Bantam Factory  ·  Swarm mode
+
+  bantamfactory swarm                         Chat with one lead and local workers
+  bantamfactory swarm demo                    Build and test the eight-file example
+  bantamfactory swarm status                  Show local model, slots and context
+  bantamfactory swarm start "<brief>"         Plan, build and check a project
+  bantamfactory swarm start --brief-file FILE [--checks-dir DIR] [--independent]
+  bantamfactory swarm plan "<brief>"          Inspect a proposed module plan
+  bantamfactory swarm run PLAN.json           Run an existing plan [--agent-loop]
+  bantamfactory swarm pair PLAN.json          Compare a team with a solo build
+  bantamfactory swarm reconcile PLAN BASE PEER --output DIR
+  bantamfactory swarm studio "<goal>"         Delegate a web project
+  bantamfactory swarm watch JOB [--once]     See live owner progress
+  bantamfactory swarm workflow JOB           Inspect measured work and timings
+  bantamfactory swarm floor JOB              Open the local Factory floor
+
+Interactive terminals show the live board for start, run and watch.
+Use --no-tui for text. Pipes and --json always keep their plain output.
+Start uses a running local Qwen4 worker and Docker. Generated checks alone give
+a preview. Supply --checks-dir DIR or --acceptance-test FILE for release.
+--endpoint URL defaults to http://127.0.0.1:8080. --slots N caps concurrency.
+Use --job-id ID to name a run. Use --factory-home DIR to share its records.
+Run bantamfactory swarm COMMAND --help for that command's options.`;
+}
+
 export function factoryUsage() {
   return `bantam factory engineer <job-id> [--json]
+bantam factory workflow <job-id> [--factory-home DIR] [--json]
 bantam factory claims [--verify] [--require C0..C6] [--ladder FILE] [--json]
 bantam factory build "<task>" --verify "<command>" [--cell general|keyed-lifecycle] [--think auto|always|off (general cell; default auto)] [--focused-verify "<command>"] [--editable PATH[,PATH...]] [--preserve-tests] [--allow-error-channel-change] [--handoff-file PATH [--handoff-probe CHECK.mjs]] [--public-verify "<command>"] [--codex --model sol|terra|luna|astra|MODEL_ID --effort LEVEL] [--workspace DIR] [--max-turns N] [--job-id ID] [--factory-home DIR] [--json]
 bantam factory settings modeling-worker [off|sculta|sculta-blender]
 bantam factory settings nedo [--root DIR --python EXECUTABLE | off]
 bantam factory settings image-worker [local|codex|off] [--cui-root CUI_DIR] [--comfy-config FILE]
+bantam factory swarm status [--endpoint URL] [--json]
 bantam factory swarm studio "<goal>" [--workspace PUBLIC_SITE] [--history-mode rolling|editable] [--modeling-worker off|sculta|sculta-blender] [--image-worker local|codex|off] [--cui-root CUI_DIR] [--comfy-config FILE] [--endpoint URL] [--max-turns N]
-bantam factory swarm plan "<task>" [--shared-example TEXT] [--review-file FILE] [--reference-module FILE | --checks-dir DIR] [--endpoint URL]
+bantam factory swarm start "<brief>" | --brief-file FILE [--tui | --no-tui] [--shared-example TEXT] [--checks-dir DIR [--independent]] [--acceptance-test FILE] [--endpoint URL] [--think auto|always|off] [--full-brief] [--reuse-check] [--interleave-checks] [--dispatch-policy FILE] [--follow-ups FILE [--batch-public-checks] [--compact-history]] [--slots N] [--dispatchers N] [--in-flight N] [--n-predict N] [--max-turns N] [--factory-home DIR] [--job-id ID] [--json]
+bantam factory swarm plan "<task>" [--scope-brief] [--shared-example TEXT] [--review-file FILE] [--reference-module FILE | --checks-dir DIR] [--endpoint URL --think auto|always|off | --codex --model astra --effort high]
 bantam factory swarm reconcile <plan.json> <base-dir> <peer-dir> --output <new-dir> [--acceptance-test FILE] [--json]
 bantam factory swarm pair <plan.json> [--slots TOTAL] [--acceptance-test FILE] [--n-predict N] [--endpoint URL] [--job-id ID] [--factory-home DIR] [--json]
-bantam factory swarm run <plan.json> [--slots N] [--endpoint URL] [--n-predict N] [--review-owner ID --review-file FILE [--review-edits]] [--reuse-from JOB] [--job-id ID] [--factory-home DIR] [--json]
+bantam factory swarm run <plan.json> [--tui | --no-tui] [--slots N] [--measure] [--agent-loop [--max-turns N] [--in-flight N] [--dispatchers 1..8] [--reuse-check] [--interleave-checks] [--dispatch-policy FILE] [--follow-ups FILE [--batch-public-checks] [--compact-history]] [--agent-mode shared|focused|adaptive]] [--endpoint URL] [--n-predict N] [--review-owner ID --review-file FILE [--review-edits]] [--reuse-from JOB] [--job-id ID] [--factory-home DIR] [--json]
+  General build also accepts --measure or --agent-mode shared|focused|adaptive --endpoint URL [--n-predict N] with a local Qwen4 worker.
 bantam factory cohort run <fixture-dir> --yes [--id ID] [--model sol|luna] [--effort LEVEL] [--order native,bantam,factory] [--factory-home DIR] [--json]
 bantam factory cohort show <cohort-id> [--factory-home DIR] [--json]
 bantam factory workers list [--factory-home DIR] [--json]
@@ -1109,8 +1390,14 @@ function readJsonFile(file, label) {
 
 function wait(milliseconds, signal) {
   return new Promise((resolve) => {
-    const timer = setTimeout(resolve, milliseconds);
-    if (signal) signal.addEventListener("abort", () => { clearTimeout(timer); resolve(); }, { once: true });
+    const done = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", done);
+      resolve();
+    };
+    const timer = setTimeout(done, milliseconds);
+    if (signal?.aborted) done();
+    else signal?.addEventListener("abort", done, { once: true });
   });
 }
 

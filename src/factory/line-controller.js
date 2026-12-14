@@ -9,8 +9,9 @@ import { projectFactorySupervisor } from "./traveler.js";
 const GAUGE_STATUSES = new Set(["pass", "fail", "blocked", "infrastructure"]);
 
 export class FactoryLineController {
-  constructor({ root, jobId, task = "", taskFamily = "generic", initialProductRevision, route, registry, authority = [], adapters, gauges, workspaceLabel = null, rework = {}, blueprint = null } = {}) {
+  constructor({ root, jobId, task = "", taskFamily = "generic", initialProductRevision, route, registry, authority = [], adapters, gauges, workspaceLabel = null, rework = {}, blueprint = null, bufferTelemetry = false } = {}) {
     this.store = new FactoryStore(root);
+    this.bufferTelemetry = bufferTelemetry === true;
     this.jobId = requireId(jobId, "factory job id");
     this.task = String(task ?? "");
     this.taskFamily = requireId(taskFamily, "factory task family");
@@ -162,7 +163,10 @@ export class FactoryLineController {
               sourceType: requireId(sourceType, "station telemetry source type"),
               turn: null,
               artifactRef: evidence,
-            });
+            // On request, defer only the journal sync for progress. The blob
+            // above is strict. A performance, failure or completion record
+            // syncs this lane before any release, including on adapter error.
+            }, this.bufferTelemetry ? { durability: "deferred" } : {});
             return evidence;
           },
         });

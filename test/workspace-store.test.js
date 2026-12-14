@@ -33,3 +33,66 @@ test("workspace capture ignores unrelated ancestor repository exclusions", (t) =
   );
   assert.equal(fs.existsSync(path.join(materialized, ".bantam")), false);
 });
+
+test("snapshot batches preserve binary content, unusual names, modes and links across boundaries", t => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "bantam-batch-"));
+  t.after(()=>fs.rmSync(tmp,{recursive:true,force:true}));
+  const workspace = path.join(tmp,"source");
+  const target = path.join(tmp,"target");
+  fs.mkdirSync(workspace);
+  const store = new WorkspaceStore(path.join(tmp,"archive"));
+  const empty = store.capture(workspace);
+  assert.equal(empty.files,0);
+  const unusual = ["--file", "a\nfile", "b\tfile", " d e ", "🍄.txt", "quote'file", "colon:abc", "📍\n%"];
+  const names = [...unusual,...Array.from({length:535},(_,n)=>"file"+n)];
+  const expected = new Map();
+  for (const [i,name] of names.entries()) {
+    const data = i%7===0 ? Buffer.alloc(0) : Buffer.from([0,255,10,13,10,i%256,0]);
+    const mode = i%2===0 ? 0o755 : 0o644;
+    const file = path.join(workspace,name);
+    fs.writeFileSync(file,data);
+    fs.chmodSync(file,mode);
+    expected.set(name,{data,mode});
+  }
+  fs.writeFileSync(path.join(workspace,".gitattributes"),"* text eol=lf\n");
+  fs.symlinkSync("missing",path.join(workspace,"dangling"));
+  fs.symlinkSync("../other",path.join(workspace,"link"));
+  fs.writeFileSync(path.join(tmp,"other"),"do not follow");
+  const base = store.capture(workspace,{parent:empty.commit});
+  assert.equal(base.files,names.length+3);
+  store.materialize(base.commit,target);
+  for (const [name,{data,mode}] of expected) {
+    const file = path.join(target,name);
+    assert.deepEqual(fs.readFileSync(file),data);
+    assert.equal(fs.lstatSync(file).mode & 0o777,mode);
+  }
+  assert.equal(fs.readlinkSync(path.join(target,"dangling")),"missing");
+  assert.equal(fs.readlinkSync(path.join(target,"link")),"../other");
+  assert.equal(store.treeForWorkspace(target,{baselineCommit:base.commit}).tree,base.tree);
+  fs.writeFileSync(path.join(target,"file2"),"change");
+  fs.unlinkSync(path.join(target,"file7"));
+  const changed=store.capture(target,{parent:base.commit});
+  assert.deepEqual(store.changedPaths(base.tree,changed.tree),["file2","file7"]);
+});
+
+test("a tracked directory replaced by a link never imports bytes via stale index entries",t=>{
+  const temp=fs.mkdtempSync(path.join(os.tmpdir(),"bantam-replaced-"));
+  t.after(()=>fs.rmSync(temp,{recursive:true,force:true}));
+  const work=path.join(temp,'work'), outside=path.join(temp,'outside');
+  const sub=path.join(work,'lib');
+  const store=new WorkspaceStore(path.join(temp,'store'));
+  fs.mkdirSync(sub,{recursive:true});
+  fs.mkdirSync(outside);
+  fs.writeFileSync(path.join(sub,'before.mjs'),'old');
+  const base=store.capture(work);
+  fs.writeFileSync(path.join(outside,'before.mjs'),'outside contents must not be captured');
+  fs.rmSync(sub,{recursive:true});
+  fs.symlinkSync(outside,sub);
+  const after=store.capture(work,{parent:base.commit});
+  const next=path.join(temp,'next');
+  store.materialize(after.commit,next);
+  assert.equal(fs.readlinkSync(path.join(next,'lib')),outside);
+  assert.equal(after.files,1);
+  const oid=execFileSync('git',['hash-object',path.join(outside,'before.mjs')],{encoding:'utf8'}).trim();
+  assert.throws(()=>execFileSync('git',['--git-dir='+store.gitDir,'cat-file','-e',oid],{stdio:'ignore'}));
+});

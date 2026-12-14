@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { enableReuseGuidance } from "./helpers/reuse-guidance.js";
 
 import {
   applyTeamPrimary,
@@ -79,6 +80,7 @@ const verifier = async () => ({
 });
 
 test("Team runs read-only specialists concurrently, then one Sol primary writer", async (t) => {
+  enableReuseGuidance(t);
   const root = workspace();
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const scoutStarts = [];
@@ -143,6 +145,10 @@ test("Team runs read-only specialists concurrently, then one Sol primary writer"
   }
   const lunaCall = calls.find((call) => call.arm === "luna" && call.advisory);
   const solCall = calls.find((call) => call.arm === "sol" && call.advisory);
+  assert.match(calls.find(call => call.arm === "local").options.task, /existing helpers/);
+  assert.match(solCall.options.task, /callers.*public contract/);
+  assert.doesNotMatch(lunaCall.options.task, /existing helpers|style alone/);
+  assert.doesNotMatch(calls.find(call => !call.advisory).options.task, /existing helpers|style alone/);
   assert.match(lunaCall.options.task, /SATISFIED, GAP, or UNKNOWN/);
   assert.match(lunaCall.options.task, /under 8,000 characters/);
   assert.match(solCall.options.task, /prioritize observed code gaps/);
@@ -216,6 +222,7 @@ test("Team skips Local cleanly and transactionally applies only the primary", as
 });
 
 test("Team advisory tasks keep the primary synthesis read-only", async (t) => {
+  enableReuseGuidance(t);
   const root = workspace();
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const calls = [];
@@ -240,6 +247,7 @@ test("Team advisory tasks keep the primary synthesis read-only", async (t) => {
   assert.equal(outcome.comparison.intent, "advisory");
   assert.equal(calls.length, 3);
   for (const options of calls) {
+    assert.doesNotMatch(options.task, /existing helpers|style alone/);
     assert.ok(options.excludeActions.includes("write_file"));
     assert.equal(options.verificationPolicy, "after_edit");
   }

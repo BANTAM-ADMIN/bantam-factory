@@ -24,6 +24,8 @@ import { FactoryLineController } from "./line-controller.js";
 import { StationRegistry } from "./station-registry.js";
 import { gaugeRef } from "./compatibility-line.js";
 import { checkCallerCompatibility } from "./caller-compatibility.js";
+import { measuredWorkflow, recordWorkflowEvent, saveWorkflow, stage } from "../workflow-profile.js";
+import { bufferProgress, validateAgentMode } from "./agent-mode.js";
 
 const MANIFEST_KIND = "bantam.factory-coding-cell";
 
@@ -79,7 +81,11 @@ export function codingCellLine() {
   return Object.freeze({ registry, route, assets: Object.freeze({ intake, implementation, inspection }) });
 }
 
-export async function runFactoryCodingCell({
+export async function runFactoryCodingCell(options = {}) {
+  return measuredWorkflow(options.measure || options.agentMode, profile => codingCell(options, profile));
+}
+
+async function codingCell({
   workspace,
   task,
   verificationScript,
@@ -88,6 +94,7 @@ export async function runFactoryCodingCell({
   preserveTests = false,
   allowErrorChannelChange = false,
   handoffFile = null,
+  agentMode = null,
   handoffProbe = null,
   copyPreservationStation = process.env.BANTAM_COPY_PRESERVATION_STATION ?? 'auto',
   probeEnabled = process.env.BANTAM_PROBE === undefined
@@ -105,8 +112,11 @@ export async function runFactoryCodingCell({
   signal = null,
   runAgentFn = runAgent,
   verifier = runFactoryVerifier,
-} = {}) {
+}, profile) {
   const source = requireDirectory(workspace, "factory source workspace");
+  validateAgentMode(agentMode);
+  if (agentMode && (!model?.profile?.nativeTools || model.apiMode || model.codex))
+    throw Error("--agent-mode requires a local qwen4-native model");
   const request = requireString(task, "factory task");
   const finalVerifier = requireString(verificationScript, "factory verification command");
   const editable = editablePaths === null ? null : normalizeEditablePaths(editablePaths);
@@ -142,10 +152,10 @@ export async function runFactoryCodingCell({
 
   const storeRoot = path.join(factoryRoot, "workspace-store");
   const store = new WorkspaceStore(storeRoot);
-  const baseline = store.capture(source, {
+  const baseline = stage("workspace.baseline", () => store.capture(source, {
     message: `BANTAMFACTORY ${id} baseline`,
     excludePaths: [path.join(source, ".bantam"), factoryRoot],
-  });
+  }));
   const runtime = fs.mkdtempSync(path.join(os.tmpdir(), `bantam-factory-${id}-`));
   const candidateWorkspace = path.join(runtime, "workspace");
   const ownsModel = model === undefined && runAgentFn === runAgent;
@@ -154,8 +164,10 @@ export async function runFactoryCodingCell({
   let agentResult = null;
   let finalInspection = null;
   try {
-    store.materialize(baseline.commit, candidateWorkspace);
-    copyRuntimeDependencies(source, candidateWorkspace);
+    stage("workspace.prepare", () => {
+      store.materialize(baseline.commit, candidateWorkspace);
+      copyRuntimeDependencies(source, candidateWorkspace);
+    });
     const callerCheck = callerCompatibilityCheck(store, baseline, runtime, source, candidateWorkspace, {
       signal, shellSandbox, dockerImage, processRunner: shellProcessRunner, timeoutMs: verificationTimeoutMs,
     });
@@ -199,7 +211,7 @@ export async function runFactoryCodingCell({
       }),
       "bantam.factory.agent-cell/v1": async (_order, { emit }) => {
         const usageBefore = usageSnapshot(workerModel);
-        agentResult = await runAgentFn({
+        agentResult = await stage("agent.run", () => runAgentFn({
           task: request + (editable ? "\n\nWorkspace write scope (files and directory subtrees): " + JSON.stringify(editable)
               + ". Run additional checks inline if their files would be outside this scope." : "")
             + (preserveTests ? "\nKeep test paths unchanged, including inside editable directories. Run extra assertions inline." : ""),
@@ -216,6 +228,7 @@ export async function runFactoryCodingCell({
           // the same old suite as evidence for an untested review finding.
           verificationScript: optionalString(focusedVerificationScript) ?? finalVerifier,
           assertionGrounding: true,
+          ...(agentMode && { factoryAgentMode: agentMode, promptTrajectory: "extension", pinModelSlot: true }),
           factoryHandoffFile: handoffFile,
           factoryHandoffProbe: operatorProbe,
           factoryCallerCheck: allowErrorChannelChange ? null : callerCheck,
@@ -224,13 +237,16 @@ export async function runFactoryCodingCell({
           verificationTimeoutMs,
           shellSandbox, shellNetwork, dockerImage, shellProcessRunner,
           signal,
-          onEvent: (event) => emit("bantam-agent-event", compactAgentEvent(event)),
-        });
-        candidate = store.capture(candidateWorkspace, {
+          onEvent: event => {
+            recordWorkflowEvent(event);
+            emit("bantam-agent-event", compactAgentEvent(event));
+          },
+        }));
+        candidate = stage("workspace.candidate", () => store.capture(candidateWorkspace, {
           parent: baseline.commit,
           message: `BANTAMFACTORY ${id} candidate`,
           excludePaths: [path.join(candidateWorkspace, ".bantam")],
-        });
+        }));
         return {
           productRevision: treeRevision(candidate.tree),
           outputs: { chassis: chassis(candidate) },
@@ -257,14 +273,14 @@ export async function runFactoryCodingCell({
           finalInspection = { pass: false, status: "out-of-scope", paths: outside };
           return { status: "fail", evidence: [finalInspection] };
         }
-        finalInspection = await verifier(candidateWorkspace, finalVerifier, verificationTimeoutMs, {
+        finalInspection = await stage("verify.inspection", () => verifier(candidateWorkspace, finalVerifier, verificationTimeoutMs, {
           signal, shellSandbox, shellNetwork, dockerImage, processRunner: shellProcessRunner,
-        });
+        }));
         if (finalInspection.pass && !allowErrorChannelChange) {
-          const comparison = await callerCheck(changed);
+          const comparison = await stage("verify.callers", () => callerCheck(changed));
           if (comparison) finalInspection = withCallerComparison(finalInspection, comparison);
         }
-        finalInspection = rejectMutatingVerifier(finalInspection, store, candidateWorkspace, candidate);
+        finalInspection = stage("verify.integrity", () => rejectMutatingVerifier(finalInspection, store, candidateWorkspace, candidate));
         return { status: finalInspection.pass ? "pass" : inspectionStatus(finalInspection), evidence: [finalInspection] };
       }],
     ]);
@@ -273,6 +289,7 @@ export async function runFactoryCodingCell({
       jobId: id,
       task: request,
       taskFamily: "general-coding",
+      bufferTelemetry: bufferProgress(agentMode),
       initialProductRevision: treeRevision(baseline.tree),
       route,
       registry,
@@ -293,6 +310,7 @@ export async function runFactoryCodingCell({
       storeRoot,
       routeRef: route.ref,
       task: request,
+      ...(agentMode && { agentMode }),
       ...(editable ? { editablePaths: editable } : {}),
       ...(preserveTests ? { preserveTests: true } : {}),
       ...(allowErrorChannelChange ? { allowErrorChannelChange: true } : {}),
@@ -307,6 +325,7 @@ export async function runFactoryCodingCell({
       apply: null,
     };
     writeJsonAtomic(manifestPath, manifest);
+    saveWorkflow(profile, path.join(jobDirectory, "workflow.json"));
     return { manifest, manifestPath, line };
   } finally {
     if (ownsModel) workerModel?.close?.();

@@ -30,13 +30,35 @@ hour markers and seat both hands on the hub.
 - **Factory Studio** builds and playtests web projects in an offline browser. Its
   optional Blender tools author editable scenes and animation, run scene checks,
   and bake garments with NeDO.
-- **Factory swarms** assign files to parallel workers, run independent builds,
-  and reconcile candidates against executable checks.
+- **[Swarm mode](docs/FACTORY-SWARMS.md)** keeps one conversation while
+  Bantam divides work among local agents. You can also watch independent
+  owners build and test modules in a separate Factory job.
 - **Recorded builds** let you [play the games](https://bantam-admin.github.io/bantam-factory/#builds)
   and [inspect the coding benchmarks](https://bantam-admin.github.io/bantam-factory/fights.html).
 
 Optional local knowledge and persistent memory are available through
 [Commonplace](docs/COMMONPLACE.md).
+
+## Run a swarm
+
+Type `:swarm` in Factory chat, or open a terminal in your project and run
+`bantamfactory swarm`. From a checkout, use `./bin/bantamfactory swarm`.
+Select a local Qwen4 worker with native tools and at least two slots.
+
+```text
+bantam ❯ :swarm
+bantam swarm ❯ Review the parser and its tests. Which cases are missing?
+bantam swarm ❯ Add those cases and run the tests.
+bantam swarm ❯ :swarm off
+```
+
+Ask in your own words. The lead can answer directly or send independent
+assignments to workers who read files and draft changes. The lead edits your
+workspace, runs checks and gives one answer. Use `:swarm status` to see
+elapsed time, busy slots and tokens per second. `:swarm off` keeps your history.
+
+To watch eight owners build a separate example with Docker, type `:swarm demo`.
+Use `:swarm workflow` to inspect the result. [Chat, speed and release checks](docs/FACTORY-SWARMS.md)
 
 ## Run on cloud Codex
 

@@ -22,7 +22,7 @@ import { actionContractUpdateValid } from "./context-updates.js";
 import { editPaths, turnEditApplied } from "./edit-actions.js";
 import { START_WINDOW } from "./executor.js";
 import { repositoryQueryTool } from "./logic/runlog.js";
-import { actionPromptMenu, actionPromptRules } from "./action-protocol.js";
+import { actionPromptMenu, actionPromptRules, SWARM_DELEGATE_FEATURE, SWARM_LEAD_RULE } from "./action-protocol.js";
 import { composeRulesBlock } from "./prompt-rules.js";
 import { formatContractStateAudit, parseCollectionContractAudit } from "./contract-state-audit.js";
 import { formatContractAssertionStation } from "./contract-assertion-station.js";
@@ -46,7 +46,12 @@ const REASONING_EFFORT_TEXT = {
 
 export function systemPrompt({ actionFeatures = [], maxTurns = null, sandboxedShell = true, outputTokenCap = null, reasoningEffort = null, compactRules, diffusionTools = false, nativeTools = false } = {}) {
   if (nativeTools) {
-    return 'You are Bantam, a coding assistant. Inspect the workspace, make the requested changes, and verify them with the available functions. Group independent reads when useful. Submit one mutation at a time. Use done with a factual summary when the task is complete. Check the requirements beyond the visible examples. Distinguish stated behavior from assumptions.'
+    const role = actionFeatures.includes(SWARM_DELEGATE_FEATURE) ? SWARM_LEAD_RULE
+      : 'Inspect the workspace, make the requested changes, and verify them with the available functions. Group independent reads when useful.';
+    const finish = actionFeatures.includes(SWARM_DELEGATE_FEATURE)
+      ? 'Use respond for questions and reviews. Use done only after making changes.'
+      : 'Use done with a factual summary when the task is complete.';
+    return 'You are Bantam, a coding assistant. ' + role + ' Submit one mutation at a time. ' + finish + ' Check the requirements beyond the visible examples. Distinguish stated behavior from assumptions.'
       + (sandboxedShell ? ' Shell commands run in fresh offline sandboxes. Workspace files persist between calls.' : '')
       + (Number.isSafeInteger(maxTurns) && maxTurns > 0 ? ` You have ${maxTurns} tool turns.` : '');
   }

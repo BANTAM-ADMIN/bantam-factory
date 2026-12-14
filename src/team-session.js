@@ -9,6 +9,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 import { writeJsonAtomic, writeTextAtomic } from "./atomic-file.js";
+import { reuseGuidance } from "./reuse-guidance.js";
 import { classifyTaskIntent } from "./task-intent.js";
 import {
   applyTrioArm,
@@ -132,7 +133,7 @@ export class TeamSession {
     );
     const scoutNames = scoutArms.map((arm) => arm.name);
     const scoutTasks = Object.fromEntries(
-      scoutArms.map((arm) => [arm.name, specialistPrompt(arm.name, request)]),
+      scoutArms.map((arm) => [arm.name, specialistPrompt(arm.name, request, intent)]),
     );
     const scout = await this.engine.runTurn(request, {
       signal,
@@ -386,11 +387,12 @@ function teamArms(includeLocal) {
   return arms;
 }
 
-function specialistPrompt(name, task) {
+function specialistPrompt(name, task, intent) {
+  const guidance = stage => intent === "implementation" ? reuseGuidance(stage) : "";
   const instruction = {
     local: [
       "Act as the read-only repository scout.",
-      "Locate the relevant code, architecture, and dependencies.",
+      guidance("plan") + "Locate the relevant code, architecture, and dependencies.",
       "Return a compact evidence report with concrete paths and risks.",
     ],
     luna: [
@@ -401,7 +403,7 @@ function specialistPrompt(name, task) {
     ],
     sol: [
       "Act as the read-only adversarial reviewer. Do not repeat the ordinary implementation plan.",
-      "Attack likely solutions at boundary conditions, failure ordering, concurrency/lifecycle seams, unsafe assumptions, and integration hazards.",
+      guidance("review") + "Attack likely solutions at boundary conditions, failure ordering, concurrency/lifecycle seams, unsafe assumptions, and integration hazards.",
       "Return only a risk-ranked ADVERSARIAL CHECKS list with concrete counterexamples or probes.",
       "Keep the complete list under 8,000 characters and prioritize observed code gaps over hypothetical rewrites.",
     ],

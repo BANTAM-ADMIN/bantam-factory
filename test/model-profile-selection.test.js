@@ -189,3 +189,18 @@ test("the local unconfigured model keeps the Qwen dogfood profile", (t) => {
   assert.equal(client.profileName, "qwen");
   assert.equal(deriveThinkPrefills(client.assistantPrefill).canThink, true);
 });
+
+test("parallel local conversations keep their own requested server slot across await", async t => {
+  const model = new ModelClient({profile: "qwen4-native", apiUrl: null});
+  t.after(() => model.close());
+  const getSlot = () => JSON.parse(model.buildRequest("Choose the next action.").body).id_slot;
+  const slots = await Promise.all([0, 7, 47].map(slot => model.withServerSlot(slot, async () => {
+    await new Promise(resolve => setImmediate(resolve));
+    return getSlot();
+  })));
+  assert.deepEqual(slots, [0, 7, 47]);
+  assert.equal(getSlot(), undefined);
+  const api = new ModelClient({apiUrl: "https://example.test/v1"});
+  t.after(() => api.close());
+  assert.equal(api.withServerSlot(3, () => JSON.parse(api.buildRequest("test").body).id_slot), undefined);
+});

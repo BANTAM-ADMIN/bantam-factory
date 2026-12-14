@@ -64,6 +64,16 @@ export const FILE_OPS_FEATURE = "file_ops";
 export const PROBE_ACTION_FEATURE = "probe";
 // The live Jev decision engine (Jev mode, `:jev tool on`); see docs/JEV-MODE.md.
 export const JEV_DECIDE_FEATURE = "jev_decide";
+export const SWARM_DELEGATE_FEATURE = "swarm_delegate";
+export const SWARM_FILES_FEATURE = "swarm_files";
+export const SWARM_APPLY_FEATURE = "swarm_apply";
+export const SWARM_LEAD_RULE = [
+  "Swarm mode. Lead a team of local specialists. Focus on the latest request. Earlier proposals are context only.",
+  "Start independent named files together with parallel_files. For fixes or new files choose draft immediately when available. For a read-only question choose review. Include a known test or source as reference. Workers see the full request. Omit redundant focus.",
+  "For open-ended investigations that need tools or discovery, use delegate with short assignments instead.",
+  "Check worker evidence and drafts. Use apply_drafts for sound edits without rewriting them. Address missing work yourself, run the requested checks, then give one concise answer.",
+  "Handle simple questions, small related changes and conversational follow-ups directly. Respect explicit requests about using workers.",
+].join(" ");
 export const REA_MCP_FEATURE = "rea_mcp";
 export const EDIT_CONFIRMATION_FEATURE = "confirm_edit";
 
@@ -301,6 +311,40 @@ export const ACTION_DEFINITIONS = deepFreeze([
       'Each probe uses fresh offline Docker isolation, separate from the workspace. List 0-16 exact input files; immutable copies appear under subject/ with their relative paths. All three commands start in /probe. Fixture files AND /tmp persist between its stages; shell variables, working-directory changes, and processes do not. A NEW probe starts empty. Import the copied subject instead of retyping it. A probe result is scoped evidence, NEVER whole-task verification; run the ordinary project verifier separately.',
     ],
   }),
+  define("delegate", [
+    recordArray("tasks", {
+      fields: [string("label"), string("task")],
+      minItems: 2, maxItems: 8,
+      grammarRule: "swarm-assignments", itemGrammarRule: "swarm-assignment", inlineGrammar: true,
+    }),
+  ], {
+    example: { a: "delegate", tasks: [
+      { label: "Parser", task: "Inspect the parser and propose a fix for empty fields." },
+      { label: "Tests", task: "Inspect the tests and draft regression cases for empty fields." },
+    ] },
+    help: " Send 2–8 independent tasks to parallel local workers. Each sees the user request. Keep each label and task short. They can inspect project files and draft code. Only you can edit, run tests and answer the user.",
+  }, {
+    feature: SWARM_DELEGATE_FEATURE,
+    rules: [SWARM_LEAD_RULE],
+  }),
+  define("parallel_files", [
+    string("mode"),
+    recordArray("files", {
+      fields: [string("p"), string("reference", { optional: true })],
+      minItems: 2, maxItems: 16,
+      grammarRule: "swarm-files", itemGrammarRule: "swarm-file", inlineGrammar: true,
+    }),
+    string("focus", { optional: true }),
+  ], {
+    example: { a: "parallel_files", mode: "draft", files: [
+      { p: "src/a.js", reference: "test/a.test.js" }, { p: "src/b.js" },
+    ] },
+    help: " Dispatch 2–16 independent paths in one call. mode=draft for bug fixes, edits or new files (proposals only). mode=review for read-only questions. Optional reference is a related file or matching test directory. Each worker sees the user's request.",
+  }, { feature: SWARM_FILES_FEATURE }),
+  define("apply_drafts", [string("ids")], {
+    example: { a: "apply_drafts", ids: "1,2" },
+    help: " Apply 1–8 reviewed proposals by comma-separated draft numbers from parallel_files, using the normal checked write_batch. Use ids none to skip them. Run tests afterward.",
+  }, { feature: SWARM_APPLY_FEATURE }),
   define("decide", [
     string("q"),
     string("state", { optional: true, allowEmpty: true }),

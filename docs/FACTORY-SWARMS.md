@@ -1,9 +1,198 @@
 # Run a Bantam swarm
 
+## Talk to one lead
+
+Type `:swarm` in your current Factory chat. Or open your project in an
+interactive terminal and run `bantamfactory swarm`. From a checkout, use
+`./bin/bantamfactory swarm`. Select a running local Qwen4 llama.cpp worker
+with native tools, the slots API and at least two slots. The prompt changes
+to `bantam swarm ❯`. Describe the work as you normally would.
+
+```text
+bantam ❯ :swarm
+bantam swarm ❯ Check the parser, command line and tests for inconsistent defaults.
+bantam swarm ❯ Fix the mismatches and run the relevant tests.
+bantam swarm ❯ What changed in the command line?
+bantam swarm ❯ :swarm off
+```
+
+Bantam keeps the conversation, workspace and verifier. The lead can answer
+on its own or divide work among local specialists. Workers see the current
+request and their assignment. They can inspect project files and propose
+code. Only the lead can edit the workspace, run commands and ask you for
+approval. It releases its model slot while the workers run. You'll see the
+assignments and a live count of returned reports, then one answer.
+
+- Type a correction while Bantam works to steer the lead at its next step.
+  **Ctrl-C** stops the current request and its workers.
+- `:swarm status` shows the current server, the last worker round and the
+  last request. A follow-up can say `lead only` even when the previous
+  worker round is still visible.
+- `:swarm 2` or `:swarm 4` limits the team. Choose any number from 2 to 8.
+  `:swarm auto` lets the lead use up to eight slots as needed. The server
+  configuration stays the same. A limit is a ceiling, so a brief follow-up
+  can use just the lead. `:swarm off` continues in regular chat.
+- `:swarm demo` runs the separate eight-owner example below. After a demo,
+  start or run, `:swarm workflow` and `:swarm watch` use the most recent
+  build in this conversation. `:swarm help` shows the short guide.
+
+For small edits, the cost of assigning and reviewing work can outweigh the
+benefit of parallelism. Independent modules with clear contracts and fast
+checks are a good fit for a Factory job. Compare elapsed time through the
+final check, including time the lead spends integrating results.
+
+### What the workers do
+
+For independent files the lead can queue up to 16 assignments at once.
+As soon as a slot frees up, the next file can start. A specialist reads
+its assigned file and an optional reference, such as a matching test.
+It sends back a finding or a proposed change. A new file uses a single
+constrained draft. An edit must match exactly one place in the source.
+Broader investigations can still use workers that search and inspect files.
+
+Workers cannot run commands or write to the project. The lead reviews
+the proposals, can decline any of them, and can select up to eight edits
+at a time. Each selection goes through the normal batch write checks,
+approvals and rollback. A changed target invalidates the batch. Set
+`BANTAM_WRITE_BATCH=0` to keep edits in the lead's individual edit tools.
+
+The lead normally handles short, related edits and their tests itself.
+Ask it to use workers explicitly to make parallel work available on a
+small task. With the default thinking setting, routine dispatch and
+selection use direct responses. Recovery can use reasoning. An explicit
+`--think` setting takes precedence for the lead.
+
+### Read the timings
+
+Use `:swarm status` after a request.
+
+- **Last request** measures the time inside Bantam, including the worker
+  rounds and checks. An external terminal timer also counts input handling
+  and returning to the prompt. The last round has its own shorter clock.
+- **End to end** divides fresh input and generated tokens from the lead
+  and its workers by the full request time. Cache hits are excluded from
+  fresh input. Missing cache splits leave the fresh rate blank.
+- **Per slot** weights the server's rates by how long each request spent
+  in its prefill and generation phases. Concurrent requests overlap.
+- **Server** samples busy slots across the endpoint, including other
+  clients. Peak, average and time at full capacity are estimates. Very
+  short bursts may fall between samples.
+
+For a fair comparison, keep the same model loaded and use separate clean
+copies of a task with the same checks. Compare regular chat with
+`:swarm 2`, `:swarm 4` and `:swarm 8`. Record which results pass and how
+long each takes through verification. More workers can increase output
+per second while adding work for the lead.
+
+## Start a separate job and see it run
+
+Use a running local Qwen4 llama.cpp worker with native tools, the slots API
+and Docker. For another loopback port, pass `--endpoint http://127.0.0.1:PORT`
+to each worker command. The default is `http://127.0.0.1:8080`.
+[Local model setup](FIRST-RUN-SETUP.md)
+
+```sh
+./bin/bantamfactory swarm status
+./bin/bantamfactory swarm demo --job-id metrics
+```
+
+The [example](../examples/factory/swarm-metrics/brief.txt) builds eight
+reporting functions. Each owner works in a private coding cell and can
+inspect its own public check. The assembled library must also pass
+`release.check.mjs`. `--reuse-check` allows an eligible unchanged submission
+to reuse a successful supervisor check. Factory still verifies the handoff
+and runs the release tests. Use a fresh job ID for a new run or omit the ID
+to let Factory pick one. For the equivalent explicit command, use
+
+```sh
+demo=examples/factory/swarm-metrics
+./bin/bantamfactory swarm start --brief-file "$demo/brief.txt" \
+  --checks-dir "$demo" --independent --reuse-check --job-id another-run
+```
+
+Open another terminal in the same directory. You can attach with `watch`
+as soon as planning begins. It follows the job into the build automatically.
+While planning, JSON reports sequence zero and no active stations. The
+browser floor is available once the route has been created.
+
+```sh
+./bin/bantamfactory swarm watch metrics
+./bin/bantamfactory swarm watch metrics --once --json
+./bin/bantamfactory swarm floor metrics
+```
+
+The terminal shows working, checking, queued, waiting, passed and held
+owners. The activity column shows the latest tool or unmet dependency.
+During a foreground build, the slot meter samples the local server once a
+second and includes requests from other jobs. The worker may have fewer
+busy slots than owners in flight because some owners are running checks.
+The rates divide fresh input and output tokens from finished attempts by
+elapsed build time. They exclude planning. Missing measurements stay blank.
+Watchers read the job files and never poll the worker.
+
+Use the arrow keys or **j** and **k** to page, **g** to return to the first
+page, **d** to hide the live board while the build continues, or **q** to
+detach a watcher. **Ctrl-C** stops the foreground command. Stopping a
+watcher leaves its job running. The browser floor also replays saved work.
+
+`start`, `run` and `watch` show the board automatically in an interactive
+terminal. Use `--no-tui` for plain text, `--tui` to request the board or
+`NO_COLOR=1` to omit color. Pipes and `--json` always stay machine-readable.
+Inside Factory chat, type `:swarm status`, `:swarm start "your brief"` or
+`:swarm watch metrics`. Chat uses the workspace, the current local endpoint
+when available and its own Ctrl-C handler. Quote paths with spaces.
+Use `bantamfactory swarm --help` for the full command list. The existing
+`bantam factory swarm` commands still work. With redirected input or output,
+the bare `bantamfactory swarm` prints help.
+
+After a measured run, inspect the job without contacting the model.
+
+```sh
+./bin/bantamfactory swarm workflow metrics
+./bin/bantamfactory swarm workflow metrics --json
+```
+
+Factory saves the plan under `plans/<job-id>/` and the result, workflow
+profile and successful candidate under `swarm/<job-id>/` in the Factory
+home. The default home is `.bantam/factory` in the working directory.
+Use the same `--factory-home DIR` or `BANTAM_FACTORY_HOME` in both terminals.
+The workflow report counts tokens from the build, across all slots, divided
+by elapsed build time including checks. Planning time is separate. Missing
+cache counts leave fresh input throughput unknown.
+
+## Choose the assignments and checks
+
+- **Brief only.** `swarm start "your brief"` plans the work and reviews
+  generated examples. A passing candidate is a `completed-unverified`
+  preview. Supply a separate `--acceptance-test FILE` for independent release.
+- **Named files.** Pass `--checks-dir DIR` with one `<owner>.check.mjs`
+  per module and a `release.check.mjs` for the assembled project. Factory
+  groups planning requests for large checked briefs, up to 48 owners.
+  Use `--acceptance-test FILE` to add a separate private gate.
+- **Independent files.** Add `--independent` only when modules need no
+  imports from other assigned files. Each line starting with `id.mjs:`
+  addresses that owner. Unlabeled lines are shared. Direct assignment
+  skips the planner. Omit this switch when files depend on each other.
+- **Existing plan.** `swarm run PLAN.json --agent-loop --agent-mode adaptive --measure`
+  uses native tools and records workflow timings. Without `--agent-loop`,
+  `run` uses the existing structured source writer.
+
+`swarm status` reports server-wide slot usage and context without sending
+a prompt. `--slots N` caps concurrency for this job and leaves the worker
+configuration alone. By default, `start` uses the smaller of the server's
+slot count and the number of owners. Dependencies can limit ready work.
+With eight slots and enough independent files, four dispatcher threads
+can coordinate up to twelve assignments in flight, including owners in
+verification. A slot can start the next model request while a check finishes.
+Tune `--in-flight` and `--dispatchers` separately if needed.
+
+## Choose a mode
+
 Choose the mode by the output you need and who should decide the next action.
 
 | Command | Who coordinates | When to use it |
 | --- | --- | --- |
+| `swarm start` | Factory plans, assigns tool-using owners and measures the job. | You have a brief or a directory of operator checks. |
 | `factory swarm run` | Bantam schedules one writer per module as its dependencies pass. | You can specify the exports and test the modules together. Set `--slots 1` to run the owners in sequence. |
 | `factory swarm pair` | Bantam starts the owner team and an independent whole-project writer, waits for both, then verifies the handoff. | A second implementation may catch a mistake that spans several otherwise correct modules. |
 | `factory swarm studio` | A model chooses the next action. It can delegate files, open the site in Chromium, inspect screenshots and request changes. | You want a playable game or static site and a record of the model exercising it. |
@@ -70,6 +259,33 @@ printf '%s\n' 'Exercise a repeated request after the caller changes the first re
 ```
 
 ## Plan a new job or direct a web project
+
+By default, the planner looks for permitted built-ins and existing exports before
+adding code. It checks how callers use arguments, results and failure cases.
+This also applies to repository plans and replans. Peer review and self-review
+look for a concrete failure and the smallest complete fix. For example, if
+the contract says `record(receipt)`, a caller cannot assume that
+`record(id, receipt)` works or that the method returns the receipt.
+
+Set `BANTAM_REUSE_FIRST=0` for one command to restore the previous prompts.
+Use `BANTAM_REUSE_FIRST=1` to enable the guidance explicitly. The switch
+does not change saved plans, module writer instructions, scheduling, code
+reuse from previous builds or verification gates. A plan generated with the
+guidance can change the brief that a writer receives.
+
+Two failures in the supplied examples motivated this guidance. In the box
+office, passing an ID as the first argument of `journal.record` broke receipt
+replay. In copydesk, counting UTF-16 units in one module and code points in
+another broke edits after an emoji. In two local trials of the three example
+briefs with three seed offsets, each setting passed 17 of 18 builds. The
+guided peer reviewer repaired the Unicode case on replay. Both reviewers
+missed the empty booking name and declined booking cases. This small
+comparison gives no evidence of a higher overall build pass rate.
+
+To compare prompts yourself, run the following plan command once per
+setting, save each plan separately and run both against the same operator
+checks. Changing the switch only when running a saved plan skips the
+planner comparison.
 
 For a new module swarm, give the planner the public behavior, name the exported functions and specify what callers should observe across files. The example writes a proposed plan. Review its interfaces and supply the test files it names before building. To use existing checks, put `<owner>.check.mjs` for each owner and `release.check.mjs` in a dedicated directory and pass `--checks-dir` with its path. [Plans, shared examples and owner reuse](FACTORY-GETTING-STARTED.md#build-several-javascript-modules-in-parallel)
 

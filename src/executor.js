@@ -6,6 +6,7 @@
 // single noisy command can't blow up the context window.
 
 import fs from "node:fs";
+import { stage } from "./workflow-profile.js";
 import { TIMEOUT_LOCALIZATION } from "./stream-contract-guidance.js";
 import path from "node:path";
 import os from "node:os";
@@ -141,6 +142,9 @@ export class Executor {
     this.probeEnabled = opts.probeEnabled ?? envEnabled(process.env.BANTAM_PROBE);
     // Jev mode's decide tool: async (action) => observation text, or null when off.
     this.jevDecide = typeof opts.jevDecide === "function" ? opts.jevDecide : null;
+    this.swarmDispatch = typeof opts.swarmDispatch === "function" ? opts.swarmDispatch : null;
+    this.swarmFiles = opts.swarmFiles ?? null;
+    this.allowDrafts = opts.allowDrafts === true;
     this.reaMcpCall = typeof opts.reaMcpCall === "function" ? opts.reaMcpCall : null;
     this.reaMcpDiscover = typeof opts.reaMcpDiscover === "function" ? opts.reaMcpDiscover : null;
     this.fullReadContext = opts.fullReadContext === true;
@@ -387,6 +391,17 @@ export class Executor {
     return this._reviewedWrites.size > 0;
   }
 
+  // A selection is not an approval. Expand it before the ordinary edit
+  // policies run and bind it to the exact bytes and targets the team saw.
+  resolveSwarmDrafts({ ids }) {
+    if (!this.swarmFiles || !this.allowDrafts) throw Error("Worker drafts are disabled.");
+    const drafts = this.swarmFiles.take(ids);
+    const action = { a: "write_batch", files: drafts.map(d => d.file) };
+    this._confirmedWrites.set(action, { action: structuredClone(action), targets: drafts.map(d => d.target) });
+    this.assertConfirmedWrite(action);
+    return action;
+  }
+
   resolveEditConfirmation(action) {
     if (!this.editConfirmations) throw new Error("Edit confirmation receipts are disabled");
     const pending = this._reviewedWrites.get(action.id);
@@ -428,7 +443,7 @@ export class Executor {
   }
 
   /** Execute one validated action; observations retain their legacy string form. */
-  async execute(action, { signal = null } = {}) {
+  async execute(action, { signal = null, readOnlyTest = false } = {}) {
     this.lastShellExecution = null;
     if (signal?.aborted) {
       return { observation: "[interrupted] The user stopped this action before it started.", interrupted: true };
@@ -451,13 +466,29 @@ export class Executor {
         case "delete_file": return this.executeEdit(action, () => this.deleteFile(action));
         case "move_file": return this.executeEdit(action, () => this.moveFile(action));
         case "shell": {
-          const shellResult = await this.shell(action, { signal });
+          const shellResult = await this.shell(action, { signal, readOnlyTest });
           const result = typeof shellResult === "string" ? { observation: shellResult } : shellResult;
           return { ...result, shellExecution: this.lastShellExecution };
         }
         case "probe": {
           if (!this.probeEnabled) return { observation: "ERROR: probe is disabled; enable BANTAM_PROBE=1 for this experimental action.", shellExecution: null, verificationEvidence: null };
           return await runProbe(this.workspace, action, { signal, dockerImage: this.dockerImage, processRunner: this.processRunner });
+        }
+        case "delegate": {
+          if (!this.swarmDispatch) return { observation: "ERROR: delegation is disabled." };
+          return { observation: await this.swarmDispatch(action.tasks, { signal }) };
+        }
+        case "parallel_files": {
+          if (!this.swarmFiles) return { observation: "ERROR: file workers are disabled." };
+          return { observation: await this.swarmFiles.dispatch(action, this, this.allowDrafts) };
+        }
+        case "apply_drafts": {
+          // Accepted IDs must already have been expanded by runAgent before
+          // permission checks. The sole non-editing choice is a rejection.
+          if (!this.swarmFiles || !this.allowDrafts || action.ids !== "none")
+            return { observation: "ERROR: unreviewed draft selection." };
+          this.swarmFiles.decline();
+          return { observation: "Drafts declined. No files changed. Make any needed edits yourself." };
         }
         case "decide": {
           if (!this.jevDecide) return { observation: "ERROR: decide needs Jev mode (:jev on, then :jev tool on)." };
@@ -1242,7 +1273,7 @@ export class Executor {
     }
   }
 
-  async shell({ c }, { signal = null } = {}) {
+  async shell({ c }, { signal = null, readOnlyTest = false } = {}) {
     this.lastShellExecution = null;
     const requestedCommand = c;
     const cwdError = shellCwdError(c, this.workspace);
@@ -1361,8 +1392,10 @@ export class Executor {
     // node --test gets a per-test cap well under the run cap.
     const command = withNodeTestTimeout(c, timeoutMs);
     const startedAt = Date.now();
+    if (readOnlyTest && (this.shellSandbox !== "docker" || this.shellNetwork || netGrantOnce || !testCommand))
+      throw Error("read-only test execution requires an offline Docker test");
     const res = await runShellProcess(this.realWorkspace, command, {
-      timeoutMs,
+      timeoutMs, workspaceReadOnly: readOnlyTest,
       shellSandbox: this.shellSandbox,
       shellNetwork: this.shellNetwork || netGrantOnce,
       dockerImage: this.dockerImage,
@@ -1379,6 +1412,7 @@ export class Executor {
     // Refused commands never reach this boundary and leave this field null.
     this.lastShellExecution = {
       command: c, requestedCommand, executedCommand: command,
+      ...(readOnlyTest && {workspaceReadOnly: true}),
       exitCode: res.code ?? null,
       stdout: String(res.stdout ?? ""), stderr: String(res.stderr ?? ""),
       timedOut: Boolean(res.timedOut), interrupted: Boolean(res.aborted),
@@ -2031,13 +2065,13 @@ export async function runShellProcess(workspace, command, {
           llmBridge: bridge,
         })
       : hostShellRunner(realWorkspace, command, explicitEnv, { pipefail });
-    const res = await processRunner(runner.file, runner.args, {
+    const res = await stage("tool.shell", () => processRunner(runner.file, runner.args, {
       cwd: realWorkspace,
       timeoutMs,
       env: runner.env,
       signal,
       onOutput,
-    });
+    }));
     if (runner.cleanupName && (res.timedOut || res.bufferExceeded || res.aborted)) {
       // Cleanup must outlive the canceled signal; otherwise an interrupted `docker
       // run` can leave its named container consuming resources after the REPL returns.

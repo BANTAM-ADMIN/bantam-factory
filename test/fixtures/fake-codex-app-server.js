@@ -164,6 +164,9 @@ lines.on("line", (line) => {
     ? JSON.stringify({ a: 'write_file', p: 'large.txt', content: ' '.repeat(6000) + '"\\end' })
     : promptText.startsWith('decorated action fixture\n')
     ? JSON.stringify({ a: 'write_file', p: 'result.js', content: 'export const answer = 42;\n' }) + '\nExtra prose, not a second action.'
+    : params.model === "gpt-swarm-test" && params.outputSchema?.properties?.modules
+    ? JSON.stringify({ modules: params.outputSchema.properties.modules.items.properties.id.enum.map(id =>
+      ({ id, brief: "Public helper " + id, handoff: "read(n)", dependsOn: [] })) })
     : params.outputSchema
     ? JSON.stringify({
       a: "respond",

@@ -27,9 +27,15 @@ const EVENT_ID = /^sha256:[a-f0-9]{64}$/;
 const PRODUCT_REVISION = /^(?:tree|artifact|product):[A-Za-z0-9._:+-]+$/;
 
 export class FactoryTraveler {
+  #events = [];
+  #audit = travelerAudit();
+
+  // The live history is private. Readers can retain snapshots without
+  // invalidating the validated prefix or changing another reader's view.
+  get events() { return this.#events.slice(); }
+
   constructor({ jobId, routeRef, initialProductRevision, time = new Date().toISOString() }) {
     this.jobId = requireId(jobId, "job id");
-    this.events = [];
     this.append("job.accepted", {
       routeRef: requireString(routeRef, "route ref"),
       initialProductRevision: requireProductRevision(initialProductRevision, "initial product revision"),
@@ -38,32 +44,42 @@ export class FactoryTraveler {
 
   append(type, payload, { time = new Date().toISOString() } = {}) {
     if (!EVENT_TYPES.has(type)) throw new Error(`unsupported factory event type: ${type}`);
-    if (type === "job.accepted" && this.events.length > 0) throw new Error("job.accepted must be the first factory event");
+    if (type === "job.accepted" && this.#events.length > 0) throw new Error("job.accepted must be the first factory event");
     const normalizedPayload = normalizeEventPayload(type, payload);
     const body = {
       schema: 1,
       kind: EVENT_KIND,
       jobId: this.jobId,
-      seq: this.events.length + 1,
-      previous: this.events.at(-1)?.id ?? null,
+      seq: this.#events.length + 1,
+      previous: this.#events.at(-1)?.id ?? null,
       type,
       time: requireTimestamp(time),
       payload: normalizedPayload,
     };
     const event = deepFreeze({ ...body, id: hashBody(body) });
-    const candidate = [...this.events, event];
-    auditFactoryTraveler(candidate);
-    this.events.push(event);
+    this.#audit.accept(event);
+    this.#events.push(event);
     return event;
   }
 
   snapshot() {
-    return deepFreeze(JSON.parse(canonicalJson(this.events)));
+    return deepFreeze(JSON.parse(canonicalJson(this.#events)));
   }
 }
 
 export function auditFactoryTraveler(events) {
   if (!Array.isArray(events) || events.length === 0) throw new Error("factory traveler must contain events");
+  const audit = travelerAudit();
+  for (const event of events) audit.accept(event);
+  return audit.summary();
+}
+
+// Reuse the same state transitions for the append path and for auditing an
+// arbitrary persisted journal from scratch. Advance only after all checks for
+// the event have passed. No state is shared between jobs or replay calls.
+function travelerAudit() {
+  let index = 0;
+  let previous = null;
   const attempts = new Map();
   const releasedProducts = new Set();
   const containedProducts = new Set();
@@ -75,10 +91,8 @@ export function auditFactoryTraveler(events) {
   let routePlan = null;
   let initialProduct = null;
   let terminal = false;
-  for (let index = 0; index < events.length; index++) {
-    const event = events[index];
-    requireEventEnvelope(event, index, jobId, events[index - 1]);
-    if (jobId === null) jobId = event.jobId;
+  function accept(event) {
+    requireEventEnvelope(event, index, jobId, previous);
     if (terminal) throw new Error(`factory event follows terminal job disposition at sequence ${event.seq}`);
     const payload = normalizeEventPayload(event.type, event.payload);
     if (canonicalJson(payload) !== canonicalJson(event.payload)) {
@@ -191,14 +205,14 @@ export function auditFactoryTraveler(events) {
     } else if (event.type === "job.blocked") {
       terminal = true;
     }
+    if (jobId === null) jobId = event.jobId;
+    previous = event;
+    index++;
   }
-  return deepFreeze({
-    ok: true,
-    jobId,
-    eventCount: events.length,
-    initialProductRevision: initialProduct,
-    terminal,
-  });
+  function summary() {
+    return deepFreeze({ ok: true, jobId, eventCount: index, initialProductRevision: initialProduct, terminal });
+  }
+  return { accept, summary };
 }
 
 export function factoryFrameAt(events, sequence = events.length) {

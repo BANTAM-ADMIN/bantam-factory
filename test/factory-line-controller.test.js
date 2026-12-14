@@ -361,3 +361,43 @@ describe("headless pluggable factory line", () => {
     }), /ungranted authority: workspace.write/);
   });
 });
+
+it("worker progress can defer its journal sync only, even if the adapter throws", async t => {
+  const { LaneJournal, BlobStore } = await import("../src/journal.js");
+  const records = [], blobs = [];
+  const append = LaneJournal.prototype.append, put = BlobStore.prototype.put;
+  t.mock.method(LaneJournal.prototype, "append", function(type, payload, options) {
+    records.push([payload.event?.type, options?.durability ?? "strict"]);
+    return append.call(this, type, payload, options);
+  });
+  t.mock.method(BlobStore.prototype, "put", function(value, options) {
+    blobs.push(options?.durability ?? "strict");
+    return put.call(this, value, options);
+  });
+  for (const bufferTelemetry of [true, false]) for (const fail of [false, true]) {
+    const root = factoryRoot(), jobId = "lane";
+    const { registry, route, assets } = line();
+    records.length = 0;
+    const overrides = fail ? {
+      "model.edit/v1": async (_, { emit }) => {
+        emit("patch-applied", { paths: ["index.js"] });
+        throw new Error("deliberate stop");
+      },
+    } : {};
+    const controller = new FactoryLineController({
+      root, jobId, registry, route, initialProductRevision: "tree:a",
+      authority: ["workspace.read", "workspace.write"], bufferTelemetry,
+      adapters: adapters([], overrides), gauges: passingGauges(assets),
+    });
+    await controller.run();
+    assert.ok(blobs.length && blobs.every(d => d === "strict"));
+    const i = records.findIndex(([name]) => name === "station.telemetry");
+    assert.ok(i > 0);
+    assert.equal(records[i][1], bufferTelemetry ? "deferred" : "strict");
+    assert.ok(records.slice(i+1).some(([,d]) => d === "strict"));
+    assert.ok(records.every(([name,d]) => d === "strict" || name === "station.telemetry"));
+    const store = new FactoryStore(root), events = store.load(jobId);
+    assert.deepEqual(store.getEvidence(events[i].payload.artifactRef), { paths: ["index.js"] });
+    assert.equal(events.at(-1).type === "job.released", !fail);
+  }
+});

@@ -9,6 +9,7 @@
 // never sees — this is what makes a Bantam run objectively pass/fail.
 
 import fs from "node:fs";
+import { stage } from "./workflow-profile.js";
 import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
@@ -25,7 +26,10 @@ import { parseDiffusionGemmaAction } from './diffusiongemma-output.js';
 import { canResumeWriteFile, writeFileContinuationGrammar } from "./output-limit-continuation.js";
 import { createOutputCheckpointStore, partialOutputData } from './output-checkpoint.js';
 import { acquireModelLock } from "./model-lock.js";
-import { frameInjection } from "./logic/attendant.js";
+import { draftCheck } from "./factory/check-draft.js";
+import { groupCommand } from "./factory/public-steps.js";
+import { appendSnapshot, milestoneView, selectNativeTools, verifiedHandoff } from "./factory/agent-mode.js";
+import { frameInjection, isSupervisorFeedback } from "./logic/attendant.js";
 import { trustedReviewEvidenceEnd } from "./run-continuation.js";
 import { missingSourceRead } from "./source-read-recovery.js";
 import { Executor, runShellProcess, withNodeTestTimeout, START_WINDOW } from "./executor.js";
@@ -172,6 +176,9 @@ import {
   LINE_EDIT_FEATURE,
   PROBE_ACTION_FEATURE,
   JEV_DECIDE_FEATURE,
+  SWARM_DELEGATE_FEATURE,
+  SWARM_FILES_FEATURE,
+  SWARM_APPLY_FEATURE,
   REA_MCP_FEATURE,
   EDIT_CONFIRMATION_FEATURE,
 } from "./action-protocol.js";
@@ -233,6 +240,7 @@ import { forgetOpenFile, noteOpenFile, renderOpenFiles } from "./open-files.js";
 import { evaluateDoneGates } from "./done-gates.js";
 import { unresolvedRunFailure } from "./logic/evidence-guard.js";
 import { verificationVerdict } from "./done-guard.js";
+import { classifyTaskIntent } from "./task-intent.js";
 import { taskRequiresVisualPreview, taskRequiresInteractivePreview } from "./logic/preview-evidence.js";
 import { deliveryFor, BLOCK, WARN } from "./gate-policy.js";
 import { detectSpecGap, formatSpecGap } from "./logic/spec-gap-detector.js";
@@ -433,35 +441,42 @@ export async function runAgent(options = {}) {
   let reaMcp = options.reaMcp ?? null;
   let ownsReaMcp = false;
   let commonplaceTool = null;
-  // The local model serves one slot; concurrent runs thrash its KV cache into
-  // pure re-prefill. Hold the endpoint's single-flight lock for the whole run
-  // (see src/model-lock.js). Codex still carries ModelClient's fallback local
-  // endpoint while apiMode is false. Route by the active transport so cloud
-  // sessions never probe or acquire that unrelated local server's lock.
+  // Hold a local capacity lease for the whole tool loop. A swarm has already
+  // discovered the server's capacity before dispatching its owners.
+  // Cloud transports can carry a fallback local URL and need no local lease.
   const inheritedLease = options.inspectionLease ?? null;
   const inherited = inheritedLease ? inspectionLeases.get(inheritedLease) : null;
   if (inheritedLease && (!inherited?.lending || inherited.borrowed || inherited.endpoint !== model.endpoint)) {
     throw Error("invalid or already borrowed inspection model lease");
   }
   if (inherited) inherited.borrowed = true;
-  const lock = inherited ? null : await acquireModelLock({
+  // A lead waiting for its own workers must not retain a slot. In particular,
+  // two simultaneous leads must never exhaust the pool before dispatch.
+  const lead = options.swarmDispatch && process.env.BANTAM_MODEL_LOCK !== "0";
+  const turnLeases = !inherited && model.withTurnLeases && (lead ||
+    (options.factoryInterleave && options.factoryFreshFile
+      && options.factoryAgentMode === "adaptive" && options.pinModelSlot));
+  const lock = inherited || turnLeases ? null : await stage("model.leaseWait", () => acquireModelLock({
     endpoint: model.apiMode || model.codex === true || model.codexBacked === true
       ? null : model.endpoint,
+    slots: options.modelSlotCapacity,
+    preferHighSlots: model.preferHighSlots,
+    signal: options.signal,
     onWait: (info) => options.onEvent?.({
       type: "model_lock_wait",
       holderPid: info.holderPid,
       waitedMs: info.heldForMs,
     }),
-  });
+  }));
   const lease = {};
   const leaseState = { endpoint: model.endpoint, lending: false, borrowed: false };
   inspectionLeases.set(lease, leaseState);
   const boundary = options.inspectionBoundary;
-  const inspectionBoundary = boundary ? async context => {
+  const inspectionBoundary = boundary && !turnLeases ? async context => {
     leaseState.lending = true;
     try { return await boundary({ ...context, inspectionLease: lease }); }
     finally { leaseState.lending = false; }
-  } : null;
+  } : boundary;
   let runToken = null;
   try {
     if (!reaMcp && process.env.BANTAM_REA_MCP === "1") {
@@ -478,7 +493,20 @@ export async function runAgent(options = {}) {
       const receipt=await commonplaceTool.startTask(options.task);
       options.onEvent?.({type:'commonplace_auto_recall',...receipt});
     }
-    const result=await runAgentCore({ ...options, model, reaMcp, inspectionBoundary, commonplaceTool });
+    const work = async () => {
+      const check = options.factoryDraftCheck && options.factoryAgentMode === "adaptive"
+        && options.pinModelSlot && !options.factoryFreshFile && options.assertionGrounding
+        && !inherited && lock?.capacity > 1 && options.shellSandbox === "docker" && options.shellNetwork === false
+        ? await draftCheck({ model, capacity: lock.capacity, task: options.task, file: options.factoryHandoffFile,
+            signal: options.signal, onEvent: options.onEvent }) : null;
+      try {
+        return await runAgentCore({ ...options, model, reaMcp, inspectionBoundary, commonplaceTool, check });
+      } finally { await check?.close(); }
+    };
+    const result = turnLeases
+      ? await model.withTurnLeases(options.modelSlotCapacity, options.factoryInterleave, work)
+      : options.pinModelSlot && lock && model.withServerSlot
+      ? await model.withServerSlot(lock.slot, work, options.factoryAgentMode === "adaptive" ? lock.capacity : null) : await work();
     if(commonplaceTool){
       result.commonplaceMemory=commonplaceTool.workflowReceipt;
       try {
@@ -510,6 +538,7 @@ function extraModelStationsEnabled(model) {
 
 async function runAgentCore({
   task,
+  currentRequest = task,
   supportingContext = "",
   inheritedInstructionScope = null,
   workspace,
@@ -737,6 +766,13 @@ async function runAgentCore({
   contractAssertionStation = process.env.BANTAM_CONTRACT_ASSERTION_STATION ?? "off",
   copyPreservationStation = process.env.BANTAM_COPY_PRESERVATION_STATION ?? "off",
   assertionGrounding = false,
+  factoryAgentMode = null,
+  factoryFreshFile = false,
+  factoryReuseCheck = false,
+  factoryPublicTests = null,
+  check: blindCheck = null,
+  factoryCompactHistory = false,
+  factoryRequests = null,
   factoryHandoffFile = null,
   factoryHandoffProbe = null,
   factoryCallerCheck = null,
@@ -771,6 +807,9 @@ async function runAgentCore({
   probeEnabled = envTruthy(process.env.BANTAM_PROBE),
   // Jev mode's decide tool (src/jev/commands.js jevDecideTool): null keeps the verb out of the grammar.
   jevDecide = null,
+  swarmDispatch = null,
+  swarmFiles = null,
+  fastSwarm = false,
   reaMcp = null,
   commonplaceTool = null,
   // Direct delete/move actions only for tasks that explicitly name those file
@@ -940,6 +979,10 @@ async function runAgentCore({
   // Local models must be able to confirm retained proposals too: regenerating
   // a large refused rewrite can change its identity and restart review forever.
   const editConfirmations = process.env.BANTAM_EDIT_CONFIRMATION !== "0";
+  const fileTeam = swarmDispatch && swarmFiles && !advisoryMode &&
+    !["read_file", "delegate", "parallel_files"].some(a => callerExcludedActions.includes(a)) ? swarmFiles : null;
+  const allowDrafts = Boolean(fileTeam && writeBatch &&
+    !["apply_drafts", "write_batch", "write_file", "replace"].some(a => callerExcludedActions.includes(a)));
   const baseActionFeatures = [
     ...(editConfirmations ? [EDIT_CONFIRMATION_FEATURE] : []),
     ...(lineEditEnabled ? [LINE_EDIT_FEATURE] : []),
@@ -948,6 +991,9 @@ async function runAgentCore({
     ...(fileOperationPolicy.enabled ? [FILE_OPS_FEATURE] : []),
     ...(probeEnabled ? [PROBE_ACTION_FEATURE] : []),
     ...(jevDecide ? [JEV_DECIDE_FEATURE] : []),
+    ...(swarmDispatch ? [SWARM_DELEGATE_FEATURE] : []),
+    ...(fileTeam ? [SWARM_FILES_FEATURE] : []),
+    ...(allowDrafts ? [SWARM_APPLY_FEATURE] : []),
     ...(reaMcp?.tools?.length && typeof reaMcp.call === "function" ? [REA_MCP_FEATURE] : []),
   ];
   // Codex places the response schema before conversation history. Changing a
@@ -962,9 +1008,12 @@ async function runAgentCore({
   // Is this a "build/create something" request (vs a question or a small edit)? On these the
   // deliverable is running code, so a plan-only answer before any file exists is premature —
   // the build-first guard below pushes the model to start writing instead of describing.
-  const buildRequest = interactive && !advisoryMode
-    && /\b(build|create|implement|rebuild|remake|recreate|scaffold|port|generate|make)\b/i.test(String(task))
-    && !/^\s*(what|why|how|is|are|should|could|can|do|does|where|when|which|who)\b/i.test(String(task).trim());
+  // Chat's task includes old requests and proposed next steps. An old "build"
+  // must never force a write when the user just asked a follow-up question.
+  const swarmQuestion = interactive && swarmDispatch && currentRequest && classifyTaskIntent(currentRequest) === "advisory";
+  const buildRequest = interactive && !advisoryMode && !swarmQuestion
+    && /\b(build|create|implement|rebuild|remake|recreate|scaffold|port|generate|make)\b/i.test(String(currentRequest))
+    && !/^\s*(what|why|how|is|are|should|could|can|do|does|where|when|which|who)\b/i.test(String(currentRequest).trim());
   let buildRespondRejections = 0;
   // Mirror the executor's sandbox resolution so the prompt teaches the physics
   // the shell will actually have (per-action docker container vs host shell).
@@ -999,6 +1048,9 @@ async function runAgentCore({
     inspectMaxChars: readObservationMaxChars,
     probeEnabled,
     jevDecide,
+    swarmDispatch,
+    swarmFiles: fileTeam,
+    allowDrafts,
     reaMcpCall: reaMcp?.call,
     reaMcpDiscover: reaMcp?.discover,
     fullReadContext,
@@ -1181,7 +1233,10 @@ async function runAgentCore({
   const taskOutputPaths = extractTaskOutputPaths(task);
   const limitedCheck = limitedVerificationCheck(verificationScript, task, taskOutputPaths);
   const recoverySources = limitedCheck?.sources ?? [];
-  const withVerificationNote = (text) => (verificationScript
+  const withVerificationNote = (text) => (factoryPublicTests && verificationScript === groupCommand && factoryFreshFile
+    ? text + "\n\nThe supervisor runs `" + groupCommand + "` after edits. The check uses read-only sources and an empty writable /tmp. Repair failures. Manual tests cannot replace this check."
+      + (limitedCheck ? "\n" + limitedCheck.message : "")
+    : verificationScript
     ? `${text}\n\nVerification for this task — run it yourself with shell after an edit, do not wait to be told:\n  ${verificationScript}`
       + (limitedCheck ? `\n${limitedCheck.message}` : "")
       + (verificationWorkspaceReadOnly ? "\nConfigured acceptance verification runs in Docker with the entire source workspace READ-ONLY and a fresh writable /tmp. Tests must create temporary fixtures with the platform temp directory (for Node: os.tmpdir() + fs.mkdtempSync), not inside the source workspace, and must not depend on scratch files from earlier shell actions. Ordinary edits and manual shell commands remain writable; their green results do not substitute for this read-only configured check. The harness runs the configured check before accepting done." : "")
@@ -1671,7 +1726,18 @@ async function runAgentCore({
   // retried in model.complete(); here we (a) shrink the included history on a
   // context-window overflow and retry, and (b) on any unrecoverable error end the
   // run cleanly so the workspace is still graded on the work done so far.
-  let historyCap = Infinity;   // prompt turns to include; shrinks (monotonic) on overflow
+  let historyCap = Infinity;
+  // A local slot benefits from one stable rebase. Grow with new turns but
+  // never page discarded history back into the front of the next request.
+  const stableWindow = factoryAgentMode === "adaptive" && extensionTrajectory && nativeActions;
+  const additions = stableWindow && factoryFreshFile && factoryRequests ? new WeakMap() : null;
+  const milestones = stableWindow && factoryCompactHistory && factoryRequests ? milestoneView() : null;
+  let trimmedThrough = 0;
+  const shrinkWindow = () => {
+    const base = Number.isFinite(historyCap) ? historyCap : turns.length + 1;
+    historyCap = Math.max(1, Math.floor(base / 2));
+    if (stableWindow) trimmedThrough = Math.max(trimmedThrough, turns.length - historyCap);
+  };
   let modelError = null;       // set once when a completion is unrecoverable
   let lastCompleteError = null;
   let lastCompleteFailure = null;
@@ -2136,8 +2202,12 @@ async function runAgentCore({
   const assertionGroundingReviews = new Map();
   const assertionCorrectionAttempts = new Set();
   let assertionRecovery = [];
-  const assertionPublicBasisSha256 = crypto.createHash("sha256")
-    .update(JSON.stringify({ task, documents: suppliedTaskDocuments })).digest("hex");
+  // A milestone changes the public contract for independent reviewers. Keep
+  // the writer's original prefix, never include a future request or test here.
+  let auditTask = task;
+  const publicBasis = () => crypto.createHash("sha256")
+    .update(JSON.stringify({ task: auditTask, documents: suppliedTaskDocuments })).digest("hex");
+  let assertionPublicBasisSha256 = publicBasis();
   const failedAssertionReviews = new Map(), rejectedAssertionBundles = new Map();
   const failedAssertionBundleKey = captured => crypto.createHash("sha256")
     .update(JSON.stringify([assertionPublicBasisSha256, captured.scriptIdentity, captured.sourceSha256])).digest("hex");
@@ -2185,7 +2255,7 @@ async function runAgentCore({
       cachedFailedAssertion: true, failedExecutionGeneration: rejected.generation } : assertionGroundingReviews.get(key);
     if (!review) {
       onEvent({ type: "activity", label: "reviewing assertion grounding" });
-      review = await reviewAssertionGrounding({ model, task, documents: suppliedTaskDocuments, assertion, scope, signal });
+      review = await reviewAssertionGrounding({ model, task: auditTask, documents: suppliedTaskDocuments, assertion, scope, signal });
       assertionGroundingReviews.set(key, review);
       metrics.assertionGroundingReviews = (metrics.assertionGroundingReviews ?? 0) + 1;
       metrics.assertionGroundingTokens = (metrics.assertionGroundingTokens ?? 0) + (review.tokens ?? 0);
@@ -2229,7 +2299,7 @@ async function runAgentCore({
     onEvent({ type: "activity", label: "reviewing failed assertion expectation" });
     let review;
     try {
-      review = await reviewAssertionGrounding({ model, task, documents: suppliedTaskDocuments,
+      review = await reviewAssertionGrounding({ model, task: auditTask, documents: suppliedTaskDocuments,
         assertion: captured.assertion, scope: "focused", focusSite, signal });
     } catch (error) {
       // The worker process has already completed. Cancellation of this
@@ -2338,7 +2408,9 @@ async function runAgentCore({
         source:configuredHistoryBudget ? 'operator-history' : configuredContextTokens ? 'operator-context' : 'runtime'});
       historyCharBudget = nextBudget;
     }
-    const candidates = capHistoryTurns(h, historyCap, { pinHead: extensionTrajectory });
+    if (stableWindow && trimmedThrough) historyCap = Math.max(1, turns.length - trimmedThrough);
+    const capped = capHistoryTurns(h, historyCap, { pinHead: extensionTrajectory });
+    const candidates = milestones ? milestones.project(capped) : capped;
     let retained = historyWindow(candidates);
     // An unchanged note is normally appended only once. Once that turn leaves
     // the history window, equality with lastFoldedGuidance no longer proves
@@ -2382,7 +2454,9 @@ async function runAgentCore({
         }
       }
     }
-    return retained;
+    return milestones ? milestones.concise(retained, turnRenderCache, info => {
+      onEvent({type:"factory_reminder_fold",...info});
+    }) : retained;
   };
   // Count the rendered bytes, not an annotation that might have been clipped.
   // This boundary is the exact prompt passed to ModelClient, NOT evidence that
@@ -2419,15 +2493,23 @@ async function runAgentCore({
   const safeComplete = async (makePrompt, completeOpts) => {
     let compactingDiffusion = false;
     let oversizedPrompt = null;
+    let retriedPinnedHistory = false;
     let attemptedPrompt = null;
     for (let shrink = 0; shrink < 8; shrink++) {
       try {
         const withPenalty = degeneratePenalty
           ? { ...completeOpts, presencePenalty: degeneratePenalty }
           : completeOpts;
-        const prompt = makePrompt();
+        const prompt = stage("prompt.build", makePrompt);
         attemptedPrompt = prompt;
-        if (prompt === oversizedPrompt) return null;
+        // The last pinned turns can outlive a cap change. A byte-identical
+        // prompt would normally be terminal, but native menus can still be
+        // rebuilt and the reply budget measured against that smaller render.
+        const pinnedRetry = prompt === oversizedPrompt;
+        if (pinnedRetry) {
+          if (!stableWindow || !withPenalty.qwen4Native || retriedPinnedHistory) return null;
+          retriedPinnedHistory = true;
+        }
         noteContextUpdatePrompt(prompt);
         if (model.diffusionGemma && typeof model.inspectContext === 'function') {
           const budget = await model.inspectContext(prompt, { ...withPenalty, signal });
@@ -2444,7 +2526,12 @@ async function runAgentCore({
           }
           onEvent({ type: 'context_budget', ...budget });
         }
-        const out = await model.complete(prompt, signal ? { ...withPenalty, signal } : withPenalty);
+        const options = pinnedRetry
+          ? { ...withPenalty, qwen4Native: { ...withPenalty.qwen4Native, fitRemaining: true } }
+          : stableWindow && withPenalty.qwen4Native && historyCap > 2 && turns.length > 3
+          ? { ...withPenalty, qwen4Native: { ...withPenalty.qwen4Native, trimHistoryFirst: true } }
+          : withPenalty;
+        const out = await stage("model.turn", () => model.complete(prompt, signal ? { ...options, signal } : options));
         // The server does not THROW when the prompt overruns the slot — it
         // silently trims the prompt to fit and returns a generation cut short,
         // flagged only by `truncated: true`. So the context_overflow shrink below
@@ -2454,8 +2541,7 @@ async function runAgentCore({
         // ~2.5 minutes apiece, with no signal anywhere bantam could see.
         // Treat the flag exactly as the thrown error is treated: halve history.
         if (out?.truncated && shrink < 7) {
-          const base = Number.isFinite(historyCap) ? historyCap : turns.length + 1;
-          historyCap = Math.max(1, Math.floor(base / 2));
+          shrinkWindow();
           metrics.contextTrims = (metrics.contextTrims ?? 0) + 1;
           onEvent({ type: "context_trim", historyCap, cause: "truncated", promptTokens: out.promptTokens ?? null });
           continue;
@@ -2485,8 +2571,7 @@ async function runAgentCore({
         }
         if (e.code === "context_overflow") {
           oversizedPrompt = attemptedPrompt;
-          const base = Number.isFinite(historyCap) ? historyCap : turns.length + 1;
-          historyCap = Math.max(1, Math.floor(base / 2));
+          shrinkWindow();
           metrics.contextTrims = (metrics.contextTrims ?? 0) + 1;
           onEvent({ type: "context_trim", historyCap, ...(e.inputTokens === undefined ? {} : {
             cause: "rendered_context_budget", inputTokens: e.inputTokens,
@@ -2625,6 +2710,9 @@ async function runAgentCore({
     .flatMap((update) => (update.paths ?? []).map((entry) => `${entry.path}:${update.generation}`)));
   let terminalClosureAvailable = false;
   let lastFactoryHandoffGeneration = -1;
+  let lastFactoryHandoffCoverage = null;
+  let lastFactoryCheckGeneration = -1;
+  let pendingFactoryProof = null;
   let lastFactoryProbeGeneration = -1;
   let factoryClosingAvailable = false;
   // The caller kills the run at the wall budget. Stop starting work turns once
@@ -2642,7 +2730,7 @@ async function runAgentCore({
     // Context recovery (AIMD): if a past overflow trimmed history (historyCap went finite), gently
     // probe for more each turn. The overflow handler's multiplicative halving is the backstop if we
     // overreach — so one transient overflow no longer cripples the rest of a long run permanently.
-    if (Number.isFinite(historyCap)) {
+    if (!stableWindow && Number.isFinite(historyCap)) {
       const next = historyCap + 2;
       historyCap = next >= turns.length ? Infinity : next;   // reached full history -> uncap
       onEvent({ type: "context_grow", historyCap: Number.isFinite(historyCap) ? historyCap : null });
@@ -2669,10 +2757,30 @@ async function runAgentCore({
         // tears (operator design, 2026-08-19).
         const review = m.kind === 'review' && trustedReviewEvidenceEnd({action:null, observation:m.text}) !== null;
         const turn = { i: turns.length, action: null, observation: review ? m.text : frameInjection(m) };
+        if (additions && m.appendTo && isSupervisorFeedback(turn)) {
+          const snapshot = appendSnapshot(workspace, factoryHandoffFile, m, factoryRequests().length);
+          if (snapshot) additions.set(turn, snapshot);
+        }
+        if (milestones && m.milestone) milestones.recordUpdate(turn, m, factoryRequests());
+        if (milestones?.remember(turns, m, { command: verificationScript, generation: workspaceEditGeneration,
+            number: factoryRequests().length })) {
+          onEvent({ type: "factory_history_fold", turn: turn.i, generation: workspaceEditGeneration, number: m.milestone });
+        }
         turns.push(turn);
         if (review) onEvent({type:'trusted_review', turn:turn.i, observation:turn.observation});
         else if (m.kind === 'supervisor') onEvent({ type: 'supervisor_feedback', turn: turn.i, chars: turn.observation.length });
         if (!review) onEvent({ type: "injection", message: typeof m === "string" ? m : m.text, kind: typeof m === "string" ? "user" : m.kind });
+      }
+      if (factoryRequests && msgs?.length && factoryAgentMode === "adaptive") {
+        const next = [task, ...factoryRequests()].join("\n\n");
+        if (auditTask !== next) {
+          auditTask = next;
+          assertionPublicBasisSha256 = publicBasis();
+          assertionGroundingReviews.clear();
+          pendingAssertionCorrection = null;
+          rejectedCompletionCoverage = null;
+          onEvent({ type: "factory_contract_updated", generation: workspaceEditGeneration });
+        }
       }
       if (terminalClosureTurn && (msgs || []).some(Boolean)) break;
     }
@@ -2685,7 +2793,7 @@ async function runAgentCore({
       const {key,assertion,command,review}=pendingAssertionCorrection;
       assertionCorrectionAttempts.add(key);
       onEvent({type:'activity',label:'proposing assertion correction'});
-      const proposal=await proposeAssertionCorrection({model,task,documents:suppliedTaskDocuments,assertion,review,signal});
+      const proposal=await proposeAssertionCorrection({model,task:auditTask,documents:suppliedTaskDocuments,assertion,review,signal});
       metrics.assertionCorrectionAttempts=(metrics.assertionCorrectionAttempts??0)+1;
       metrics.assertionCorrectionTokens=(metrics.assertionCorrectionTokens??0)+(proposal?.tokens??0);
       onEvent({type:'assertion_correction_proposal',generation:workspaceEditGeneration,command,proposal,executionEvidence:false});
@@ -2755,8 +2863,11 @@ async function runAgentCore({
       ? streamObligationDecision(task, streamVerification, workspaceEditGeneration) : null;
     const copyDecision = copyStationEnabled && hasAuthoredWork
       ? copyPreservationDecision(task, copyVerification, workspaceEditGeneration, copyTaskDocuments) : null;
-    const unchangedRejectedCompletion = rejectedCompletionCoverage !== null
-      && rejectedCompletionCoverage === completionCoverageIdentity(currentCoverageAssertions());
+    const coverageAfterRefusal = rejectedCompletionCoverage === null ? null : currentCoverageAssertions();
+    const coverageIdentity = coverageAfterRefusal && completionCoverageIdentity(coverageAfterRefusal);
+    const unchangedRejectedCompletion = rejectedCompletionCoverage !== null && rejectedCompletionCoverage === coverageIdentity;
+    const newFactoryCoverage = factoryAgentMode === "adaptive" && coverageAfterRefusal?.length
+      && !unchangedRejectedCompletion && coverageIdentity !== lastFactoryHandoffCoverage;
     const contractAuditPhase = contractAuditPhaseState(copyDecision || streamDecision
       ? { ...auditRecovery, needsFocused: true, configuredCommand: verificationScript } : cliDecision
       ? { ...auditRecovery, needsCli: true, configuredCommand: verificationScript } : unchangedRejectedCompletion
@@ -2873,6 +2984,12 @@ async function runAgentCore({
     if (contractAuditPhase.active && !exec.hasPendingEditConfirmation()) {
       requestedExclusions.push(EDIT_CONFIRMATION_FEATURE);
     }
+    // The native transport otherwise interprets plain text as done. A review
+    // mentioning a "fix" could then trigger an empty-build objection and force
+    // edits. Offer respond for the answer. Once anything changes, all the
+    // ordinary completion and verification rules apply.
+    if (swarmQuestion && !editedPathsThisRun.size && !requestedExclusions.includes("respond"))
+      requestedExclusions.push("done");
     const excludeThisTurn = [...new Set([...(terminalClosureTurn
       ? [...callerExcludedActions, ...[...enabledTurnVerbs].filter(verb => verb !== "done")]
       : requestedExclusions), ...contractAuditPhase.excludeVerbs])]
@@ -3184,15 +3301,33 @@ async function runAgentCore({
     const needsOperatorProbe = Boolean(factoryHandoffProbe && (auditRecovery?.needsFocused || stateAuditPending)
       && legalTurnVerbs.includes("shell") && !pendingExternalChanges.size && !currentFailure && !assertionRecoveryNote
       && authoredReadPaths.has(factoryHandoffFile) && lastFactoryProbeGeneration !== workspaceEditGeneration);
+    // Newly executed assertions can request a new review of the same
+    // implementation. A prior refusal stays in force until that review passes.
+    const resubmitEvidence = newFactoryCoverage && assertionRecovery.length > 0
+      && assertionRecovery.every(r => r.scope === "completion")
+      && !auditRecovery && !stateAuditPending && !currentFailure && !cliDecision && !copyDecision && !streamDecision;
     const supervisorHandoff = Boolean(factoryHandoffFile && !needsOperatorProbe && legalTurnVerbs.includes("done")
       && configuredResult?.status === "pass" && !pendingExternalChanges.size
-      && !assertionRecoveryNote && (!verificationWorkflow || verificationWorkflow.phase === "ready")
-      && lastFactoryHandoffGeneration !== workspaceEditGeneration
+      && (resubmitEvidence || (!assertionRecoveryNote && (!verificationWorkflow || verificationWorkflow.phase === "ready")))
+      && (lastFactoryHandoffGeneration !== workspaceEditGeneration || newFactoryCoverage)
       && authoredReadPaths.has(factoryHandoffFile)
       && fs.lstatSync(path.join(workspace, factoryHandoffFile), { throwIfNoEntry: false })?.isFile());
     if (factoryClosingTurn && (!supervisorHandoff || wallDeadlineReached())) break;
+    let publicReceipt = null;
     if (supervisorHandoff) {
       lastFactoryHandoffGeneration = workspaceEditGeneration;
+      lastFactoryHandoffCoverage = coverageIdentity;
+      if (pendingFactoryProof && !currentFailure && !auditRecovery && !stateAuditPending
+          && !assertionRecoveryNote && !pendingExternalChanges.size) {
+        const cached = verifiedHandoff(pendingFactoryProof, { generation: workspaceEditGeneration,
+          turn: turns.length, previous: turns.at(-1), command: verificationScript,
+          executedCommand: withNodeTestTimeout(verificationScript, verificationTimeoutMs) });
+        if (cached) {
+          doneVerificationProof = cached;
+          publicReceipt = cached.publicReceipt ?? null;
+          onEvent({ type: "factory_check_reused", generation: workspaceEditGeneration });
+        }
+      }
       action = { a: "done", summary: "Submitted " + factoryHandoffFile + " for independent final verification." };
       onEvent({ type: "factory_handoff", generation: workspaceEditGeneration, file: factoryHandoffFile,
         verifiedTurn: configuredResult.turn, command: configuredResult.command });
@@ -3218,6 +3353,19 @@ async function runAgentCore({
     // pinned probe passes first, run the configured check before judging coverage.
     const previousTurn = turns.at(-1);
     const previousEvidence = previousTurn?.verificationEvidence;
+    // Offer a real check, once per clean, direct edit. This uses the same
+    // shell, evidence and DONE gates as a model-requested command. Failed
+    // checks and unresolved audit work always go back to the agent.
+    if (!action && nativeActions && factoryAgentMode === "adaptive" && factoryHandoffFile
+        && !factoryClosingTurn && !terminalClosureTurn && !configuredResult && !assertionRecoveryNote
+        && !auditRecovery && !stateAuditPending && !pendingExternalChanges.size
+        && verificationScript && legalTurnVerbs.includes("shell") && previousTurn && turnEditApplied(previousTurn)
+        && editPaths(previousTurn.action).includes(factoryHandoffFile)
+        && lastFactoryCheckGeneration !== workspaceEditGeneration && authoredReadPaths.has(factoryHandoffFile)) {
+      lastFactoryCheckGeneration = workspaceEditGeneration;
+      action = { a: "shell", c: verificationScript };
+      onEvent({ type: "factory_handoff_verification", generation: workspaceEditGeneration, command: verificationScript });
+    }
     if (!action && !factoryClosingTurn && factoryHandoffProbe && !configuredResult && !assertionRecoveryNote
         && !pendingExternalChanges.size && legalTurnVerbs.includes("shell")
         && previousTurn?.actionSource === "factory-supervisor" && previousTurn.action?.a === "shell"
@@ -3710,10 +3858,36 @@ async function runAgentCore({
       }
       const actionPrefill = pendingWrite?.prefill ?? assistantPrefill;
       if (pendingWrite) assistantPrefill = actionPrefill + pendingWrite.prefix;
+      const pendingConfirmation = factoryAgentMode && nativeActions && exec.hasPendingEditConfirmation();
+      const stagedWrite = pendingConfirmation && turns.at(-1)?.editOutcome?.reason === "confirmation_required"
+        ? turns.at(-1).action?.a : null;
+      const focusJs = nativeActions && !pendingWrite && !pendingConfirmation && factoryAgentMode === "adaptive" && sandboxedShell
+        && assertionGrounding && attempt === 0 && /\.[cm]?js$/i.test(factoryHandoffFile ?? "")
+        && legalTurnVerbs.includes("shell") && !currentFailure && !pendingExternalChanges.size
+        && !cliDecision && !streamDecision && !copyDecision && !lineEditRecoveryTurn
+        && Boolean((unchangedRejectedCompletion && !assertionRecovery.some(r => r.scope === "focused"))
+          || (missingDirectChecks && assertionRecovery.length) || (auditRecovery?.needsFocused
+          && !auditRecovery.checkCandidate && !assertionRecovery.length));
+      if (focusJs) onEvent({ type: "factory_direct_assertion", generation: workspaceEditGeneration });
+      const append = additions && attempt === 0 && !pendingWrite && !pendingConfirmation && !focusJs
+        && !currentFailure && !verificationWorkflow && !lineEditRecoveryTurn && !recoveryEvidence
+        && !metrics.invalid && !pendingExternalChanges.size && legalTurnVerbs.includes("replace")
+        && additions.get(turns.at(-1));
+      if (append) onEvent({ type: "factory_append_offered", generation: workspaceEditGeneration });
+      // Focus only the first decision after a fresh set of proposals. The
+      // lead may accept a subset or decline and investigate with all tools.
+      // The full legal edit mask still applies to the expanded transaction.
+      const reviewDrafts = allowDrafts && !attempt && !pendingWrite && !pendingConfirmation
+        && !pendingExternalChanges.size && turns.at(-1)?.action?.a === "parallel_files"
+        && fileTeam.hasDrafts() && legalTurnVerbs.includes("apply_drafts") && legalTurnVerbs.includes("write_batch");
       const actionConstraints = pendingWrite ? { grammar: pendingWrite.grammar }
         : { grammar: recipientGrammar ?? turnActionGrammar, jsonSchema: turnActionJsonSchema };
       onEvent({ type: "activity", label: "generating" });
-      const out = await safeComplete(
+      // This is the same narrowly scoped tool turn already authorized for
+      // a worker to propose its own assertion. No review or test is skipped.
+      const proposal = focusJs && blindCheck && !factoryRequests && !abortRequested()
+        ? await blindCheck.take() : null;
+      const out = proposal ?? await safeComplete(
         () => {
           const built = gaugeExtensionPrefix(buildPrompt({ nativeTools: nativeActions && !pendingWrite, diffusionTools: model.diffusionGemma === true, compactRules, readObservationMaxChars, fullReadContext, instructionScopeText, refreshedReads, freezeNewest: preservePromptAttempts, pendingPromptPrelude: promptPrelude, pendingPromptAttempts: promptAttempts, onRenderedObservation: recordReadDelivery, task, env, maxTurns, profileText, sandboxedShell, turns: capTurns(historyForPrompt), assistantPrefill, historyPrefill: bareHistory ? bareTurnPrefill : model.historyPrefill, skillsText: extensionTrajectory ? extensionHeadSkillsText : skillsText, planText: extensionTrajectory ? extensionHeadPlanText : planText, contractText: taskContractText, extensionTrajectory, extensionWorkingSet, outputTokenCap: modelOutputTokenCap(model, { action: true }), reasoningEffort, reanchorText, finalReanchorText: finalDecisionReanchor, openFilesText, openPaths, readPaths: completeReadPaths, interactive, toolsText, commonplaceText: commonplaceTool?.startupContext, actionFeatures: baseActionFeatures, unslimPaths: echoedPaths, repoContextTurn: repositoryTurnId, repoContextQuery: repositoryText ? repositoryState?.query : "", repositoryHeadText: extensionTrajectory ? (extensionHeadRepositoryText ?? "") : "", template: promptTemplate, thinkEnabled, slimSuccessfulShellActions: successfulShellReplaySlim, immutableHistory, everSlimmedPaths, preserveSlimmedControlAnnotations, renderCache: extensionTrajectory ? turnRenderCache : null }));
           lastDecisionPrompt = typeof built === "string" ? built : JSON.stringify(built);
@@ -3722,8 +3896,25 @@ async function runAgentCore({
         },
         {
           ...(useGrammar ? actionConstraints : {}),
-          ...(nativeActions && !pendingWrite ? { qwen4Native: { verbs: legalTurnVerbs,
-            thinkMode: nativeActionOnlyRetry ? "off" : thinkMode, history: qwen4History,
+          ...(nativeActions && !pendingWrite ? { qwen4Native: {
+            focusJs,
+            ...(append && { append }),
+            verbs: reviewDrafts ? ["apply_drafts"]
+              : focusJs ? ["shell"] : append ? ["replace"] : selectNativeTools(legalTurnVerbs, { mode: factoryAgentMode, freshFile: factoryFreshFile,
+              pendingConfirmation, stagedWrite,
+              preloadedCheck: Boolean(supportingContext), followUp: isSupervisorFeedback(turns.at(-1)),
+              turn: turns.length, retry: attempt > 0, recovery: Boolean(verificationWorkflow || currentFailure
+                || lineEditRecoveryTurn || recoveryEvidence || pendingExternalChanges.size || metrics.invalid) }),
+            sharedMenu: Boolean(factoryAgentMode),
+            leanSchema: factoryAgentMode === "adaptive" && attempt === 0 && !verificationWorkflow && !currentFailure
+              && !recoveryEvidence && !lineEditRecoveryTurn && !metrics.invalid && !pendingExternalChanges.size,
+            // Native "auto" enables high reasoning even for routing, selecting
+            // draft IDs and reporting a clean check. Reserve it for recovery
+            // in default swarm chat. An explicit --think setting still wins.
+            thinkMode: nativeActionOnlyRetry || (fastSwarm && thinkMode === "auto"
+              && !attempt && !currentFailure && !verificationWorkflow && !pendingExternalChanges.size
+              && !(turns.at(-1)?.shellExecution?.exitCode > 0 || turns.at(-1)?.editOutcome?.applied === false))
+              ? "off" : thinkMode, history: qwen4History,
             prefixState: qwen4PrefixState,
             onPrefix: receipt => onEvent({ type: "qwen4_rendered_prefix", ...receipt }),
           } } : {}),
@@ -3810,12 +4001,16 @@ async function runAgentCore({
         }
         degeneratePenalty = 0;
         let normalizedAction = normalizeWorkspaceAction(parsed.action);
-        if (normalizedAction.a === "confirm_edit") {
+        const applyDrafts = normalizedAction.a === "apply_drafts";
+        if (applyDrafts || normalizedAction.a === "confirm_edit") {
           try {
-            if (!editConfirmations || callerExcludedActions.includes("confirm_edit")) {
+            if (applyDrafts) {
+              if (!allowDrafts || !legalTurnVerbs.includes("apply_drafts") || !legalTurnVerbs.includes("write_batch"))
+                throw new Error("Worker drafts are unavailable at this checkpoint.");
+              if (normalizedAction.ids !== "none") normalizedAction = exec.resolveSwarmDrafts(normalizedAction);
+            } else if (!editConfirmations || callerExcludedActions.includes("confirm_edit")) {
               throw new Error('Action "confirm_edit" is disabled by the caller policy.');
-            }
-            normalizedAction = exec.resolveEditConfirmation(normalizedAction);
+            } else normalizedAction = exec.resolveEditConfirmation(normalizedAction);
           } catch (error) {
             metrics.invalid++;
             repairObs = String(error.message);
@@ -3828,7 +4023,7 @@ async function runAgentCore({
         }
         const policyActions = normalizedAction.a === "inspect"
           ? [normalizedAction, ...(normalizedAction.ops ?? [])]
-          : parsed.action.a === "confirm_edit" ? [parsed.action, normalizedAction] : [normalizedAction];
+          : applyDrafts || parsed.action.a === "confirm_edit" ? [parsed.action, normalizedAction] : [normalizedAction];
         const maskedAction = (codexStableSchema || nativeActions) && useGrammar
           ? policyActions.find(entry => !legalTurnVerbs.includes(entry.a)) : null;
         if (maskedAction) {
@@ -3843,6 +4038,8 @@ async function runAgentCore({
           continue;
         }
         if (callerExcludedActions.includes(normalizedAction.a)
+            || (normalizedAction.a === "delegate" && !swarmDispatch)
+            || (normalizedAction.a === "parallel_files" && !fileTeam)
             || (normalizedAction.a === "probe" && !probeEnabled)
             || (normalizedAction.a === "decide" && !jevDecide)) {
           metrics.invalid++;
@@ -3882,8 +4079,13 @@ async function runAgentCore({
         }
         action = normalizedAction;
         continuedWrite = resumed && action.a === "write_file";
-        editConfirmation = parsed.action.a === "confirm_edit" ? parsed.action : null;
-        if (action !== parsed.action && !editConfirmation && !parsed.action.checkpoint) {
+        // Replay the selection the model actually made. The expanded,
+        // policy-checked write remains the recorded and executed action.
+        // Replaying whole files here would replace a cached native turn.
+        editConfirmation = parsed.action.a === "confirm_edit" || (applyDrafts && action.a === "write_batch")
+          ? parsed.action : null;
+        if (applyDrafts) onEvent({ type: "swarm_drafts_selected", ids: parsed.action.ids, paths: action.files?.map(f => f.p) ?? [] });
+        if (action !== parsed.action && !editConfirmation && !applyDrafts && !parsed.action.checkpoint) {
           metrics.workspaceAliasNormalizations++;
           onEvent({ type: "workspace_alias_normalized", original: parsed.action, action });
         }
@@ -4543,7 +4745,13 @@ async function runAgentCore({
           metrics.ledgerPartialOpsSkipped = (metrics.ledgerPartialOpsSkipped ?? 0) + ledgerSplit.covered.length;
           onEvent({ type: "ledger_partial_replay", skipped: ledgerSplit.covered.length, ran: ledgerSplit.remaining.length });
         } else {
-          result = await exec.execute(action, { signal });
+          if (factoryPublicTests && factoryAgentMode === "adaptive" && factoryFreshFile && factoryReuseCheck
+              && supervisorAction && verificationWorkspaceReadOnly && sandboxedShell && !shellNetwork
+              && action.a === "shell" && action.c === groupCommand && action.c === verificationScript) {
+            ({ result, receipt:publicReceipt } = await stage("verify.publicSuite", () =>
+              factoryPublicTests.run(exec.realWorkspace, () =>
+                stage("tool.execute", () => exec.execute(action, { signal, readOnlyTest:true })))));
+          } else result = await stage("tool.execute", () => exec.execute(action, { signal }));
         }
       }
     }
@@ -4926,7 +5134,7 @@ async function runAgentCore({
       editsSinceBestSnapshot += 1;   // the regression guard only judges runs that follow an edit
       outcomeCycles.noteWorkspaceChanged();
     }
-    if (result.shellExecution) result.shellExecution.workspaceReadOnly = false; // Ordinary worker shells keep their writable workspace.
+    if (result.shellExecution) result.shellExecution.workspaceReadOnly = Boolean(publicReceipt && result.shellExecution.workspaceReadOnly === true);
     result.verificationEvidence = verificationEvidence({
       execution: result.shellExecution,
       configuredCommand: verificationScript,
@@ -4945,6 +5153,24 @@ async function runAgentCore({
       generation: workspaceEditGeneration,
       invalidated: shellChangedWorkspace || Boolean(result.shellScopeRollback?.violations?.length),
     });
+    pendingFactoryProof = null;
+    if (factoryReuseCheck && factoryAgentMode === "adaptive" && factoryFreshFile && supervisorAction
+        && action.a === "shell" && action.c === verificationScript
+        && ((!verificationWorkspaceReadOnly && action.c === "node --test public.check.mjs")
+          || (verificationWorkspaceReadOnly && action.c === groupCommand && publicReceipt && shellReceipt?.workspaceReadOnly))
+        && !flakyVerify && sandboxedShell && !shellNetwork
+        && !collectionAuditEnabled && !contractAuditEnabled && !shellChangedWorkspace
+        && result.verificationEvidence?.status === "pass" && shellReceipt?.exitCode === 0
+        && result.shellExecution.cwd === exec.realWorkspace && !shellReceipt.invalidated) {
+      const execution = result.shellExecution;
+      const classified = classifyVerificationResult({ ...execution, code: execution.exitCode, aborted: execution.interrupted },
+        { root: workspace });
+      if (classified.status === "pass") pendingFactoryProof = { turn: turns.length,
+        generation: workspaceEditGeneration, command: verificationScript,
+        ...(publicReceipt && { publicReceipt }),
+        verification: { ...classified, workspaceReadOnly: verificationWorkspaceReadOnly },
+        evidence: { ...result.verificationEvidence, outputSha256: verificationReceipt(result.verificationEvidence).outputSha256 } };
+    }
     // Preserve every actual execution in controller order. A landing/project
     // check may follow a focused worker assertion in this very turn; the last
     // verificationEvidence alias alone cannot express those two facts. Cached
@@ -6813,7 +7039,7 @@ async function runAgentCore({
         lastContractAuditGeneration = workspaceEditGeneration;
         onEvent({ type: "contract_state_audit_start", generation: workspaceEditGeneration, number: contractAudits });
         try {
-          result.contractStateAudit = await runContractStateAudit({ model, task,
+          result.contractStateAudit = await runContractStateAudit({ model, task: auditTask,
             documents: suppliedTaskDocuments, ...auditSources, generation: workspaceEditGeneration, signal,
             measuredFacts: contractAuditMeasuredFacts({ generation: workspaceEditGeneration,
               sources: auditSources.sources, cliContract, cliReceipt: cliVerification,
@@ -6834,7 +7060,7 @@ async function runAgentCore({
           onEvent({ type: "contract_assertion_start", generation: workspaceEditGeneration,
             auditPromptSha256: result.contractStateAudit.promptSha256 });
           try {
-            result.contractAssertion = await runContractAssertionStation({ workspace, model, task,
+            result.contractAssertion = await runContractAssertionStation({ workspace, model, task: auditTask,
               documents: suppliedTaskDocuments, sources: auditSources.sources,
               audit: result.contractStateAudit, generation: workspaceEditGeneration,
               signal, dockerImage, processRunner: shellProcessRunner });
@@ -7512,12 +7738,15 @@ async function runAgentCore({
     }
     if (result.done && !result.controllerStop && inspectionBoundary) {
       const review = await inspectionBoundary({ turn: turns.length, reason: "completion", signal,
+        ...(supervisorHandoff && publicReceipt && { publicReceipt }),
         changedPaths: [...editPaths(action), ...shellChangedPaths] });
       if (abortRequested()) markInterrupted("self_review");
       if (review?.allowDone !== true || interrupted) {
         result.done = false;
         result.summary = undefined;
-        result.observation += "\n[independent inspection] Completion withheld: current specification coverage is unresolved. The next between-turn review carries the recorded findings.";
+        result.observation += review?.pendingRequest
+          ? "\n[project] Continue with the supervisor's next message."
+          : "\n[independent inspection] Completion withheld: current specification coverage is unresolved. The next between-turn review carries the recorded findings.";
         onEvent({ type: "self_review_completion_withheld", turn: turns.length });
       }
     }

@@ -247,7 +247,7 @@ export function describeImageProvider(provider) {
 // card on an 80-column terminal. `:modes` still renders the whole table.
 export const MODE_DEFAULTS = Object.freeze({
   context: DEFAULT_CONTEXT_MODE, stream: DEFAULT_STREAM_MODE, deepresearch: "off", rooster: "on",
-  usage: "off", image: "off", eyes: "auto",
+  usage: "off", image: "off", eyes: "auto", swarm: "off",
 });
 
 /** True when an entry sits at its default. Compares the value's leading word so

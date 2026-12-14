@@ -36,7 +36,16 @@ test('CLI project green triggers its audit immediately and names the remaining f
     model: { assistantPrefill: '', async complete(prompt, options) {
       if (options.recordLabel === 'contract-cli-assertion') return { content: JSON.stringify(SPEC), tokens: 1 };
       if (prompt.includes('You are a source-code state-machine auditor.')) {
-        audits++;return { content: JSON.stringify({ findings: [], note: '' }), tokens: 1 };
+        // An empty report carries no focused-check obligation. Give the worker
+        // a specific, unverified claim to disprove through the public API.
+        audits++;
+        const finding = {
+          entrypoint: "transform", requirement: "Reject arrays, including empty arrays.",
+          location: "tool.mjs/transform", fixture: "assert.throws(() => transform([]))",
+          expected: "Throws an Error", predicted: "The empty array might be accepted without throwing.",
+          contrast: { observable: "whether the call throws", expectedJson: "true", predictedJson: "false" },
+        };
+        return { content: JSON.stringify({ findings: [finding], note: "" }), tokens: 1 };
       }
       if (workerCalls === 1) {
         assert.equal(audits, 1, 'audit happens before asking the worker for another action');

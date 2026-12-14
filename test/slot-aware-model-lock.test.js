@@ -41,6 +41,24 @@ test("a dead holder's slot is stolen even at capacity 2", async (t) => {
   a.release(); b.release();
 });
 
+test("workers prefer higher slots and can fill the whole pool after the lead yields", async t => {
+  const opts = { endpoint: "http://localhost:9099", slots: 3, lockDir: dir(t), pollMs: 5 };
+  const lead = await acquireModelLock(opts);
+  assert.equal(lead.slot, 0);
+  lead.release();
+  const get = () => acquireModelLock({ ...opts, preferHighSlots: true });
+  const workers = await Promise.all([get(), get(), get()]);
+  assert.deepEqual(workers.map(w => w.slot), [2, 1, 0]);
+  const pending = get();
+  workers[1].release();
+  const next = await pending;
+  assert.equal(next.slot, 1);
+  for (const w of [workers[0], workers[2], next]) w.release();
+  const resumed = await acquireModelLock(opts);
+  assert.equal(resumed.slot, 0);
+  resumed.release();
+});
+
 test("probeSlotCapacity: live count when the server answers, 1 when it cannot", async () => {
   assert.equal(await probeSlotCapacity("http://x", { fetchImpl: async () => ({ ok: true, json: async () => [{}, {}, {}, {}] }) }), 4);
   assert.equal(await probeSlotCapacity("http://x", { fetchImpl: async () => { throw new Error("down"); } }), 1);

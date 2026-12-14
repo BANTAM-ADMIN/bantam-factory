@@ -198,6 +198,7 @@ import {
 } from "../src/trajectory-comparison.js";
 import { runFactoryCommand, resolveFactoryHome } from "../src/factory-cli.js";
 import { chatSwarmTools, connectChatSwarm, parseChatSwarm, swarmChatHelp, waveProgress, waveDetails } from "../src/factory/chat-swarm.js";
+import { profileDetails, startChatProfile } from "../src/factory/chat-profile.js";
 import { FactoryRunTelemetry } from "../src/factory.js";
 import { classifyTaskIntent, ADVISORY_EXCLUDED_ACTIONS } from "../src/task-intent.js";
 
@@ -4388,6 +4389,7 @@ async function repl() {
   let swarmLimit = null;
   let swarmWave = null;
   let lastSwarmWave = null;
+  let activeSwarmProfile = null, lastSwarmProfile = null;
   let lastSwarmJob = null;
   const chatName = () => paint(`1;${C.comb}`, "bantam") + (swarmInfo ? paint(C.beak, " swarm") : "");
   const idlePrompt = () => `${chatName()} ${paint(C.plume, "❯")} `;
@@ -4437,7 +4439,9 @@ async function repl() {
       sinceOutputMs: running ? (outputAt ? now - outputAt : elapsedMs) : null,
       buffered: running && bufferingFilterIn(activity.detail || ""),
     });
-    const phase = swarmInfo && swarmWave?.phase === "work" ? waveProgress(swarmWave) : word;
+    const busy = activeSwarmProfile?.busy();
+    const occupancy = busy != null && process.stdout.columns >= 76 ? " · " + busy + "/" + swarmInfo.slots + " busy" : "";
+    const phase = (swarmInfo && swarmWave?.phase === "work" ? waveProgress(swarmWave) : word) + occupancy;
     return `${chatName()} ${paint(C.beak, spinner)} ${phase}${paint("2", suffix)} ${paint(C.plume, "❯")} `;
   };
 
@@ -5296,7 +5300,7 @@ async function repl() {
       const { mode, words, request: goal, limit } = parseChatSwarm(request.slice(6));
       if (mode === "help") { console.log(swarmChatHelp()); continue; }
       if (mode === "off") {
-        swarmInfo = lastSwarmWave = null;
+        swarmInfo = lastSwarmWave = lastSwarmProfile = null;
         swarmLimit = null;
         rl.setPrompt(idlePrompt());
         emit("  Swarm off  ·  Continuing in this chat.");
@@ -5349,6 +5353,7 @@ async function repl() {
               (swarmInfo && swarmLimit !== null ? "  ·  limit " + swarmLimit : "") +
               (lastSwarmWave ? "  ·  Last round  " + waveProgress(lastSwarmWave) : ""));
             if (lastSwarmWave) console.log(waveDetails(lastSwarmWave, process.stdout.columns));
+            if (lastSwarmProfile) console.log(profileDetails(lastSwarmProfile));
             if (lastSwarmJob) console.log("  Last build  " + lastSwarmJob.jobId + " · " + lastSwarmJob.status + " · :swarm workflow");
           }
           // Explicit Factory jobs use their own job history. Readline owns
@@ -5361,7 +5366,7 @@ async function repl() {
         }
       } catch (error) {
         if (mode === "on" && !activeRunController?.signal.aborted) {
-          swarmInfo = lastSwarmWave = swarmLimit = null;
+          swarmInfo = lastSwarmWave = lastSwarmProfile = swarmLimit = null;
           rl.setPrompt(idlePrompt());
         }
         console.error("  Swarm: " + error.message);
@@ -6051,7 +6056,7 @@ async function repl() {
           try { swarmInfo = await connectChatSwarm(model, activeRunController.signal); }
           catch (error) {
             if (activeRunController.signal.aborted) throw error;
-            swarmInfo = lastSwarmWave = null;
+            swarmInfo = lastSwarmWave = lastSwarmProfile = null;
             swarmLimit = null;
             rl.setPrompt(idlePrompt());
             throw Error(error.message + " Swarm chat is off. Your message was not sent.");
@@ -6161,14 +6166,18 @@ async function repl() {
               : `  REA (reverse-engineering add-on) could help here; install it with ${REA_INSTALL_HINT}, then :rea on.`));
           }
         }
+        if (swarmInfo) activeSwarmProfile = startChatProfile({ info: swarmInfo, model, before: usageBeforeRun, start: t0 });
         const swarmTools = swarmInfo && chatSwarmTools({
           info: swarmInfo, workspace, request, workerLimit: swarmLimit, signal: activeRunController.signal,
+          onWorker: worker => activeSwarmProfile?.worker(worker),
           onProgress(state) {
             swarmWave = lastSwarmWave = state;
             if (state.phase === "work") return;
+            if (state.phase === "review" || state.phase === "stopped") activeSwarmProfile?.round(state.elapsedMs);
             evidence?.note({ type: "chat_swarm", ...state });
             if (state.phase === "dispatch") {
-              emit("  " + paint(C.beak, state.workers.length + " workers") + "\n" + waveDetails(state, process.stdout.columns));
+              const queue = state.workers.length > state.width ? " · " + state.workers.length + " assignments" : "";
+              emit("  " + paint(C.beak, state.width + " workers" + queue) + "\n" + waveDetails(state, process.stdout.columns));
             } else if (state.phase === "review") {
               const reviewing = state.workers.some(w => w.state === "ready");
               emit("  " + paint(reviewing ? C.plume : C.beak, waveProgress(state)) +
@@ -6233,7 +6242,7 @@ async function repl() {
           verificationWorkspaceReadOnly: args["verify-workspace-read-only"] ? true : undefined,
           verificationOutputDirs: args["verify-output-dirs"],
           verificationPolicy: "after_edit",
-          thinkMode, skills: skillsCfg, planMode,
+          thinkMode, fastSwarm: Boolean(swarmInfo && args.think === undefined), skills: skillsCfg, planMode,
           postVerifyIntegrity: skillSnapshot ? () => checkWorkspace(skillSnapshot, workspace, {}) : null,
           preGate: !args["no-pregate"],
           interactive: true,
@@ -6291,6 +6300,11 @@ async function repl() {
     } catch (e) {
       err = e;
     } finally {
+      if (activeSwarmProfile) {
+        lastSwarmProfile = activeSwarmProfile.finish();
+        activeSwarmProfile = null;
+        evidence?.note({ type: "swarm_profile", ...lastSwarmProfile });
+      }
       evidence?.finalize(res, err);
       if (hb) clearInterval(hb);
       if (spin) {

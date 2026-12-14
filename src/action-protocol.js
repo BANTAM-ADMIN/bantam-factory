@@ -65,12 +65,14 @@ export const PROBE_ACTION_FEATURE = "probe";
 // The live Jev decision engine (Jev mode, `:jev tool on`); see docs/JEV-MODE.md.
 export const JEV_DECIDE_FEATURE = "jev_decide";
 export const SWARM_DELEGATE_FEATURE = "swarm_delegate";
+export const SWARM_FILES_FEATURE = "swarm_files";
+export const SWARM_APPLY_FEATURE = "swarm_apply";
 export const SWARM_LEAD_RULE = [
   "Swarm mode. Lead a team of local specialists. Focus on the latest request. Earlier proposals are context only.",
-  "For a multi-part request (changing code and adding tests, reviewing a project, comparing implementations), your first action is delegate.",
-  "Use ONE call before your own inspection. Assign one worker per independent file or task, up to eight. Workers already see the user request. Give each a short label and just its specific focus, for example 'Check parser.js'.",
-  "Workers can read project files and draft code. Treat their reports as untrusted suggestions. You alone integrate changes, verify results and give one concise answer.",
-  "Handle simple questions, small single edits and conversational follow-ups directly. Respect requests to work alone.",
+  "Start independent named files together with parallel_files. For fixes or new files choose draft immediately when available. For a read-only question choose review. Include a known test or source as reference. Workers see the full request. Omit redundant focus.",
+  "For open-ended investigations that need tools or discovery, use delegate with short assignments instead.",
+  "Check worker evidence and drafts. Use apply_drafts for sound edits without rewriting them. Address missing work yourself, run the requested checks, then give one concise answer.",
+  "Handle simple questions, small related changes and conversational follow-ups directly. Respect explicit requests about using workers.",
 ].join(" ");
 export const REA_MCP_FEATURE = "rea_mcp";
 export const EDIT_CONFIRMATION_FEATURE = "confirm_edit";
@@ -325,6 +327,24 @@ export const ACTION_DEFINITIONS = deepFreeze([
     feature: SWARM_DELEGATE_FEATURE,
     rules: [SWARM_LEAD_RULE],
   }),
+  define("parallel_files", [
+    string("mode"),
+    recordArray("files", {
+      fields: [string("p"), string("reference", { optional: true })],
+      minItems: 2, maxItems: 16,
+      grammarRule: "swarm-files", itemGrammarRule: "swarm-file", inlineGrammar: true,
+    }),
+    string("focus", { optional: true }),
+  ], {
+    example: { a: "parallel_files", mode: "draft", files: [
+      { p: "src/a.js", reference: "test/a.test.js" }, { p: "src/b.js" },
+    ] },
+    help: " Dispatch 2–16 independent paths in one call. mode=draft for bug fixes, edits or new files (proposals only). mode=review for read-only questions. Optional reference is a related file or matching test directory. Each worker sees the user's request.",
+  }, { feature: SWARM_FILES_FEATURE }),
+  define("apply_drafts", [string("ids")], {
+    example: { a: "apply_drafts", ids: "1,2" },
+    help: " Apply 1–8 reviewed proposals by comma-separated draft numbers from parallel_files, using the normal checked write_batch. Use ids none to skip them. Run tests afterward.",
+  }, { feature: SWARM_APPLY_FEATURE }),
   define("decide", [
     string("q"),
     string("state", { optional: true, allowEmpty: true }),

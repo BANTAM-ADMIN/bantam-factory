@@ -12,6 +12,16 @@ const info = { endpoint: "http://127.0.0.1:8080", slots: 8 };
 const tasks = Array.from({ length: 8 }, (_, i) => ({ label: "part " + i, task: "Review part " + i }));
 const reports = observation => JSON.parse(observation.split("\n")[1]);
 
+test("a small related edit and its tests stay together unless the operator wants a team", () => {
+  const task = "Update reader.ts and types.ts and add tests in reader.spec.ts.";
+  const choose = request => chatSwarmTools({ info, request, workerLimit: 4 });
+  assert.equal(choose(task).swarmDispatch, undefined);
+  assert.equal(choose(task).modelSlotCapacity, info.slots);
+  for (const request of ["Use two workers. " + task, "Split this. " + task, "In parallel, " + task,
+    task + " Also fix runner.ts.", "Review reader.ts and types.ts for errors.", "Find tests and fix the regression."])
+    assert.equal(typeof choose(request).swarmDispatch, "function");
+});
+
 test("swarm chat switches modes and preserves prose verbatim alongside explicit Factory commands", () => {
   for (const input of ["", "ON", " on "]) assert.deepEqual(parseChatSwarm(input), { mode: "on" });
   for (const input of ["?", "help", "--help"]) assert.deepEqual(parseChatSwarm(input), { mode: "help" });

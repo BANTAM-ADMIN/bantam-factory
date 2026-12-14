@@ -304,6 +304,7 @@ export class ModelClient {
     this.seed = normalizeSeed(opts.seed);
     this.completionIndex = 0;
     this.nPredict = opts.nPredict ?? this.profile.nPredict;
+    this.preferHighSlots = opts.preferHighSlots === true;
     this.stop = opts.stop ?? this.profile.stop;
     this.assistantPrefill = opts.assistantPrefill ?? this.profile.assistantPrefill;
     // Prior assistant turns may need a different prefix from the open one: a
@@ -424,6 +425,7 @@ export class ModelClient {
     if (turns) {
       const permit = await stage("model.leaseWait", () => acquireModelLock({
         endpoint:this.endpoint, slots:turns.capacity, signal:opts.signal, pollMs:25,
+        preferHighSlots: this.preferHighSlots,
       }));
       if (!permit) throw Error("short assignments require model slot locking");
       let reply;

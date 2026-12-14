@@ -147,12 +147,17 @@ export function qwen4ToolConversation(prompt, allowed, history, menu, sharedMenu
 function qwen4SelectionRule(allowed) {
   const instructions = ["Select one top-level function per turn, then wait for its observation."];
   const reads = actionDefinitionsInGroup('readOnly').map(d => d.verb).filter(verb => allowed.includes(verb));
-  if (allowed.includes('delegate'))
+  if (allowed.includes('parallel_files'))
+    instructions.push(allowed.includes('apply_drafts')
+      ? "Handle small changes plus their tests yourself. For independent files, queue all paths (up to 16) in one parallel_files call. For fixes or creation start with mode=draft. For questions use mode=review."
+      : "For independent files use parallel_files in review mode only.");
+  else if (allowed.includes('delegate'))
     instructions.push("For independent tasks, use delegate first. After the reports arrive, check them and finish the work yourself.");
   else if (allowed.includes('inspect') && reads.length)
     instructions.push("For independent reads, call inspect once with ops drawn from: " + reads.join(", ") + ".");
   if (allowed.includes('query')) instructions.push("Call query on its own turn.");
-  if (allowed.includes('write_batch')) instructions.push("Use one write_batch call to create several files.");
+  if (allowed.includes('apply_drafts')) instructions.push("Check proposals and use apply_drafts with the accepted numbers. Use none if all are unsuitable.");
+  else if (allowed.includes('write_batch')) instructions.push("Use one write_batch call to create several files.");
   return instructions.join(" ");
 }
 

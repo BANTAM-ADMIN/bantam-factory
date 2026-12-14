@@ -177,6 +177,8 @@ import {
   PROBE_ACTION_FEATURE,
   JEV_DECIDE_FEATURE,
   SWARM_DELEGATE_FEATURE,
+  SWARM_FILES_FEATURE,
+  SWARM_APPLY_FEATURE,
   REA_MCP_FEATURE,
   EDIT_CONFIRMATION_FEATURE,
 } from "./action-protocol.js";
@@ -458,6 +460,7 @@ export async function runAgent(options = {}) {
     endpoint: model.apiMode || model.codex === true || model.codexBacked === true
       ? null : model.endpoint,
     slots: options.modelSlotCapacity,
+    preferHighSlots: model.preferHighSlots,
     signal: options.signal,
     onWait: (info) => options.onEvent?.({
       type: "model_lock_wait",
@@ -805,6 +808,8 @@ async function runAgentCore({
   // Jev mode's decide tool (src/jev/commands.js jevDecideTool): null keeps the verb out of the grammar.
   jevDecide = null,
   swarmDispatch = null,
+  swarmFiles = null,
+  fastSwarm = false,
   reaMcp = null,
   commonplaceTool = null,
   // Direct delete/move actions only for tasks that explicitly name those file
@@ -974,6 +979,10 @@ async function runAgentCore({
   // Local models must be able to confirm retained proposals too: regenerating
   // a large refused rewrite can change its identity and restart review forever.
   const editConfirmations = process.env.BANTAM_EDIT_CONFIRMATION !== "0";
+  const fileTeam = swarmDispatch && swarmFiles && !advisoryMode &&
+    !["read_file", "delegate", "parallel_files"].some(a => callerExcludedActions.includes(a)) ? swarmFiles : null;
+  const allowDrafts = Boolean(fileTeam && writeBatch &&
+    !["apply_drafts", "write_batch", "write_file", "replace"].some(a => callerExcludedActions.includes(a)));
   const baseActionFeatures = [
     ...(editConfirmations ? [EDIT_CONFIRMATION_FEATURE] : []),
     ...(lineEditEnabled ? [LINE_EDIT_FEATURE] : []),
@@ -983,6 +992,8 @@ async function runAgentCore({
     ...(probeEnabled ? [PROBE_ACTION_FEATURE] : []),
     ...(jevDecide ? [JEV_DECIDE_FEATURE] : []),
     ...(swarmDispatch ? [SWARM_DELEGATE_FEATURE] : []),
+    ...(fileTeam ? [SWARM_FILES_FEATURE] : []),
+    ...(allowDrafts ? [SWARM_APPLY_FEATURE] : []),
     ...(reaMcp?.tools?.length && typeof reaMcp.call === "function" ? [REA_MCP_FEATURE] : []),
   ];
   // Codex places the response schema before conversation history. Changing a
@@ -1038,6 +1049,8 @@ async function runAgentCore({
     probeEnabled,
     jevDecide,
     swarmDispatch,
+    swarmFiles: fileTeam,
+    allowDrafts,
     reaMcpCall: reaMcp?.call,
     reaMcpDiscover: reaMcp?.discover,
     fullReadContext,
@@ -3861,6 +3874,12 @@ async function runAgentCore({
         && !metrics.invalid && !pendingExternalChanges.size && legalTurnVerbs.includes("replace")
         && additions.get(turns.at(-1));
       if (append) onEvent({ type: "factory_append_offered", generation: workspaceEditGeneration });
+      // Focus only the first decision after a fresh set of proposals. The
+      // lead may accept a subset or decline and investigate with all tools.
+      // The full legal edit mask still applies to the expanded transaction.
+      const reviewDrafts = allowDrafts && !attempt && !pendingWrite && !pendingConfirmation
+        && !pendingExternalChanges.size && turns.at(-1)?.action?.a === "parallel_files"
+        && fileTeam.hasDrafts() && legalTurnVerbs.includes("apply_drafts") && legalTurnVerbs.includes("write_batch");
       const actionConstraints = pendingWrite ? { grammar: pendingWrite.grammar }
         : { grammar: recipientGrammar ?? turnActionGrammar, jsonSchema: turnActionJsonSchema };
       onEvent({ type: "activity", label: "generating" });
@@ -3880,7 +3899,8 @@ async function runAgentCore({
           ...(nativeActions && !pendingWrite ? { qwen4Native: {
             focusJs,
             ...(append && { append }),
-            verbs: focusJs ? ["shell"] : append ? ["replace"] : selectNativeTools(legalTurnVerbs, { mode: factoryAgentMode, freshFile: factoryFreshFile,
+            verbs: reviewDrafts ? ["apply_drafts"]
+              : focusJs ? ["shell"] : append ? ["replace"] : selectNativeTools(legalTurnVerbs, { mode: factoryAgentMode, freshFile: factoryFreshFile,
               pendingConfirmation, stagedWrite,
               preloadedCheck: Boolean(supportingContext), followUp: isSupervisorFeedback(turns.at(-1)),
               turn: turns.length, retry: attempt > 0, recovery: Boolean(verificationWorkflow || currentFailure
@@ -3888,7 +3908,13 @@ async function runAgentCore({
             sharedMenu: Boolean(factoryAgentMode),
             leanSchema: factoryAgentMode === "adaptive" && attempt === 0 && !verificationWorkflow && !currentFailure
               && !recoveryEvidence && !lineEditRecoveryTurn && !metrics.invalid && !pendingExternalChanges.size,
-            thinkMode: nativeActionOnlyRetry ? "off" : thinkMode, history: qwen4History,
+            // Native "auto" enables high reasoning even for routing, selecting
+            // draft IDs and reporting a clean check. Reserve it for recovery
+            // in default swarm chat. An explicit --think setting still wins.
+            thinkMode: nativeActionOnlyRetry || (fastSwarm && thinkMode === "auto"
+              && !attempt && !currentFailure && !verificationWorkflow && !pendingExternalChanges.size
+              && !(turns.at(-1)?.shellExecution?.exitCode > 0 || turns.at(-1)?.editOutcome?.applied === false))
+              ? "off" : thinkMode, history: qwen4History,
             prefixState: qwen4PrefixState,
             onPrefix: receipt => onEvent({ type: "qwen4_rendered_prefix", ...receipt }),
           } } : {}),
@@ -3975,12 +4001,16 @@ async function runAgentCore({
         }
         degeneratePenalty = 0;
         let normalizedAction = normalizeWorkspaceAction(parsed.action);
-        if (normalizedAction.a === "confirm_edit") {
+        const applyDrafts = normalizedAction.a === "apply_drafts";
+        if (applyDrafts || normalizedAction.a === "confirm_edit") {
           try {
-            if (!editConfirmations || callerExcludedActions.includes("confirm_edit")) {
+            if (applyDrafts) {
+              if (!allowDrafts || !legalTurnVerbs.includes("apply_drafts") || !legalTurnVerbs.includes("write_batch"))
+                throw new Error("Worker drafts are unavailable at this checkpoint.");
+              if (normalizedAction.ids !== "none") normalizedAction = exec.resolveSwarmDrafts(normalizedAction);
+            } else if (!editConfirmations || callerExcludedActions.includes("confirm_edit")) {
               throw new Error('Action "confirm_edit" is disabled by the caller policy.');
-            }
-            normalizedAction = exec.resolveEditConfirmation(normalizedAction);
+            } else normalizedAction = exec.resolveEditConfirmation(normalizedAction);
           } catch (error) {
             metrics.invalid++;
             repairObs = String(error.message);
@@ -3993,7 +4023,7 @@ async function runAgentCore({
         }
         const policyActions = normalizedAction.a === "inspect"
           ? [normalizedAction, ...(normalizedAction.ops ?? [])]
-          : parsed.action.a === "confirm_edit" ? [parsed.action, normalizedAction] : [normalizedAction];
+          : applyDrafts || parsed.action.a === "confirm_edit" ? [parsed.action, normalizedAction] : [normalizedAction];
         const maskedAction = (codexStableSchema || nativeActions) && useGrammar
           ? policyActions.find(entry => !legalTurnVerbs.includes(entry.a)) : null;
         if (maskedAction) {
@@ -4009,6 +4039,7 @@ async function runAgentCore({
         }
         if (callerExcludedActions.includes(normalizedAction.a)
             || (normalizedAction.a === "delegate" && !swarmDispatch)
+            || (normalizedAction.a === "parallel_files" && !fileTeam)
             || (normalizedAction.a === "probe" && !probeEnabled)
             || (normalizedAction.a === "decide" && !jevDecide)) {
           metrics.invalid++;
@@ -4048,8 +4079,13 @@ async function runAgentCore({
         }
         action = normalizedAction;
         continuedWrite = resumed && action.a === "write_file";
-        editConfirmation = parsed.action.a === "confirm_edit" ? parsed.action : null;
-        if (action !== parsed.action && !editConfirmation && !parsed.action.checkpoint) {
+        // Replay the selection the model actually made. The expanded,
+        // policy-checked write remains the recorded and executed action.
+        // Replaying whole files here would replace a cached native turn.
+        editConfirmation = parsed.action.a === "confirm_edit" || (applyDrafts && action.a === "write_batch")
+          ? parsed.action : null;
+        if (applyDrafts) onEvent({ type: "swarm_drafts_selected", ids: parsed.action.ids, paths: action.files?.map(f => f.p) ?? [] });
+        if (action !== parsed.action && !editConfirmation && !applyDrafts && !parsed.action.checkpoint) {
           metrics.workspaceAliasNormalizations++;
           onEvent({ type: "workspace_alias_normalized", original: parsed.action, action });
         }

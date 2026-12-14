@@ -3,6 +3,6 @@
 // and visual observations: losing their middle caused repeated diagnostics.
 // Context pressure may evict whole older turns instead of cutting their bytes.
 export function fullObservation(action, fullReadContext = false) {
-  return action?.a === "rea_tool" || action?.a === "rea_tools" || action?.a === "delegate" ||
+  return action?.a === "rea_tool" || action?.a === "rea_tools" || action?.a === "delegate" || action?.a === "parallel_files" ||
     Boolean(fullReadContext && action);
 }

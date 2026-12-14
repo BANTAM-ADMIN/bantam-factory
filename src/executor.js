@@ -143,6 +143,8 @@ export class Executor {
     // Jev mode's decide tool: async (action) => observation text, or null when off.
     this.jevDecide = typeof opts.jevDecide === "function" ? opts.jevDecide : null;
     this.swarmDispatch = typeof opts.swarmDispatch === "function" ? opts.swarmDispatch : null;
+    this.swarmFiles = opts.swarmFiles ?? null;
+    this.allowDrafts = opts.allowDrafts === true;
     this.reaMcpCall = typeof opts.reaMcpCall === "function" ? opts.reaMcpCall : null;
     this.reaMcpDiscover = typeof opts.reaMcpDiscover === "function" ? opts.reaMcpDiscover : null;
     this.fullReadContext = opts.fullReadContext === true;
@@ -389,6 +391,17 @@ export class Executor {
     return this._reviewedWrites.size > 0;
   }
 
+  // A selection is not an approval. Expand it before the ordinary edit
+  // policies run and bind it to the exact bytes and targets the team saw.
+  resolveSwarmDrafts({ ids }) {
+    if (!this.swarmFiles || !this.allowDrafts) throw Error("Worker drafts are disabled.");
+    const drafts = this.swarmFiles.take(ids);
+    const action = { a: "write_batch", files: drafts.map(d => d.file) };
+    this._confirmedWrites.set(action, { action: structuredClone(action), targets: drafts.map(d => d.target) });
+    this.assertConfirmedWrite(action);
+    return action;
+  }
+
   resolveEditConfirmation(action) {
     if (!this.editConfirmations) throw new Error("Edit confirmation receipts are disabled");
     const pending = this._reviewedWrites.get(action.id);
@@ -464,6 +477,18 @@ export class Executor {
         case "delegate": {
           if (!this.swarmDispatch) return { observation: "ERROR: delegation is disabled." };
           return { observation: await this.swarmDispatch(action.tasks, { signal }) };
+        }
+        case "parallel_files": {
+          if (!this.swarmFiles) return { observation: "ERROR: file workers are disabled." };
+          return { observation: await this.swarmFiles.dispatch(action, this, this.allowDrafts) };
+        }
+        case "apply_drafts": {
+          // Accepted IDs must already have been expanded by runAgent before
+          // permission checks. The sole non-editing choice is a rejection.
+          if (!this.swarmFiles || !this.allowDrafts || action.ids !== "none")
+            return { observation: "ERROR: unreviewed draft selection." };
+          this.swarmFiles.decline();
+          return { observation: "Drafts declined. No files changed. Make any needed edits yourself." };
         }
         case "decide": {
           if (!this.jevDecide) return { observation: "ERROR: decide needs Jev mode (:jev on, then :jev tool on)." };

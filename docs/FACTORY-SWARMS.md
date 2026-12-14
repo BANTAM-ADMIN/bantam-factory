@@ -25,9 +25,9 @@ assignments and a live count of returned reports, then one answer.
 
 - Type a correction while Bantam works to steer the lead at its next step.
   **Ctrl-C** stops the current request and its workers.
-- `:swarm status` shows progress, or the last worker round and the current
-  server. Worker rates divide measured fresh input and generated tokens by
-  elapsed worker time. They exclude the lead's planning and integration.
+- `:swarm status` shows the current server, the last worker round and the
+  last request. A follow-up can say `lead only` even when the previous
+  worker round is still visible.
 - `:swarm 2` or `:swarm 4` limits the team. Choose any number from 2 to 8.
   `:swarm auto` lets the lead use up to eight slots as needed. The server
   configuration stays the same. A limit is a ceiling, so a brief follow-up
@@ -40,6 +40,49 @@ For small edits, the cost of assigning and reviewing work can outweigh the
 benefit of parallelism. Independent modules with clear contracts and fast
 checks are a good fit for a Factory job. Compare elapsed time through the
 final check, including time the lead spends integrating results.
+
+### What the workers do
+
+For independent files the lead can queue up to 16 assignments at once.
+As soon as a slot frees up, the next file can start. A specialist reads
+its assigned file and an optional reference, such as a matching test.
+It sends back a finding or a proposed change. A new file uses a single
+constrained draft. An edit must match exactly one place in the source.
+Broader investigations can still use workers that search and inspect files.
+
+Workers cannot run commands or write to the project. The lead reviews
+the proposals, can decline any of them, and can select up to eight edits
+at a time. Each selection goes through the normal batch write checks,
+approvals and rollback. A changed target invalidates the batch. Set
+`BANTAM_WRITE_BATCH=0` to keep edits in the lead's individual edit tools.
+
+The lead normally handles short, related edits and their tests itself.
+Ask it to use workers explicitly to make parallel work available on a
+small task. With the default thinking setting, routine dispatch and
+selection use direct responses. Recovery can use reasoning. An explicit
+`--think` setting takes precedence for the lead.
+
+### Read the timings
+
+Use `:swarm status` after a request.
+
+- **Last request** measures the time inside Bantam, including the worker
+  rounds and checks. An external terminal timer also counts input handling
+  and returning to the prompt. The last round has its own shorter clock.
+- **End to end** divides fresh input and generated tokens from the lead
+  and its workers by the full request time. Cache hits are excluded from
+  fresh input. Missing cache splits leave the fresh rate blank.
+- **Per slot** weights the server's rates by how long each request spent
+  in its prefill and generation phases. Concurrent requests overlap.
+- **Server** samples busy slots across the endpoint, including other
+  clients. Peak, average and time at full capacity are estimates. Very
+  short bursts may fall between samples.
+
+For a fair comparison, keep the same model loaded and use separate clean
+copies of a task with the same checks. Compare regular chat with
+`:swarm 2`, `:swarm 4` and `:swarm 8`. Record which results pass and how
+long each takes through verification. More workers can increase output
+per second while adding work for the lead.
 
 ## Start a separate job and see it run
 

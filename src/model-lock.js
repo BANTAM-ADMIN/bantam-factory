@@ -67,6 +67,7 @@ export async function acquireModelLock({
   onWait = null,
   slots = null,
   trySpare = false,
+  preferHighSlots = false,
   signal,
   enabled = process.env.BANTAM_MODEL_LOCK !== "0",
 } = {}) {
@@ -85,7 +86,9 @@ export async function acquireModelLock({
     // An auxiliary pass must never queue behind another holder while
     // retaining an agent lease. Try higher slots first and return promptly.
     for (let rank = 0; rank < capacity; rank++) {
-      const slot = trySpare ? capacity - rank - 1 : rank;
+      // Chat specialists start at the opposite end from the lead to keep
+      // its cached prompt warm when capacity permits. No slot is reserved.
+      const slot = trySpare || preferHighSlots ? capacity - rank - 1 : rank;
       const file = modelLockPath({ endpoint, lockDir, slot });
       try {
         fs.writeFileSync(file, body(), { flag: "wx" });

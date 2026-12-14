@@ -298,6 +298,12 @@ export async function localSwarmStatus(endpoint = "http://127.0.0.1:8080", signa
     vision: props.modalities?.vision ?? null, nativeTools: MODEL_PROFILES.qwen4.match(model) };
 }
 
+// Occupancy only. Never retain slot prompts or return them to the terminal.
+export async function localBusySlots(endpoint, slots, signal) {
+  const current = await requestJson(loopbackEndpoint(endpoint) + "/slots", signal, undefined, 1500);
+  return Array.isArray(current) && current.length === slots ? countBusy(current) : null;
+}
+
 export async function localSwarmWorker(endpoint, signal) {
   const base = loopbackEndpoint(endpoint);
   const { model, slots, contextTokens } = await withGpuRead(() => workerLayout(base, signal), signal);
@@ -308,10 +314,7 @@ export async function localSwarmWorker(endpoint, signal) {
     reasoningEffort: qwen4 ? "high" : "server-default",
     slots,
     supportsRepairEdits: qwen4,
-    async busySlots(requestSignal) {
-      const current = await requestJson(base + "/slots", requestSignal, undefined, 1500);
-      return Array.isArray(current) && current.length === slots ? countBusy(current) : null;
-    },
+    busySlots: requestSignal => localBusySlots(base, slots, requestSignal),
     async countTokens(text, requestSignal = signal) {
       const result = await withGpuRead(() => requestJson(base + "/tokenize", requestSignal, {
         content: text, add_special: false,

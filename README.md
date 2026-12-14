@@ -54,7 +54,8 @@ bantam swarm ❯ :swarm off
 
 Ask in your own words. The lead can answer directly or send independent
 assignments to workers who read files and draft changes. The lead edits your
-workspace, runs checks and gives one answer. `:swarm off` keeps your history.
+workspace, runs checks and gives one answer. Use `:swarm status` to see
+elapsed time, busy slots and tokens per second. `:swarm off` keeps your history.
 
 To watch eight owners build a separate example with Docker, type `:swarm demo`.
 Use `:swarm workflow` to inspect the result. [Chat, speed and release checks](docs/FACTORY-SWARMS.md)

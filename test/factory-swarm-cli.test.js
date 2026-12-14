@@ -33,6 +33,13 @@ async function worker(t, complete) {
   const server = createServer(async (req, res) => {
     calls.push([req.method, req.url]);
     res.setHeader("content-type", "application/json");
+    if (complete && req.url === "/completion") {
+      let body = "";
+      for await (const chunk of req) body += chunk;
+      const reply = await complete(JSON.parse(body));
+      res.end(JSON.stringify({ content: reply.content, stopped_eos: true, tokens_evaluated: 120, tokens_predicted: 30 }));
+      return;
+    }
     if (complete && req.url === "/v1/chat/completions") {
       let body = "";
       for await (const chunk of req) body += chunk;
@@ -250,3 +257,48 @@ test("a native chat lead releases its slot, receives both reports and keeps one 
     assert.match(stdout, /Last round.*2\/2 reports/);
     assert.doesNotMatch(stdout + stderr, /private-report|never-show-prompt|invalid action/i);
   });
+
+test("a chat lead selects exact parallel proposals and makes one checked edit", { timeout: 20000 }, async t => {
+  const cwd = temp(t);
+  fs.writeFileSync(path.join(cwd, "left.mjs"), "export const count = 1;\n");
+  const lead = [], workers = [];
+  const call = (name, args) => ({ tool_calls: [{ id: "call", type: "function",
+    function: { name, arguments: JSON.stringify(args) } }] });
+  const { endpoint } = await worker(t, async req => {
+    if (req.grammar && !req.tools) {
+      workers.push(req);
+      return { content: JSON.stringify({ a: "write_file", p: "right.mjs", content: "export const count = 3;\n" }) };
+    }
+    const tools = req.tools.map(tool => tool.function.name);
+    if (tools.includes("apply_drafts")) {
+      lead.push(req);
+      if (lead.length === 1) return call("parallel_files", {
+        mode: "draft", files: [{ path: "left.mjs" }, { path: "right.mjs" }],
+      });
+      if (lead.length === 2) return call("apply_drafts", { ids: "1,2" });
+      return call(tools.includes("done") ? "done" : "respond",
+        tools.includes("done") ? { summary: "Applied two proposals." } : { text: "Applied two proposals." });
+    }
+    workers.push(req);
+    return call("replace", { path: "left.mjs", old: "count = 1", new: "count = 2" });
+  });
+  const { stdout, stderr } = await runChat(cwd, endpoint, [
+    [/type a request/i, ":swarm"],
+    [/Swarm on/, "Change left.mjs to export count 2 and create right.mjs exporting count 3."],
+    [/Applied two proposals/, "exit"],
+  ]);
+  assert.equal(workers.length, 2);
+  assert.equal(lead.length, 3, stdout.slice(-800));
+  assert.ok(lead[0].tools.some(t => t.function.name === "write_batch"));
+  assert.deepEqual(lead[1].tools.map(t => t.function.name), ["apply_drafts"]);
+  assert.ok(lead.every(body => body.reasoning_effort === "none"));
+  assert.match(JSON.stringify(lead[1].messages), /count = 2/);
+  assert.match(JSON.stringify(lead[1].messages), /count = 3/);
+  assert.match(JSON.stringify(lead[2].messages), /wrote batch of 2/);
+  const calls = lead[2].messages.flatMap(m => m.tool_calls ?? []).map(c => c.function.name);
+  assert.ok(calls.includes("apply_drafts"));
+  assert.ok(!calls.includes("write_batch"));
+  assert.equal(fs.readFileSync(path.join(cwd, "left.mjs"), "utf8"), "export const count = 2;\n");
+  assert.equal(fs.readFileSync(path.join(cwd, "right.mjs"), "utf8"), "export const count = 3;\n");
+  assert.doesNotMatch(stdout + stderr, /invalid action|stale edit/i);
+});

@@ -153,6 +153,12 @@ from that version instead. Choose a new job ID for each attempt.
 
 ## Build several JavaScript modules in parallel
 
+Run `./bin/bantamfactory swarm status` to inspect the local model, slot count
+and context. Start a job with `./bin/bantamfactory swarm start "your brief"`
+or use `--brief-file FILE`. Factory opens a live terminal view and saves the
+plan and candidate separately. Supply release checks for a verified build.
+The shorter `swarm` command and `factory swarm` share the same job store.
+
 To choose between serial owners, a parallel team, an independent solo build alongside the team, and Studio, see the [swarm guide](FACTORY-SWARMS.md).
 
 Use the swarm command when you can name the files, describe what each exports,

@@ -1,0 +1,9 @@
+Build a report from a Factory workflow. Each file independently exports a pure JavaScript function measure(profile) returning one number. Do not import other modules or mutate the input. profile.requests is an array of model request records. Ignore absent and null measurements. Use zero when no measurements match.
+calls.mjs: Count all requests.
+fresh.mjs: Sum fresh input tokens from the fresh field.
+cached.mjs: Sum cached input tokens from the hit field.
+output.mjs: Sum tokens from the output field.
+peak.mjs: Return the largest input token count from the input field.
+spare.mjs: Return the smallest numeric headroom. Zero is a valid measurement.
+cutoffs.mjs: Count requests whose outputLimit is true.
+owners.mjs: Count distinct nonempty owner strings.

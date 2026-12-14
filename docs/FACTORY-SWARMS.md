@@ -1,9 +1,100 @@
 # Run a Bantam swarm
 
+Swarm mode is built into Factory. Run `bantamfactory swarm --help` or use
+`./bin/bantamfactory` from this checkout. The existing `bantam factory swarm`
+commands still work. No separate launcher or model catalog is needed.
+
+## Start a job and see it run
+
+Use a running local Qwen4 llama.cpp worker with native tools, the slots API
+and Docker. For another loopback port, pass `--endpoint http://127.0.0.1:PORT`
+to each worker command. The default is `http://127.0.0.1:8080`.
+[Local model setup](FIRST-RUN-SETUP.md)
+
+```sh
+./bin/bantamfactory swarm status
+demo=examples/factory/swarm-metrics
+./bin/bantamfactory swarm start --brief-file "$demo/brief.txt" \
+  --checks-dir "$demo" --independent --reuse-check --job-id metrics
+```
+
+The [example](../examples/factory/swarm-metrics/brief.txt) builds eight
+reporting functions. Each owner works in a private coding cell and can
+inspect its own public check. The assembled library must also pass
+`release.check.mjs`. `--reuse-check` allows an eligible unchanged submission
+to reuse a successful supervisor check. Factory still verifies the handoff
+and runs the release tests. Use a fresh job ID for a new run.
+
+While the job is running, open another terminal in the same directory.
+
+```sh
+./bin/bantamfactory swarm watch metrics
+./bin/bantamfactory swarm watch metrics --once --json
+./bin/bantamfactory swarm floor metrics
+```
+
+The terminal shows working, checking, queued, waiting, passed and held
+owners. The activity column shows the latest tool or unmet dependency.
+Use the arrow keys or **j** and **k** to page, **g** to return to the first
+page, **d** to hide the live board while the build continues, or **q** to
+detach a watcher. **Ctrl-C** stops the foreground command. Stopping a
+watcher leaves its job running. The browser floor also replays saved work.
+
+`start`, `run` and `watch` show the board automatically in an interactive
+terminal. Use `--no-tui` for plain text, `--tui` to request the board or
+`NO_COLOR=1` to omit color. Pipes and `--json` always stay machine-readable.
+Inside Factory chat, type `:swarm status`, `:swarm start "your brief"` or
+`:swarm watch metrics`. Chat uses the workspace, the current local endpoint
+when available and its own Ctrl-C handler. Quote paths with spaces.
+
+After a measured run, inspect the job without contacting the model.
+
+```sh
+./bin/bantamfactory swarm workflow metrics
+./bin/bantamfactory swarm workflow metrics --json
+```
+
+Factory saves the plan under `plans/<job-id>/` and the result, workflow
+profile and successful candidate under `swarm/<job-id>/` in the Factory
+home. The default home is `.bantam/factory` in the working directory.
+Use the same `--factory-home DIR` or `BANTAM_FACTORY_HOME` in both terminals.
+The workflow report counts tokens from the build, across all slots, divided
+by elapsed build time including checks. Planning time is separate. Missing
+cache counts leave fresh input throughput unknown.
+
+## Choose the assignments and checks
+
+- **Brief only.** `swarm start "your brief"` plans the work and reviews
+  generated examples. A passing candidate is a `completed-unverified`
+  preview. Supply a separate `--acceptance-test FILE` for independent release.
+- **Named files.** Pass `--checks-dir DIR` with one `<owner>.check.mjs`
+  per module and a `release.check.mjs` for the assembled project. Factory
+  groups planning requests for large checked briefs, up to 48 owners.
+  Use `--acceptance-test FILE` to add a separate private gate.
+- **Independent files.** Add `--independent` only when modules need no
+  imports from other assigned files. Each line starting with `id.mjs:`
+  addresses that owner. Unlabeled lines are shared. Direct assignment
+  skips the planner. Omit this switch when files depend on each other.
+- **Existing plan.** `swarm run PLAN.json --agent-loop --agent-mode adaptive --measure`
+  uses native tools and records workflow timings. Without `--agent-loop`,
+  `run` uses the existing structured source writer.
+
+`swarm status` reports server-wide slot usage and context without sending
+a prompt. `--slots N` caps concurrency for this job and leaves the worker
+configuration alone. By default, `start` uses the smaller of the server's
+slot count and the number of owners. Dependencies can limit ready work.
+With eight slots and enough independent files, four dispatcher threads
+can coordinate up to twelve assignments in flight, including owners in
+verification. A slot can start the next model request while a check finishes.
+Tune `--in-flight` and `--dispatchers` separately if needed.
+
+## Choose a mode
+
 Choose the mode by the output you need and who should decide the next action.
 
 | Command | Who coordinates | When to use it |
 | --- | --- | --- |
+| `swarm start` | Factory plans, assigns tool-using owners and measures the job. | You have a brief or a directory of operator checks. |
 | `factory swarm run` | Bantam schedules one writer per module as its dependencies pass. | You can specify the exports and test the modules together. Set `--slots 1` to run the owners in sequence. |
 | `factory swarm pair` | Bantam starts the owner team and an independent whole-project writer, waits for both, then verifies the handoff. | A second implementation may catch a mistake that spans several otherwise correct modules. |
 | `factory swarm studio` | A model chooses the next action. It can delegate files, open the site in Chromium, inspect screenshots and request changes. | You want a playable game or static site and a record of the model exercising it. |

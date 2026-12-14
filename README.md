@@ -30,13 +30,32 @@ hour markers and seat both hands on the hub.
 - **Factory Studio** builds and playtests web projects in an offline browser. Its
   optional Blender tools author editable scenes and animation, run scene checks,
   and bake garments with NeDO.
-- **Factory swarms** assign files to parallel workers, run independent builds,
-  and reconcile candidates against executable checks.
+- **[Swarm mode](docs/FACTORY-SWARMS.md)** assigns modules to parallel workers.
+  Watch owners build, test and hand off files in the terminal.
 - **Recorded builds** let you [play the games](https://bantam-admin.github.io/bantam-factory/#builds)
   and [inspect the coding benchmarks](https://bantam-admin.github.io/bantam-factory/fights.html).
 
 Optional local knowledge and persistent memory are available through
 [Commonplace](docs/COMMONPLACE.md).
+
+## Run a swarm
+
+From the checkout, start Docker and a local Qwen4 llama.cpp worker. Check the
+model and its available slots, then try the eight-owner example.
+
+```sh
+./bin/bantamfactory swarm status
+demo=examples/factory/swarm-metrics
+./bin/bantamfactory swarm start --brief-file "$demo/brief.txt" \
+  --checks-dir "$demo" --independent --reuse-check --job-id metrics
+./bin/bantamfactory swarm workflow metrics
+```
+
+The live terminal shows each owner and its latest action. Use
+`bantamfactory swarm watch metrics` in a second terminal, or type
+`:swarm status` and `:swarm watch metrics` in Factory chat. For a new
+project, start with `bantamfactory swarm start "your brief"`. Generated tests
+alone earn a preview. [How to supply release checks](docs/FACTORY-SWARMS.md)
 
 ## Run on cloud Codex
 

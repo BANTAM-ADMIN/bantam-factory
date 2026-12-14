@@ -112,10 +112,19 @@ export function renderSwarmFrame(view, {
     + " slots" : "";
   const context = Number.isSafeInteger(view.contextTokens) && width > 72 ? "   " + number(view.contextTokens) + " ctx/slot" : "";
   line(split(clean(view.jobId), layout + context));
-  if (view.model && height >= 9) line(clean(view.model), "dim");
+  if (view.model && height >= 9) {
+    const busy = view.busy, capacity = view.serverSlots;
+    let meter = "";
+    if (!complete && Number.isSafeInteger(busy) && busy >= 0 && Number.isSafeInteger(capacity) && busy <= capacity) {
+      const bar = capacity <= 16 && width >= 60 ? "●".repeat(busy) + "○".repeat(capacity - busy) + "  " : "";
+      meter = bar + busy + "/" + capacity + " server busy";
+    }
+    line(meter ? split(clean(view.model), meter) : clean(view.model), "dim");
+  }
   if (!owners.length) {
     line("─".repeat(width), "dim");
     line(state + "…", "blue");
+    if (controls && height >= 7) line(controls, "dim");
   } else {
     const inFlight = counts.working + counts.checking;
     const pending = counts.queued + counts.waiting;
@@ -127,9 +136,14 @@ export function renderSwarmFrame(view, {
     line((size >= 6 ? "[" + "━".repeat(full) + "─".repeat(size - full) + "]  " : "") + summary,
       counts.held ? "red" : "blue");
     if (height >= 12 && view.output != null) {
-      const tokens = [(view.calls ?? "?") + " calls", view.fresh == null ? "" : number(view.fresh) + " fresh",
-        number(view.output) + " out", elapsed > 0 ? (view.output * 1000 / elapsed).toFixed(1) + " out t/s" : ""];
-      line("Finished attempts   " + tokens.filter(Boolean).join("   "), "dim");
+      const rate = n => (n * 1000 / elapsed).toFixed(1);
+      const tokens = [view.fresh == null ? "" : number(view.fresh) + " fresh", number(view.output) + " out"];
+      const rates = elapsed > 0 ? [view.fresh == null ? "" : rate(view.fresh) + " fresh t/s", rate(view.output) + " out t/s"] : [];
+      const totals = [(view.calls ?? "?") + " calls", ...tokens].filter(Boolean).join("  ");
+      const speed = rates.filter(Boolean).join("  ");
+      const prefix = width < 58 ? "Done  " : "Finished attempts   ";
+      const full = prefix + totals + (speed ? "   " + speed : "");
+      line(full.length <= width ? full : prefix + (speed || totals), "dim");
     }
     const idle = !complete && Number.isFinite(updated) && now - updated >= idleAfterMs;
     const footer = controls || complete || idle ? 1 : 0;
@@ -180,6 +194,10 @@ export class SwarmScreen {
     };
     this.update = info => {
       Object.assign(this.info, info);
+      if (this.active && !this.watch && info.busySlots && !this.sampler) {
+        this.sampler = new AbortController();
+        this.sample(info.busySlots, this.sampler.signal);
+      }
       this.draw();
     };
     this.resize = () => { this.page = 0; this.last = null; this.draw(); };
@@ -202,6 +220,16 @@ export class SwarmScreen {
       this.draw();
       if (this.last === prior) this.page = before;
     };
+  }
+
+  // Only a visible foreground build samples the worker. Watchers and replays
+  // read the job store, and a slow or unavailable slot endpoint cannot block work.
+  async sample(read, signal) {
+    try { this.info.busy = await read(signal); }
+    catch { this.info.busy = null; }
+    if (signal.aborted) return;
+    this.draw();
+    this.poll = setTimeout(() => this.sample(read, signal), 1000);
   }
 
   start() {
@@ -228,7 +256,8 @@ export class SwarmScreen {
         this.version = version;
       }
     }
-    const controls = this.keys ? "↑↓ page   g first   " + (this.watch ? "q detach" : "d hide   Ctrl-C stop") : "Ctrl-C stop";
+    const pages = this.projection?.owners.length ? "↑↓ page   g first   " : "";
+    const controls = !this.active ? "" : this.keys ? pages + (this.watch ? "q detach" : "d hide   Ctrl-C stop") : "Ctrl-C stop";
     return renderSwarmFrame({ ...this.info, ...this.projection }, {
       columns: this.out.columns, rows: this.out.rows, color: this.color, controls,
       page: this.page, idleAfterMs: this.idleAfterMs,
@@ -253,6 +282,8 @@ export class SwarmScreen {
     if (!this.active) return;
     this.active = false;
     clearInterval(this.timer);
+    clearTimeout(this.poll);
+    this.sampler?.abort();
     process.off("exit", this.exit);
     this.out.off("resize", this.resize);
     if (this.keys) {

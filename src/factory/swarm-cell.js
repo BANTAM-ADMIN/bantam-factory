@@ -258,6 +258,10 @@ async function requestJson(url, signal, body, timeoutMs = body ? 180000 : 8000, 
   return res.json();
 }
 
+function countBusy(slots) {
+  return slots.every(s => typeof s?.is_processing === "boolean") ? slots.filter(s => s.is_processing).length : null;
+}
+
 async function workerLayout(base, signal) {
   const [models, slots] = await Promise.all([
     requestJson(base + "/v1/models", signal),
@@ -271,7 +275,7 @@ async function workerLayout(base, signal) {
   const known = slotContexts.length === slots.length;
   return {
     model, slots: slots.length,
-    busy: slots.every(s => typeof s.is_processing === "boolean") ? slots.filter(s => s.is_processing).length : null,
+    busy: countBusy(slots),
     minTokens: known ? Math.min(...slotContexts) : null,
     maxTokens: known ? Math.max(...slotContexts) : null,
     totalTokens: known ? slotContexts.reduce((a, b) => a + b, 0) : null,
@@ -304,6 +308,10 @@ export async function localSwarmWorker(endpoint, signal) {
     reasoningEffort: qwen4 ? "high" : "server-default",
     slots,
     supportsRepairEdits: qwen4,
+    async busySlots(requestSignal) {
+      const current = await requestJson(base + "/slots", requestSignal, undefined, 1500);
+      return Array.isArray(current) && current.length === slots ? countBusy(current) : null;
+    },
     async countTokens(text, requestSignal = signal) {
       const result = await withGpuRead(() => requestJson(base + "/tokenize", requestSignal, {
         content: text, add_special: false,
@@ -923,6 +931,7 @@ async function runSwarm({
   dispatchPolicy = null,
   maxTurns = 18,
   runAgentOwner = runSwarmAgentOwner,
+  onRoute,
   onProgress,
   signal,
   worker,
@@ -1045,11 +1054,12 @@ async function runSwarm({
   };
   const stateFile = path.join(dir, "result.json");
   save(stateFile, result);
+  onRoute?.();
   // The in-process view reads the same committed events as a second terminal.
   // These brief, in-flight phases never change an owner's release decision.
   const phases = onProgress && new Map();
   onProgress?.({ phase: "Building", jobId, model: client.model, slots: width, serverSlots: client.slots,
-    contextTokens: client.contextTokens, phases, readEvents: () => writer.events });
+    contextTokens: client.contextTokens, busySlots: client.busySlots, phases, readEvents: () => writer.events });
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "bantam-swarm-"));
   const threads = Math.min(dispatchers, staging);
   let pool;

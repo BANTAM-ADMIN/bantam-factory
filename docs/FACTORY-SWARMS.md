@@ -25,7 +25,10 @@ inspect its own public check. The assembled library must also pass
 to reuse a successful supervisor check. Factory still verifies the handoff
 and runs the release tests. Use a fresh job ID for a new run.
 
-While the job is running, open another terminal in the same directory.
+Open another terminal in the same directory. You can attach with `watch`
+as soon as planning begins. It follows the job into the build automatically.
+While planning, JSON reports sequence zero and no active stations. The
+browser floor is available once the route has been created.
 
 ```sh
 ./bin/bantamfactory swarm watch metrics
@@ -35,6 +38,13 @@ While the job is running, open another terminal in the same directory.
 
 The terminal shows working, checking, queued, waiting, passed and held
 owners. The activity column shows the latest tool or unmet dependency.
+During a foreground build, the slot meter samples the local server once a
+second and includes requests from other jobs. The worker may have fewer
+busy slots than owners in flight because some owners are running checks.
+The rates divide fresh input and output tokens from finished attempts by
+elapsed build time. They exclude planning. Missing measurements stay blank.
+Watchers read the job files and never poll the worker.
+
 Use the arrow keys or **j** and **k** to page, **g** to return to the first
 page, **d** to hide the live board while the build continues, or **q** to
 detach a watcher. **Ctrl-C** stops the foreground command. Stopping a

@@ -8,7 +8,7 @@ import path from "node:path";
 import os from "node:os";
 import { fileURLToPath } from "node:url";
 import { runFactoryCommand } from "../src/factory-cli.js";
-import { localSwarmStatus } from "../src/factory/swarm-cell.js";
+import { localSwarmStatus, localSwarmWorker } from "../src/factory/swarm-cell.js";
 
 const factory = fileURLToPath(new URL("../bin/bantamfactory", import.meta.url));
 const invoke = promisify(execFile);
@@ -69,6 +69,21 @@ test("status uses read-only loopback metadata and leaves the job store untouched
   assert.ok(calls.every(([method]) => method === "GET"));
   assert.deepEqual(fs.readdirSync(cwd), []);
   await assert.rejects(localSwarmStatus("http://example.invalid:8080"), /loopback/);
+});
+
+test("live sampling reads only slot counts and hides stale or incomplete occupancy", async t => {
+  const { calls, endpoint, data } = await worker(t);
+  const client = await localSwarmWorker(endpoint);
+  calls.length = 0;
+  assert.equal(await client.busySlots(), 1);
+  data["/slots"][0].is_processing = true;
+  assert.equal(await client.busySlots(), 2);
+  delete data["/slots"][1].is_processing;
+  assert.equal(await client.busySlots(), null);
+  data["/slots"].pop();
+  assert.equal(await client.busySlots(), null);
+  assert.equal(calls.length, 4);
+  assert.ok(calls.every(([method, route]) => method === "GET" && route === "/slots"));
 });
 
 test("parked workers are left alone, inconsistent metadata is never displayed as capacity", async t => {

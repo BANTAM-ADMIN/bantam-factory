@@ -118,6 +118,37 @@ test("48-owner boards fit narrow and wide terminals, support paging and sanitize
   assert.match(second, /12 in flight \(4 checking\)/);
 });
 
+test("the foreground slot meter is cancellable, independent of owner counts and absent on watchers", async () => {
+  let signal, samples = 0;
+  const update = { model: "Qwen4", slots: 4, serverSlots: 8, phase: "Planning",
+    busySlots: async s => { signal = s; samples++; return 6; } };
+  for (const watch of [false, true]) {
+    const tty = terminal();
+    const board = new SwarmScreen({ ...tty, watch });
+    try {
+      board.start();
+      board.update(update);
+      await new Promise(resolve => setImmediate(resolve));
+      if (watch) assert.doesNotMatch(tty.stdout.text, /server busy/);
+      else {
+        assert.match(tty.stdout.text, /4\/8 slots/);
+        assert.match(tty.stdout.text, /●●●●●●○○  6\/8 server busy/);
+      }
+    } finally { board.stop(); }
+    assert.equal(samples, 1);
+    assert.equal(signal.aborted, true);
+  }
+});
+
+test("the board shows measured wall rates from completed attempts and hides unknown input rates", () => {
+  const view = { phase: "Building", started: 1000, calls: 2, output: 101, fresh: 1400,
+    owners: [{ id: "alpha", state: "passed", detail: "checks passed" }],
+    counts: { working: 0, checking: 0, queued: 0, waiting: 0, held: 0, passed: 1 } };
+  const text = renderSwarmFrame(view, { now: 3000 });
+  assert.match(text, /700\.0 fresh t\/s.*50\.5 out t\/s/);
+  assert.doesNotMatch(renderSwarmFrame({ ...view, fresh: null }, { now: 3000 }), /fresh/);
+});
+
 test("a board never takes over pipes, JSON, opted-out or dumb terminals", () => {
   const tty = { isTTY: true };
   assert.equal(useSwarmTui({}, tty, {}), true);

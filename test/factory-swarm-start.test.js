@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { runFactoryCommand } from '../src/factory-cli.js';
-import { startLocalSwarm } from '../src/factory/swarm-start.js';
+import { readSwarmPlanning, startLocalSwarm } from '../src/factory/swarm-start.js';
 import { enableReuseGuidance } from './helpers/reuse-guidance.js';
 import { briefRouting, scopedRequirements, splitBrief } from '../src/factory/swarm-brief.js';
 import { readSwarmPlan } from '../src/factory/swarm-cell.js';
@@ -52,6 +52,62 @@ function setup(t) {
   const opts={root,worker,runAgentOwner,task,dispatchers:1,verifier};
   return {root,logs,work,checks,opts};
 }
+
+test("a watcher joins during planning, sees example review and follows the same job into release", async t => {
+  const { root, opts } = setup(t);
+  const jobId = "planning-watch", report = [];
+  const command = ["factory", "swarm", "watch", jobId, "--factory-home", root];
+  const acceptanceFile = path.join(root, "accept.mjs");
+  fs.writeFileSync(acceptanceFile, "private-acceptance");
+  const generate = opts.worker.generate;
+  const ctl = new AbortController();
+  t.after(() => ctl.abort());
+  let watcher;
+  opts.worker.generate = async request => {
+    const view = readSwarmPlanning(root, jobId);
+    assert.equal(view.slots, 2);
+    assert.ok(!JSON.stringify(view).includes("private-acceptance"));
+    if (!watcher) {
+      assert.equal(view.phase, "Planning");
+      const stdout = { write: line => report.push(JSON.parse(line)) };
+      watcher = runFactoryCommand([...command, "--interval", "5", "--json"], { stdout, signal: ctl.signal });
+      assert.equal(report[0].status, "planning");
+      assert.equal(report[0].sequence, 0);
+      assert.equal(report[0].terminal, false);
+      assert.deepEqual(new FactoryStore(root).list(), []);
+    } else {
+      assert.equal(view.phase, "Reviewing examples");
+      const stdout = { isTTY: true, text: "", write(s) { this.text += s; } };
+      assert.equal(await runFactoryCommand([...command, "--once"], { stdout, env: { NO_COLOR: "1" } }), 0);
+      assert.match(stdout.text, /REVIEWING EXAMPLES/);
+      assert.doesNotMatch(stdout.text, /private-acceptance|Export alpha|\x1b/);
+    }
+    return generate(request);
+  };
+  const result = await startLocalSwarm({ ...opts, jobId, acceptanceFile });
+  assert.equal(result.status, "released");
+  assert.equal(await watcher, 0);
+  assert.equal(report.at(-1).condition, "released");
+  assert.ok(report.at(-1).sequence > 0);
+  assert.equal(readSwarmPlanning(root, jobId), null);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(root, "plans", jobId, "planning.json"))), result.planning);
+});
+
+test("an interrupted planner leaves no live marker, route or release", async t => {
+  const { root, opts } = setup(t);
+  const jobId = "interrupted";
+  opts.worker.generate = async () => {
+    assert.equal(readSwarmPlanning(root, jobId).phase, "Planning");
+    throw Error("deliberate planning failure");
+  };
+  await assert.rejects(startLocalSwarm({ ...opts, jobId }), /deliberate planning failure/);
+  assert.equal(readSwarmPlanning(root, jobId), null);
+  assert.deepEqual(new FactoryStore(root).list(), []);
+  const file = path.join(root, "plans", jobId, "planning.json");
+  fs.writeFileSync(file, JSON.stringify({ pending: { pid: -1, started: Date.now(), phase: "Planning" } }));
+  assert.equal(readSwarmPlanning(root, jobId), null);
+  assert.equal(readSwarmPlanning(root, "../" + jobId), null);
+});
 
 test("a lower slot limit also applies to example reviews before owners start", async t => {
   const { opts, logs } = setup(t);

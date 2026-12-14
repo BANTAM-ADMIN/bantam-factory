@@ -13,7 +13,7 @@ import { localSwarmStatus, localSwarmWorker, proposeSwarmPlan, runFactorySwarm }
 import { validateAgentMode } from "./factory/agent-mode.js";
 import { withCodexPlanner } from "./factory/codex-planner.js";
 import { runWithSwarmScreen, SwarmScreen, swarmLayout, useSwarmTui } from "./factory/swarm-tui.js";
-import { startLocalSwarm } from "./factory/swarm-start.js";
+import { readSwarmPlanning, startLocalSwarm } from "./factory/swarm-start.js";
 import { MODEL_PROFILES } from "./profiles.js";
 import { readSwarmAcceptanceTest, reconcileSwarmCandidates } from "./factory/swarm-reconcile.js";
 import { runSwarmPair } from "./factory/swarm-pair.js";
@@ -343,8 +343,12 @@ export async function runFactoryCommand(argv, {
           result.planning.ms + "ms planning · " + result.totalMs + "ms total",
           ...(preview ? ["Preview passed model-generated checks only. Provide independent acceptance for release."] : []),
         ].join("\n") + "\n");
-        return result.status === "released" || preview ? 0 : 1;
-      } catch (error) { stderr.write("factory swarm start: " + error.message + "\n"); return 2; }
+        return result.status === "released" || preview ? 0 : signal?.aborted ? 130 : 1;
+      } catch (error) {
+        if (signal?.aborted) { stderr.write("factory swarm start: interrupted\n"); return 130; }
+        stderr.write("factory swarm start: " + error.message + "\n");
+        return 2;
+      }
     }
     if (swarmAction === "pair") {
       try {
@@ -438,8 +442,12 @@ export async function runFactoryCommand(argv, {
       }));
       stdout.write(args.json ? JSON.stringify(result, null, 2) + "\n"
         : result.jobId + " " + result.status + " · " + (result.candidate ?? result.reason) + "\n");
-      return result.status === "released" ? 0 : 1;
-    } catch (error) { stderr.write("factory swarm: " + error.message + "\n"); return 2; }
+      return result.status === "released" ? 0 : signal?.aborted ? 130 : 1;
+    } catch (error) {
+      if (signal?.aborted) { stderr.write("factory swarm: interrupted\n"); return 130; }
+      stderr.write("factory swarm: " + error.message + "\n");
+      return 2;
+    }
   }
 
   if (subcommand === "engineer") {
@@ -1013,15 +1021,33 @@ export async function runFactoryCommand(argv, {
       stderr.write(`factory: ${interval.error ?? idleAfter.error}\n`);
       return 2;
     }
-    let prior = null;
+    let prior = null, awaitingRoute = watchSwarm;
     try {
       while (!signal?.aborted) {
+        const planning = awaitingRoute && readSwarmPlanning(root, jobId);
+        if (planning) {
+          if (screen) {
+            if (!args.once && !screen.active) screen.start();
+            screen.update(planning);
+            if (args.once) stdout.write(screen.frame() + "\n");
+          } else if (prior !== planning.phase) {
+            const status = planning.phase.toLowerCase().replaceAll(" ", "-");
+            const live = { schema: 1, kind: "bantam.factory-liveness", jobId, condition: "active",
+              terminal: false, status, sequence: 0, lastEventType: null, lastActivityAt: null,
+              idleMs: null, idleAfterMs: idleAfter.value, activeStations: [], firstAbnormal: null };
+            stdout.write(args.json ? JSON.stringify(live) + "\n" : jobId + "  " + planning.phase + "\n");
+            prior = planning.phase;
+          }
+          if (args.once) return 0;
+          await wait(interval.value, signal);
+          continue;
+        }
         const events = store.load(jobId);
         const live = projectFactoryLiveness(events, { idleAfterMs: idleAfter.value });
         const signature = `${live.sequence}:${live.condition}:${live.idleMs >= live.idleAfterMs}`;
         if (screen) {
           screen.idleAfterMs = idleAfter.value;
-          if (!screen.info.model) Object.assign(screen.info, swarmLayout(root, jobId));
+          if (awaitingRoute || !screen.info.model) Object.assign(screen.info, swarmLayout(root, jobId));
           if (args.once || live.terminal) {
             screen.stop();
             stdout.write(screen.frame(events) + "\n");
@@ -1033,6 +1059,7 @@ export async function runFactoryCommand(argv, {
           stdout.write(args.json ? `${JSON.stringify(live)}\n` : `${formatFactoryLiveness(live)}\n`);
           prior = signature;
         }
+        awaitingRoute = false;
         if (args.once || live.terminal) return live.condition === "released" ? 0 : (live.terminal ? 1 : 0);
         await wait(interval.value, signal);
       }

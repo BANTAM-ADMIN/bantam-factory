@@ -201,6 +201,8 @@ import { FactoryRunTelemetry } from "../src/factory.js";
 import { classifyTaskIntent, ADVISORY_EXCLUDED_ACTIONS } from "../src/task-intent.js";
 
 const cliArgs = process.argv.slice(2);
+// The short form shares Factory's argument checks, signal handling and store.
+if (cliArgs[0] === "swarm") cliArgs.unshift("factory");
 const args = parseArgs(cliArgs);
 const invalidModelLimit = ["context-window", "max-output-tokens"].find((option) => {
   const value = args[option];
@@ -259,14 +261,14 @@ if (cmd === "factory") {
     process.once("SIGINT", stop);
     process.once("SIGTERM", stop);
     try {
-      process.exitCode = await runFactoryCommand(process.argv.slice(2), { signal: controller.signal });
+      process.exitCode = await runFactoryCommand(cliArgs, { signal: controller.signal });
     } finally {
       process.off("SIGINT", stop);
       process.off("SIGTERM", stop);
     }
     process.exit(process.exitCode);
   }
-  process.exit(await runFactoryCommand(process.argv.slice(2)));
+  process.exit(await runFactoryCommand(cliArgs));
 }
 
 // State inspection, channel promotion, and lane rewind are local storage
@@ -6868,6 +6870,8 @@ bantam run --task "..." [--workspace . | --lane ID [--state-home DIR]] [--max-tu
 bantam exec [options] "<task text>"   one-shot: run a task, verify, exit (headless, no TUI)
 bantam factory list|show|audit|report ...
                                   inspect durable factory travelers without a model server
+bantamfactory swarm status|start|plan|run|pair|studio|reconcile|watch|workflow
+                                  build and monitor parallel module owners. See bantamfactory swarm --help
 bantam eval [fixtureDir ...] [--save-run[=path]]
 bantam experiment spec.json [--output path] [--dry-run] [--yes for native CLI arms]
 bantam experiment spec.json --resume evidence-directory

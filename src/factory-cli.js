@@ -9,7 +9,7 @@ import { readModelRegistry } from "./model-launcher.js";
 import { normalizeThinkMode, THINK_MODES } from "./thinking.js";
 import { formatWorkflowReport, workflowReport } from "./factory/workflow-report.js";
 import { FactoryStore } from "./factory/store.js";
-import { localSwarmWorker, proposeSwarmPlan, runFactorySwarm } from "./factory/swarm-cell.js";
+import { localSwarmStatus, localSwarmWorker, proposeSwarmPlan, runFactorySwarm } from "./factory/swarm-cell.js";
 import { validateAgentMode } from "./factory/agent-mode.js";
 import { withCodexPlanner } from "./factory/codex-planner.js";
 import { startLocalSwarm } from "./factory/swarm-start.js";
@@ -70,10 +70,28 @@ export async function runFactoryCommand(argv, {
     stderr.write(`factory: ${error.message}\n`);
     return 2;
   }
-  const subcommand = String(args._[1] ?? "list").toLowerCase();
-  if (args.help) {
-    stdout.write(`${factoryUsage()}\n`);
+  let subcommand = String(args._[1] ?? "list").toLowerCase();
+  const swarm = subcommand === "swarm";
+  if (args.help || (swarm && (args._[2] === "help" || (args._.length === 2 && Object.keys(args).length === 1)))) {
+    stdout.write((swarm ? swarmUsage(args._[2]) : factoryUsage()) + "\n");
     return 0;
+  }
+  if (swarm && args._.length === 2) {
+    if (args.status === true) {
+      args._.push("status");
+      delete args.status;
+    } else if (args.task !== undefined || args["brief-file"] !== undefined) {
+      args._.push("start");
+      if (typeof args.task === "string") {
+        args._.push(args.task);
+        delete args.task;
+      }
+    }
+  }
+  // Reuse Factory's job readers for the short swarm forms.
+  if (swarm && ["watch", "workflow", "floor"].includes(args._[2])) {
+    args._.splice(1, 1);
+    subcommand = args._[1];
   }
   const unknown = Object.keys(args).find((key) => !new Set([
     "_", "help", "json", "yes", "once", "codex", "factory-home", "at", "timeline", "output",
@@ -96,6 +114,20 @@ export async function runFactoryCommand(argv, {
     return 2;
   }
   const swarmAction = subcommand === "swarm" ? args._[2] : null;
+  if (swarmAction === "status") {
+    try {
+      if (args._.length !== 3 || Object.keys(args).some(key => !["_", "endpoint", "json"].includes(key)))
+        throw Error("expected status [--endpoint URL] [--json]");
+      if (args.endpoint !== undefined && (typeof args.endpoint !== "string" || !args.endpoint.trim()))
+        throw Error("--endpoint requires a loopback URL");
+      const info = await localSwarmStatus(args.endpoint, signal);
+      stdout.write((args.json ? JSON.stringify(info, null, 2) : formatSwarmStatus(info)) + "\n");
+      return 0;
+    } catch (error) {
+      stderr.write("factory swarm status: " + error.message + "\n");
+      return 2;
+    }
+  }
   const agentMode = args["agent-mode"] ?? null;
   try {
     validateAgentMode(agentMode);
@@ -154,7 +186,7 @@ export async function runFactoryCommand(argv, {
   const acceptance = args["acceptance-test"];
   if (acceptance !== undefined) {
     if (!["pair", "reconcile", "start"].includes(swarmAction)) {
-      stderr.write("factory: --acceptance-test applies to swarm pair and swarm reconcile\n");
+      stderr.write("factory: --acceptance-test applies to swarm start, pair and reconcile\n");
       return 2;
     }
     if (typeof acceptance !== "string" || !acceptance.trim()) {
@@ -167,7 +199,7 @@ export async function runFactoryCommand(argv, {
     return 2;
   }
   if (args["checks-dir"] !== undefined && !["start","plan"].includes(swarmAction)) {
-    stderr.write("factory: --checks-dir applies to swarm plan\n");
+    stderr.write("factory: --checks-dir applies to swarm start and plan\n");
     return 2;
   }
   if (args["review-owner"] !== undefined && swarmAction !== "run") {
@@ -364,7 +396,11 @@ export async function runFactoryCommand(argv, {
         return 0;
       } catch (error) { stderr.write("factory swarm plan: " + error.message + "\n"); return 2; }
     }
-    if (args._[2] !== "run" || args._.length !== 4) {
+    if (swarmAction !== "run") {
+      stderr.write("factory swarm: expected a command. See bantamfactory swarm --help\n");
+      return 2;
+    }
+    if (args._.length !== 4) {
       stderr.write("factory swarm run requires a plan JSON file\n");
       return 2;
     }
@@ -1159,6 +1195,43 @@ export function resolveFactoryHome({ cwd = process.cwd(), env = process.env, exp
   return path.resolve(cwd, configured);
 }
 
+function formatSwarmStatus(info) {
+  const model = String(info.model ?? "No active model").replace(/[\x00-\x1f\x7f-\x9f]/g, "");
+  const lines = [model + "  ·  " + info.state + "  ·  " + info.endpoint];
+  if (info.slots) {
+    const context = info.minTokens == null ? "unknown" : info.minTokens === info.maxTokens
+      ? String(info.minTokens) : info.minTokens + "–" + info.maxTokens;
+    lines.push(info.slots + " slots  ·  " + (info.busy ?? "?") + " busy  ·  " + context + " tokens per slot");
+    if (!info.nativeTools) lines.push("swarm start requires a local Qwen4 worker with native tools.");
+  }
+  return lines.join("\n");
+}
+
+function swarmUsage(action) {
+  const command = ["watch", "workflow", "floor"].includes(action) ? action : "swarm " + action;
+  const usage = factoryUsage().split("\n").find(line => line.startsWith("bantam factory " + command + " "));
+  if (usage) return usage.replace("bantam factory " + command, "bantamfactory swarm " + action);
+  return `Bantam Factory  ·  Swarm mode
+
+  bantamfactory swarm status                  Show local model, slots and context
+  bantamfactory swarm start "<brief>"         Plan, build and check a project
+  bantamfactory swarm start --brief-file FILE [--checks-dir DIR] [--independent]
+  bantamfactory swarm plan "<brief>"          Inspect a proposed module plan
+  bantamfactory swarm run PLAN.json           Run an existing plan [--agent-loop]
+  bantamfactory swarm pair PLAN.json          Compare a team with a solo build
+  bantamfactory swarm reconcile PLAN BASE PEER --output DIR
+  bantamfactory swarm studio "<goal>"         Delegate a web project
+  bantamfactory swarm watch JOB [--once]     See live owner progress
+  bantamfactory swarm workflow JOB           Inspect measured work and timings
+  bantamfactory swarm floor JOB              Open the local Factory floor
+
+Start uses a running local Qwen4 worker and Docker. Generated checks alone give
+a preview. Supply --checks-dir DIR or --acceptance-test FILE for release.
+--endpoint URL defaults to http://127.0.0.1:8080. --slots N caps concurrency.
+Use --job-id ID to name a run. Use --factory-home DIR to share its records.
+Run bantamfactory swarm COMMAND --help for that command's options.`;
+}
+
 export function factoryUsage() {
   return `bantam factory engineer <job-id> [--json]
 bantam factory workflow <job-id> [--factory-home DIR] [--json]
@@ -1167,6 +1240,7 @@ bantam factory build "<task>" --verify "<command>" [--cell general|keyed-lifecyc
 bantam factory settings modeling-worker [off|sculta|sculta-blender]
 bantam factory settings nedo [--root DIR --python EXECUTABLE | off]
 bantam factory settings image-worker [local|codex|off] [--cui-root CUI_DIR] [--comfy-config FILE]
+bantam factory swarm status [--endpoint URL] [--json]
 bantam factory swarm studio "<goal>" [--workspace PUBLIC_SITE] [--history-mode rolling|editable] [--modeling-worker off|sculta|sculta-blender] [--image-worker local|codex|off] [--cui-root CUI_DIR] [--comfy-config FILE] [--endpoint URL] [--max-turns N]
 bantam factory swarm start "<brief>" | --brief-file FILE [--checks-dir DIR [--independent]] [--acceptance-test FILE] [--endpoint URL] [--think auto|always|off] [--full-brief] [--reuse-check] [--interleave-checks] [--dispatch-policy FILE] [--follow-ups FILE [--batch-public-checks] [--compact-history]] [--slots N] [--dispatchers N] [--in-flight N] [--n-predict N] [--max-turns N] [--factory-home DIR] [--job-id ID] [--json]
 bantam factory swarm plan "<task>" [--scope-brief] [--shared-example TEXT] [--review-file FILE] [--reference-module FILE | --checks-dir DIR] [--endpoint URL --think auto|always|off | --codex --model astra --effort high]

@@ -17,9 +17,9 @@ const elapsed = start => Math.round(performance.now() - start);
 const saveText = (dir, name, body) => fs.writeFileSync(path.join(dir, name), body, { flag: "wx", mode: 0o600 });
 const number = n => Number.isFinite(n) && n >= 0 ? n : null;
 
-function measuredPlanner(client, calls) {
+function measuredPlanner(client, calls, slots) {
   return {
-    model: client.model, contextTokens: client.contextTokens, slots: client.slots,
+    model: client.model, contextTokens: client.contextTokens, slots,
     async generate(options) {
       const start = performance.now();
       const entry = { stage: options.responseSchema.name, thinking: options.thinking, limit: options.maxTokens };
@@ -157,7 +157,9 @@ export async function startLocalSwarm({
   fs.mkdirSync(dir, { mode: 0o700 });
   const file = path.join(dir, "plan.json");
   const planning = { model: independent ? null : client.model, ...(independent && {independent:true}), thinkMode, scoped: scopeBrief, calls: [], discoveryMs: elapsed(start) };
-  const planner = measuredPlanner(client, planning.calls);
+  // The operator's limit also covers concurrent planning and example reviews.
+  const capacity = Math.min(slots ?? client.slots, client.slots);
+  const planner = measuredPlanner(client, planning.calls, capacity);
   let plan;
   try {
     plan = await proposeSwarmPlan({ task, checksDir, sharedExample, signal, worker: planner, thinkMode, scopeBrief, groupPlanning: true, independent });
@@ -185,7 +187,7 @@ export async function startLocalSwarm({
     planning.ms = elapsed(start);
     writeJsonAtomic(path.join(dir,"planning.json"), planning);
   }
-  const width = Math.min(slots ?? client.slots, client.slots, plan.modules.length);
+  const width = Math.min(capacity, plan.modules.length);
   const result = await runFactorySwarm({ root, jobId, file, planning, worker: client, endpoint, signal, slots, maxTokens,
     reuseCheck, batchPublicChecks, compactHistory, interleaveChecks, dispatchPolicy, maxTurns: maxTurns ?? (followUps ? 36 : 18), followUps, measure: true, agentLoop: true, agentMode: "adaptive",
     dispatchers: dispatchers ?? Math.min(4, width), inFlight: inFlight ?? Math.ceil(width*1.5), verifier, runAgentOwner });

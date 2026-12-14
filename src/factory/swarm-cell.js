@@ -247,32 +247,62 @@ function normalizePlan(plan, readCheck) {
     ...(plan.generatedChecks === true && { generatedChecks: true }) };
 }
 
-async function requestJson(url, signal, body, timeoutMs = body ? 180000 : 8000) {
+async function requestJson(url, signal, body, timeoutMs = body ? 180000 : 8000, optional = false) {
   const options = body
     ? { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }
     : {};
   const timeout = AbortSignal.timeout(timeoutMs);
-  const res = await fetch(url, { ...options, signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
+  const res = await fetch(url, { ...options, redirect: "error", signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
+  if (optional && res.status === 404) return {};
   if (!res.ok) throw Error("llama.cpp HTTP " + res.status + " " + (await res.text()).slice(0, 500));
   return res.json();
 }
 
-export async function localSwarmWorker(endpoint, signal) {
-  const base = loopbackEndpoint(endpoint);
-  const [models, slots] = await withGpuRead(() => Promise.all([
+async function workerLayout(base, signal) {
+  const [models, slots] = await Promise.all([
     requestJson(base + "/v1/models", signal),
     requestJson(base + "/slots", signal),
-  ]), signal);
-  if (!Array.isArray(slots) || !slots.length || !models.data?.[0]?.id)
+  ]);
+  const model = models?.data?.[0]?.id;
+  if (!Array.isArray(slots) || !slots.length || slots.some(s => !s || typeof s !== "object")
+      || typeof model !== "string" || !model.trim())
     throw Error("local server has no model or slots");
-  const model = models.data[0].id;
-  const qwen4 = MODEL_PROFILES.qwen4.match(model);
   const slotContexts = slots.map(slot => slot.n_ctx).filter(n => Number.isSafeInteger(n) && n > 0);
+  const known = slotContexts.length === slots.length;
+  return {
+    model, slots: slots.length,
+    busy: slots.every(s => typeof s.is_processing === "boolean") ? slots.filter(s => s.is_processing).length : null,
+    minTokens: known ? Math.min(...slotContexts) : null,
+    maxTokens: known ? Math.max(...slotContexts) : null,
+    totalTokens: known ? slotContexts.reduce((a, b) => a + b, 0) : null,
+    contextTokens: slotContexts.length ? Math.min(...slotContexts) : models.data[0].meta?.n_ctx,
+  };
+}
+
+// Inspect only metadata. Do not wake a parked worker or return raw slot prompts.
+export async function localSwarmStatus(endpoint = "http://127.0.0.1:8080", signal) {
+  const base = loopbackEndpoint(endpoint);
+  const health = await requestJson(base + "/health", signal, undefined, 8000, true);
+  if (["parked", "waking", "idle", "sleeping"].includes(health.state))
+    return { endpoint: base, state: health.state, model: health.model ?? null };
+  const props = await requestJson(base + "/props", signal, undefined, 8000, true);
+  if (props.is_sleeping) return { endpoint: base, state: "sleeping", model: props.model_alias ?? null };
+  const { model, slots, busy, minTokens, maxTokens, totalTokens } = await workerLayout(base, signal);
+  if (props.total_slots != null && props.total_slots !== slots)
+    throw Error("inconsistent worker slot count, retry after startup");
+  return { endpoint: base, state: "ready", model, slots, busy, minTokens, maxTokens, totalTokens,
+    vision: props.modalities?.vision ?? null, nativeTools: MODEL_PROFILES.qwen4.match(model) };
+}
+
+export async function localSwarmWorker(endpoint, signal) {
+  const base = loopbackEndpoint(endpoint);
+  const { model, slots, contextTokens } = await withGpuRead(() => workerLayout(base, signal), signal);
+  const qwen4 = MODEL_PROFILES.qwen4.match(model);
   return {
     model,
-    contextTokens: slotContexts.length ? Math.min(...slotContexts) : models.data[0].meta?.n_ctx,
+    contextTokens,
     reasoningEffort: qwen4 ? "high" : "server-default",
-    slots: slots.length,
+    slots,
     supportsRepairEdits: qwen4,
     async countTokens(text, requestSignal = signal) {
       const result = await withGpuRead(() => requestJson(base + "/tokenize", requestSignal, {

@@ -53,6 +53,23 @@ function setup(t) {
   return {root,logs,work,checks,opts};
 }
 
+test("a lower slot limit also applies to example reviews before owners start", async t => {
+  const { opts, logs } = setup(t);
+  const generate = opts.worker.generate;
+  let active = 0, peak = 0;
+  opts.worker.generate = async request => {
+    peak = Math.max(peak, ++active);
+    await new Promise(resolve => setImmediate(resolve));
+    try { return await generate(request); }
+    finally { active--; }
+  };
+  const result = await startLocalSwarm({ ...opts, slots: 1, jobId: "limited" });
+  assert.equal(result.status, "completed-unverified");
+  assert.equal(logs.length, 5);
+  assert.equal(result.slots, 1);
+  assert.equal(peak, 1);
+});
+
 test('a clean project with only model-supplied tests produces a preview and never a job release',async t=>{
   const {root,logs,work,checks,opts}=setup(t);
   const result=await startLocalSwarm({...opts,jobId:'fresh'});

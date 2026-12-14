@@ -15,6 +15,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
+import { setTimeout as delay } from "node:timers/promises";
 
 const LOCAL_HOSTS = /^(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])$/i;
 
@@ -65,6 +66,8 @@ export async function acquireModelLock({
   pollMs = 2000,
   onWait = null,
   slots = null,
+  trySpare = false,
+  signal,
   enabled = process.env.BANTAM_MODEL_LOCK !== "0",
 } = {}) {
   if (!enabled || !endpoint || !isLocalEndpoint(endpoint)) return null;
@@ -78,7 +81,11 @@ export async function acquireModelLock({
   const waitStarted = Date.now();
   let lastWaitNote = 0;
   for (;;) {
-    for (let slot = 0; slot < capacity; slot++) {
+    signal?.throwIfAborted();
+    // An auxiliary pass must never queue behind another holder while
+    // retaining an agent lease. Try higher slots first and return promptly.
+    for (let rank = 0; rank < capacity; rank++) {
+      const slot = trySpare ? capacity - rank - 1 : rank;
       const file = modelLockPath({ endpoint, lockDir, slot });
       try {
         fs.writeFileSync(file, body(), { flag: "wx" });
@@ -100,10 +107,11 @@ export async function acquireModelLock({
       try { holder = JSON.parse(fs.readFileSync(file, "utf8")); } catch { /* mid-write or corrupt — poll again */ }
       if (holder && Number.isInteger(holder.pid) && !isProcessAlive(holder.pid)) {
         try { fs.unlinkSync(file); } catch { /* someone else stole it first */ }
-        slot--; // retry this slot immediately now that the corpse is gone
+        rank--; // retry this slot immediately now that the corpse is gone
         continue;
       }
     }
+    if (trySpare) return null;
     const now = Date.now();
     if (onWait && now - lastWaitNote >= Math.min(5000, pollMs)) {
       lastWaitNote = now;
@@ -111,7 +119,7 @@ export async function acquireModelLock({
       try { holder = JSON.parse(fs.readFileSync(modelLockPath({ endpoint, lockDir, slot: 0 }), "utf8")); } catch { /* transient */ }
       onWait({ holderPid: holder?.pid ?? null, heldForMs: now - waitStarted, path: modelLockPath({ endpoint, lockDir, slot: 0 }), capacity });
     }
-    await new Promise((r) => setTimeout(r, pollMs));
+    await delay(pollMs, undefined, { signal: signal ?? undefined });
   }
 }
 

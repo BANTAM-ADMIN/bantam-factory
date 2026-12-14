@@ -65,6 +65,18 @@ describe("finding modules nothing runs", () => {
     assert.equal(tiers["src/unrelated.mjs"], "unreachable");
   });
 
+  it("recognizes a worker entry URL without treating any file URL as an import", () => {
+    const root = repo({
+      "bin/start.js": 'import { Worker } from "node:worker_threads"; new Worker(new URL("../src/thread.js", import.meta.url)); new URL("../src/note.js", import.meta.url);',
+      "src/thread.js": "export const value = true;",
+      "src/note.js": "export const note = true;",
+    });
+    assert.deepEqual(auditOrphans(root).orphans.map(o => o.file), ["src/note.js"]);
+    const tiers = Object.fromEntries(auditReachability(root).modules.map(m => [m.file, m.tier]));
+    assert.equal(tiers["src/thread.js"], "production");
+    assert.equal(tiers["src/note.js"], "unreachable");
+  });
+
   it("separates test-only from imported-by-nothing", () => {
     const root = repo({
       "src/tested.js": "export const a = 1;\n",

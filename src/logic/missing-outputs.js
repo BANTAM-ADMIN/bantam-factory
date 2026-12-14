@@ -62,10 +62,12 @@ const PROVIDED = /\b(?:I|we)\s+(?:have\s+)?(?:saved|placed|put|stored|written|cr
 // module's rule (obligation comes from literal text, never classification)
 // while removing the whitelist's silence.
 const FILE_COMMAND = /(?:^|[\s(`'"])(?:cat|ls|rm|cp|mv|head|tail|wc|chmod|touch|gzip|gunzip|open|read|write|source)\s+(?:[^\s|;]*\/)?/;
+// A shell pipeline uses a single bar. A logical OR such as
+// "export function f(p) { return p.items || [] }" gives no file evidence.
 function usedAsFile(text, token) {
   const t = String(token).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   return new RegExp(`${FILE_COMMAND.source}${t}(?![\\w.])`).test(text)
-    || new RegExp(`\\b${t}\\s*\\|`).test(text)
+    || new RegExp(`\\b${t}\\s*\\|(?!\\|)`).test(text)
     || new RegExp(`\\/${t}(?![\\w.])`).test(text);
 }
 

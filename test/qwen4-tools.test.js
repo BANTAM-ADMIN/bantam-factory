@@ -206,3 +206,57 @@ test('native prefix telemetry compares rendered token IDs and keeps rejected pro
   assert.equal(render.parallel_tool_calls, false);
   assert.equal(requests.filter(request => request.route === '/v1/chat/completions').length, 3);
 });
+
+import { assertionInput } from '../src/assertion-grounding.js';
+import { wordsForDirectCommand } from '../src/verification-command.js';
+test('standalone assertion translates raw code to exactly one direct shell argument with no expansion', () => {
+  const code = "import assert from 'node:assert/strict';\nconst a = \"it's $(echo no) `false` ; && | $x\"; assert.equal(a, a);";
+  const data = reply(['check_javascript',{code}]);
+  const offered = qwen4Tools(['shell'],false,true);
+  assert.deepEqual(offered.map(t=>t.function.name),['check_javascript']);
+  assert.deepEqual(qwen4Tools(['done'],false,true),[]);
+  const action = parseAction(qwen4ToolAction(data,['shell'],true)).action;
+  assert.equal(action.a,'shell');
+  assert.deepEqual(wordsForDirectCommand(action.c),['node','--input-type=module','-e',code]);
+  assert.equal(assertionInput(action.c,()=>null),code);
+  assert.equal(qwen4ToolAction(data,['shell']), '');
+  assert.equal(qwen4ToolAction(data,['done'],true), '');
+  for (const bad of [reply(['shell',{command:'true'}]),reply(['check_javascript',{code}],['check_javascript',{code}]),
+    ...['',' ','x\x00','a'.repeat(16001),null,{}].map(value=>reply(['check_javascript',{code:value}])),
+    reply(['check_javascript',{code,other:1}])]) assert.equal(qwen4ToolAction(bad,['shell'],true),'');
+});
+
+test('adaptive last resort drops old schemas before fitting a bounded reply, without clipping the input',async t=>{
+  const client=new ModelClient({profile:'qwen4-native',endpoint:'http://127.0.0.1:8080',
+    contextWindow:8192,nPredict:1300,apiUrl:null});
+  t.after(()=>client.close());
+  client.qwen4Menus=new Map();
+  client.qwen4Menus.unsupported=true;
+  const sent=[], counts=[7470,7470,7470,7553,6900,5500,7470];
+  t.mock.method(globalThis,'fetch',async (url,opts)=>{
+    const route=new URL(url).pathname;
+    if(route==='/apply-template')return Response.json({prompt:'server text'});
+    if(route==='/tokenize')return Response.json({count:counts.shift()});
+    assert.equal(route,'/v1/chat/completions');
+    sent.push(JSON.parse(opts.body));
+    const data=reply(['read_file',{path:'x'}]);
+    data.usage={prompt_tokens:7470,completion_tokens:34};
+    return Response.json(data);
+  });
+  const opts={verbs:['read_file'],thinkMode:'off'};
+  await assert.rejects(client.complete(prompt,{qwen4Native:opts}),{code:'context_overflow'});
+  const history=new Map([['one',{}]]);
+  const retry={...opts,fitRemaining:true,history};
+  await client.complete(prompt,{qwen4Native:retry});
+  assert.equal(history.size,0);
+  assert.equal(sent[0].max_tokens,8192-7470-256);
+  assert.deepEqual(sent[0].messages,JSON.parse(client.buildRequest(prompt,{qwen4Native:opts}).body).messages);
+  assert.equal(client.nPredict,1300);
+  await assert.rejects(client.complete(prompt,{qwen4Native:retry}),{code:'context_overflow'});
+  history.set('old',{});
+  await client.complete(prompt,{qwen4Native:retry});
+  assert.equal(sent[1].max_tokens,1300);
+  await assert.rejects(client.complete(prompt,{qwen4Native:{...retry,thinkMode:'always'}}),{code:'context_overflow'});
+  assert.equal(sent.length,2);
+  assert.deepEqual(counts,[]);
+});

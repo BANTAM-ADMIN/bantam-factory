@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { stage } from "../workflow-profile.js";
 import path from "node:path";
 
 import { BlobStore, LaneJournal } from "../journal.js";
@@ -48,7 +49,7 @@ export class FactoryStore {
   }
 
   putEvidence(value, options) {
-    return this.blobs.putJson(jsonSafe(value), options);
+    return stage("evidence.write", () => this.blobs.putJson(jsonSafe(value), options));
   }
 
   getEvidence(reference) {
@@ -72,8 +73,9 @@ class DurableFactoryTraveler {
 
   append(type, payload, options = {}) {
     const { durability, ...travelerOptions } = options;
-    const event = this.traveler.append(type, payload, travelerOptions);
-    this.journal.append(OUTER_TYPE, { event }, durability === undefined ? {} : { durability });
+    const event = stage("traveler.validate", () => this.traveler.append(type, payload, travelerOptions));
+    stage("traveler.persist", () => stage(durability === "deferred" ? "journal.buffered" : "journal.strict",
+      () => this.journal.append(OUTER_TYPE, { event }, durability === undefined ? {} : { durability })));
     return event;
   }
 }

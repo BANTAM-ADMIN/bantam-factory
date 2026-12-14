@@ -80,14 +80,19 @@ export function qwen4ToolMessages(prompt, allowed) {
   return qwen4ToolConversation(prompt, allowed).messages;
 }
 
-export function qwen4ToolConversation(prompt, allowed, history, menu) {
+export function qwen4ToolConversation(prompt, allowed, history, menu, sharedMenu = false) {
   const rendered = decomposeRenderedPrompt(prompt);
   if (!rendered) throw new Error('Qwen4 native tools require a structured Bantam prompt');
   const messages = [];
   let lastMenu;
   function appendMenu(text) {
     if (!text || text === lastMenu) return;
-    messages.push({ role: 'system', content: text });
+    // Only the initial, server-rendered schema is eligible. Later policies stay
+    // beside their turns. Never promote an assignment or a tool observation.
+    if (sharedMenu && !lastMenu && !messages.some(m => m.role === 'assistant' || m.role === 'tool')) {
+      if (messages[0]?.role === 'system') messages[0].content += '\n\n' + text;
+      else messages.unshift({ role: 'system', content: text });
+    } else messages.push({ role: 'system', content: text });
     lastMenu = text;
   }
   // A compaction or rewritten prefix invalidates its receipts. Hash the unmodified
@@ -151,11 +156,20 @@ function qwen4SelectionRule(allowed) {
 
 // Use the server's own formatting and confirm that it can suppress the early
 // copy. Other OpenAI-compatible servers continue receiving ordinary native tools.
-export async function qwen4TurnMenu(endpoint, verbs, cache) {
+export async function qwen4TurnMenu(endpoint, verbs, cache, lean = false, focusJs = false, append = false) {
   if (cache.unsupported) return null;
-  const key = JSON.stringify(verbs);
+  const key = JSON.stringify([endpoint, verbs, lean, focusJs, append]);
   if (cache.has(key)) return cache.get(key);
-  const payload = { messages: [{role: 'user', content: 'OK'}], tools: qwen4Tools(verbs) };
+  cache.pending ??= new Map();
+  if (cache.pending.has(key)) return cache.pending.get(key);
+  const request = renderMenu(endpoint, verbs, cache, key, lean, focusJs, append);
+  cache.pending.set(key, request);
+  try { return await request; }
+  finally { cache.pending.delete(key); }
+}
+
+async function renderMenu(endpoint, verbs, cache, key, lean, focusJs, append) {
+  const payload = { messages: [{role: 'user', content: 'OK'}], tools: qwen4Tools(verbs, lean, focusJs, append) };
   async function render(kwargs) {
     const response = await fetch(endpoint + '/apply-template', {method: 'POST',
       headers: {'Content-Type': 'application/json'}, signal: AbortSignal.timeout(1500),
@@ -179,19 +193,59 @@ export async function qwen4TurnMenu(endpoint, verbs, cache) {
   }
 }
 
-export function qwen4Tools(allowed) {
+export function qwen4Tools(allowed, lean = false, focusJs = false, append = false) {
+  if (append) return !focusJs && allowed.includes('replace') ? [{ type: 'function', function: {
+    name: 'append_javascript',
+    description: 'Add JavaScript to the end of your assigned module. Supply only the additional code for the new request. Keep existing definitions in place. The supervisor checks the combined file.',
+    parameters: { type: 'object', properties: { code: { type: 'string', minLength: 1, maxLength: 8192 } },
+      required: ['code'], additionalProperties: false },
+  }}] : [];
+  if (focusJs) return allowed.includes('shell') ? [{ type: 'function', function: {
+    name: 'check_javascript',
+    description: 'Run one standalone Node.js module in the project sandbox. Use import assert from "node:assert/strict" and import the implementation. Exercise required behaviors and edge cases with explicit public-contract assertions. Supply only JavaScript, without shell syntax or fences. The project test runs separately.',
+    parameters: { type: 'object', properties: { code: { type: 'string', minLength: 1, maxLength: 16000 } },
+      required: ['code'], additionalProperties: false },
+  }}] : [];
   const canInspect = actionDefinitionsInGroup('readOnly').some(definition => allowed.includes(definition.verb));
   return allowed.filter(verb => verb !== 'inspect' || canInspect).map(verb => {
     const definition = actionDefinition(verb);
-    return { type: 'function', function: { name: verb, description: definition.prompt.help.trim(), parameters: parameters(definition.fields, verb, allowed) } };
+    // A correction bundle is optional and only useful during repair. Keep
+    // the original schema for recovery, including nested assertion evidence.
+    const fields = lean ? definition.fields.filter(f => !(f.key === 'repair' && f.optional)) : definition.fields;
+    return { type: 'function', function: { name: verb, description: definition.prompt.help.trim(), parameters: parameters(fields, verb, allowed) } };
   });
 }
 
-export function qwen4ToolAction(data, allowed) {
+export function qwen4ToolAction(data, allowed, focusJs = false, append = null) {
   const message = data.choices?.[0]?.message;
   if (data.choices?.[0]?.finish_reason === 'length') return '';
   const calls = message?.tool_calls ?? [];
   if (!Array.isArray(calls)) return '';
+  // This is only a shorter wire format for replace. The entire previous
+  // version must match. No change to the executor or its action vocabulary.
+  if (append) {
+    if (focusJs || calls.length !== 1 || !allowed.includes('replace')
+        || calls[0]?.function?.name !== 'append_javascript') return '';
+    let args = calls[0].function.arguments;
+    try { if (typeof args === 'string') args = JSON.parse(args); } catch { return ''; }
+    if (!args || typeof args.code !== 'string' || Object.keys(args).length !== 1
+        || !args.code.trim() || args.code.length > 8192 || args.code.includes('\0') || !args.code.isWellFormed()
+        || !append.before?.trim() || args.code.includes(append.before.trim()) || !append.current()) return '';
+    const gap = append.before.endsWith('\n') ? '\n' : '\n\n';
+    return JSON.stringify({ a: 'replace', p: append.file, old: append.before, new: append.before + gap + args.code });
+  }
+  // A narrower interface for a single direct assertion. This is still a
+  // worker-authored shell action, subject to the ordinary parser, sandbox,
+  // assertion review and evidence rules. No assertion gets credit here.
+  if (focusJs) {
+    if (calls.length !== 1 || !allowed.includes('shell') || calls[0]?.function?.name !== 'check_javascript') return '';
+    let args = calls[0].function.arguments;
+    try { if (typeof args === 'string') args = JSON.parse(args); } catch { return ''; }
+    if (!args || typeof args.code !== 'string' || Object.keys(args).length !== 1
+        || !args.code.trim() || args.code.length > 16000 || args.code.includes('\0')) return '';
+    const quoted = "'" + args.code.replaceAll("'", "'\\''") + "'";
+    return JSON.stringify({ a: 'shell', c: 'node --input-type=module -e ' + quoted });
+  }
   if (!calls.length) {
     const text = message?.content?.trim();
     if (text && allowed.includes('done')) return JSON.stringify({ a: 'done', summary: text });
@@ -221,7 +275,9 @@ export function qwen4ToolAction(data, allowed) {
     ? JSON.stringify({ a: 'inspect', ops: actions }) : '';
 }
 
-export function qwen4ToolIssue(data, allowed) {
+export function qwen4ToolIssue(data, allowed, focusJs = false, append = null) {
+  if (append) return "No usable addition. Check the current file and edit with this turn's available functions.";
+  if (focusJs) return "The standalone assertion needs a single check_javascript call with only a code string.";
   const calls = data.choices?.[0]?.message?.tool_calls;
   if (!Array.isArray(calls) || !calls.length)
     return "No usable tool call was returned. Select one available function.";

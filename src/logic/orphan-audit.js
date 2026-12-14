@@ -28,11 +28,11 @@ function walk(dir, acc = []) {
   return acc;
 }
 
-// Served browser scripts and Node child-process entry points can be loaded by URL.
+// Browser scripts, Node workers and child-process entry points can be loaded by URL.
 function runtimeScriptPaths(file, source) {
   const served = [...source.matchAll(/new\s+URL\(\s*(["'])(\.[^"']*?\.m?js)\1\s*,\s*import\.meta\.url\s*\)\s*,\s*["'](?:text|application)\/javascript["']/g)];
-  const forked = [...source.matchAll(/\bfork\(\s*new\s+URL\(\s*(["'])(\.[^"']*?\.m?js)\1\s*,\s*import\.meta\.url\s*\)\s*[,)]/g)];
-  return [...served, ...forked].map(match => path.resolve(path.dirname(file), match[2]));
+  const launched = [...source.matchAll(/\b(?:fork|new\s+Worker)\s*\(\s*new\s+URL\(\s*(["'])(\.[^"']*?\.m?js)\1\s*,\s*import\.meta\.url\s*\)\s*[,)]/g)];
+  return [...served, ...launched].map(match => path.resolve(path.dirname(file), match[2]));
 }
 
 /**

@@ -12,6 +12,16 @@ import { MODEL_PROFILES, resolveProfile } from "../profiles.js";
 import { parseTestFailures } from "../logic/test-focus.js";
 import { FactoryStore } from "./store.js";
 import { runFactoryVerifier } from "./coding-cell.js";
+import { runSwarmAgentOwner } from "./swarm-agent-owner.js";
+import { measuredWorkflow, inOwner, stage as timed, saveWorkflow } from "../workflow-profile.js";
+import { WorkspaceStore } from "../workspace-store.js";
+import { attachFollowUps, canGroupPublic } from "./swarm-followups.js";
+import { planGroups } from "./swarm-plan-groups.js";
+import { splitBrief, briefSchema, briefRouting, scopedRequirements, independentAssignments } from "./swarm-brief.js";
+import { ownerPool } from "./swarm-threads.js";
+import { agentAdmission, priorityOrder } from "./swarm-schedule.js";
+import { readPolicy, policyOrder } from "./dispatch-policy.js";
+import { bufferProgress, validateAgentMode } from "./agent-mode.js";
 import { withGpuRead } from "./studio/gpu-lease.js";
 import { loopbackEndpoint } from "./worker-onboarding.js";
 
@@ -122,7 +132,7 @@ function unboundHandoffNames(syntax) {
 
 // Parse the same ES module the verifier will execute. The planner process
 // never runs example code.
-function validateHandoffExample(id, example) {
+export function validateHandoffExample(id, example) {
   if (typeof example !== "string" || !example.trim() || example.length > 4096)
     throw Error("handoffExample for " + id + " must be a JavaScript test body of at most 4096 characters");
   let syntax;
@@ -177,6 +187,7 @@ function normalizePlan(plan, readCheck) {
       || [...plan.sharedDirection].length > maxDirectionCharacters)
       throw Error("sharedDirection must contain a nonempty product direction of at most " + maxDirectionCharacters + " characters");
   }
+  const publicRequirements = scopedRequirements(plan);
   const exampleErrors = [];
   const modules = plan.modules.map((m) => {
     if (
@@ -204,7 +215,7 @@ function normalizePlan(plan, readCheck) {
       throw Error("invalid dependencies for " + m.id);
     return { id: m.id, brief: m.brief, deps, check: m.test, handoff,
       ...(m.handoffExample === undefined ? {} : { handoffExample: m.handoffExample }),
-      ...(plan.requirements ? { requirements: plan.requirements } : {}),
+      ...(plan.requirements ? { requirements: publicRequirements(m.id) } : {}),
       ...(plan.publicReview !== undefined ? { publicReview: plan.publicReview, sharedDirection: plan.sharedDirection } : {}),
       ...(plan.sharedExample ? { sharedExample: plan.sharedExample } : {}) };
   });
@@ -226,7 +237,13 @@ function normalizePlan(plan, readCheck) {
     visited.add(m.id);
   }
   modules.forEach(visit);
-  return { modules, finalCheck: readCheck(plan.releaseTest) };
+  const finalCheck = readCheck(plan.releaseTest);
+  if (!finalCheck?.trim() || modules.some(m => !m.check?.trim())) throw Error("swarm checks cannot be empty");
+  const acceptance = plan.acceptanceTest === undefined ? null : readCheck(plan.acceptanceTest);
+  if (acceptance !== null && (!acceptance.trim() || modules.some(m => m.check === acceptance)))
+    throw Error("independent acceptance must be a separate nonempty check");
+  return { modules, finalCheck, ...(acceptance && { acceptance }),
+    ...(plan.generatedChecks === true && { generatedChecks: true }) };
 }
 
 async function requestJson(url, signal, body, timeoutMs = body ? 180000 : 8000) {
@@ -269,7 +286,8 @@ export async function localSwarmWorker(endpoint, signal) {
         messages,
         max_tokens: maxTokens,
         reasoning_budget_tokens: thinking,
-        ...(qwen4 ? { reasoning_effort: "high" } : {}),
+        ...(qwen4 ? (thinking === 0 ? { reasoning_effort: "none", chat_template_kwargs: { enable_thinking: false } }
+          : { reasoning_effort: "high" }) : {}),
         temperature: 0.35,
         top_p: 0.95,
         top_k: 20,
@@ -294,6 +312,7 @@ export async function localSwarmWorker(endpoint, signal) {
         finish: choice?.finish_reason ?? null,
         content: choice?.message?.content ?? "",
         usage: response.usage,
+        timings: response.timings,
       };
     },
   };
@@ -341,11 +360,18 @@ function readPublicReview(file) {
 
 // A proposal declares interfaces. Test files and release authority belong to the operator.
 export async function proposeSwarmPlan({ task, sharedExample = null, referenceModule = null, checksDir = null, reviewFile = null,
-  endpoint = "http://127.0.0.1:8080", signal, worker, verifier }) {
+  endpoint = "http://127.0.0.1:8080", signal, worker, verifier, thinkMode = "always", scopeBrief = false, groupPlanning = false, independent = false }) {
+  if (independent && (!checksDir || !scopeBrief || reviewFile !== null || referenceModule !== null))
+    throw Error("--independent needs scoped requirements and --checks-dir without review or reference modules");
+  if (!["auto", "always", "off"].includes(thinkMode)) throw Error("planner --think requires auto, always, or off");
   if (typeof task !== "string" || !task.trim()) throw Error("supply a task for the swarm planner");
   if (sharedExample !== null && (typeof sharedExample !== "string" || !sharedExample.trim()))
     throw Error("shared example must describe an observable result");
   const publicReview = reviewFile === null ? undefined : readPublicReview(reviewFile);
+  // Preserve the local planner's output budget. A coordinator with its own
+  // generation budget can plan the full operator-provided list in one call.
+  const grouped = groupPlanning && scopeBrief && !publicReview && !worker?.supportsWidePlan;
+  const ownerLimit = checksDir && (independent || grouped || worker?.supportsWidePlan === true) ? 48 : maxPlannerOwners;
   let ownerIds;
   if (checksDir !== null) {
     if (typeof checksDir !== "string" || !checksDir.trim()) throw Error("--checks-dir requires a directory");
@@ -357,8 +383,8 @@ export async function proposeSwarmPlan({ task, sharedExample = null, referenceMo
       .map(entry => /^([a-z][a-z0-9-]*)\.check\.mjs$/.exec(entry.name)?.[1])
       .filter(id => id && id !== "release").sort();
     if (!ownerIds.length) throw Error("--checks-dir requires at least one <owner>.check.mjs");
-    if (ownerIds.length > maxPlannerOwners)
-      throw Error("--checks-dir contains " + ownerIds.length + " owner checks; the planner supports at most " + maxPlannerOwners);
+    if (ownerIds.length > ownerLimit)
+      throw Error("--checks-dir contains " + ownerIds.length + " owner checks; the planner supports at most " + ownerLimit);
   }
   let reference = null;
   if (referenceModule !== null) {
@@ -367,6 +393,21 @@ export async function proposeSwarmPlan({ task, sharedExample = null, referenceMo
     reference = { id: path.basename(referenceModule, ".mjs"), source: fs.readFileSync(referenceModule, "utf8") };
   }
   const client = worker ?? await localSwarmWorker(endpoint, signal);
+  if (independent) {
+    const {parts,proposal} = independentAssignments(task,ownerIds);
+    const plan = assembleProposal(task,proposal,sharedExample,checksDir,ownerIds);
+    plan.routing = briefRouting(parts,proposal);
+    return plan;
+  }
+  if (grouped && ownerIds?.length > maxPlannerOwners) {
+    const parts = splitBrief(task);
+    const proposal = await planGroups({client,parts,ownerIds,sharedExample,thinkMode,signal,parse:parsePlannerReply});
+    // Normalize exactly once against the whole graph, including cross-group
+    // edges. No owner can start until coverage and acyclicity are checked.
+    const plan = assembleProposal(task,proposal,sharedExample,checksDir,ownerIds,publicReview);
+    plan.routing = briefRouting(parts,proposal);
+    return plan;
+  }
   const string = { type: "string" };
   const moduleSchema = {
     type: "object", additionalProperties: false, required: ["id", "brief", "handoff", "dependsOn", ...(ownerIds ? [] : ["handoffExample"])],
@@ -383,8 +424,18 @@ export async function proposeSwarmPlan({ task, sharedExample = null, referenceMo
     responseSchema.schema.required.push("sharedDirection");
     responseSchema.schema.properties.sharedDirection = {type: "string", maxLength: maxDirectionCharacters};
   }
+  const parts = scopeBrief ? splitBrief(task) : null;
+  if (parts) {
+    moduleSchema.properties.sections = briefSchema(parts);
+    moduleSchema.required.push("sections");
+    responseSchema.schema.properties.shared = briefSchema(parts);
+    responseSchema.schema.required.push("shared");
+  }
   const messages = [
     { role: "system", content: [
+      ...(parts ? [
+        "The original brief is numbered. List global constraints and cross-cutting statements by number in shared. In each module's sections include the numbers needed by that owner. Cover every statement, sharing where necessary. Give concise JavaScript signatures and preserve exact return values. A returned function is callable directly. Never change it into an object or add TypeScript declarations.",
+      ] : []),
       "Plan a small JavaScript ES module job. "
         + (ownerIds ? "Include every required owner exactly once. " : "Use the fewest independently testable owners; keep tightly coupled state together. ")
         + "Give each a unique lowercase identifier (letters, digits or hyphens, starting with a letter; release is reserved), one responsibility, and its exact exported JavaScript call signatures in handoff. Use the public specification for value types.",
@@ -396,7 +447,7 @@ export async function proposeSwarmPlan({ task, sharedExample = null, referenceMo
         + "Preserve all required behavior and keep independent acceptance tests outside the plan.",
       ...(publicReview !== undefined ? ["Use the public product review as evidence and creative guidance within the requirements. Write sharedDirection as a short original, concrete direction for the finished product. Put actionable responsibilities in each owner's brief, including what someone should see, do or understand on first use, what feedback follows their actions, how the experience develops, and how visuals and voice fit together where relevant."] : []),
     ].join(" ") },
-    { role: "user", content: task + (sharedExample === null ? "" : "\nOperator example: " + sharedExample)
+    { role: "user", content: (parts ? parts.map((s,i) => "[" + (i+1) + "] " + s.trim()).join("\n") : task) + (sharedExample === null ? "" : "\nOperator example: " + sharedExample)
       + (publicReview === undefined ? "" : "\n\nPublic product review supplied by the operator:\n" + publicReview) },
   ];
   const profileLimit = resolveProfile({ modelId: client.model }).nPredict;
@@ -408,7 +459,8 @@ export async function proposeSwarmPlan({ task, sharedExample = null, referenceMo
     const room = Number.isSafeInteger(client.contextTokens) && client.contextTokens > 0
       ? Math.max(1, client.contextTokens - promptTokens) : Infinity;
     const maxTokens = Math.min(attempt ? profileLimit : 4096, profileLimit, room);
-    const thinking = Math.min(1536, Math.floor(maxTokens * 3 / 8));
+    const thinking = thinkMode === "off" || (thinkMode === "auto" && !attempt)
+      ? 0 : Math.min(1536, Math.floor(maxTokens * 3 / 8));
     const timeoutMs = maxTokens > 4096 ? 360000 : 180000;
     let reply;
     try {
@@ -420,7 +472,9 @@ export async function proposeSwarmPlan({ task, sharedExample = null, referenceMo
     let plan;
     let m;
     try {
-      plan = assembleProposal(task, parsePlannerReply(reply), sharedExample, checksDir, ownerIds, publicReview);
+      const proposal = parsePlannerReply(reply);
+      plan = assembleProposal(task, proposal, sharedExample, checksDir, ownerIds, publicReview);
+      if (parts) plan.routing = briefRouting(parts, proposal);
       if (reference) {
         m = plan.modules.find(item => item.id === reference.id);
         if (!m) throw Error("The plan must include the public reference module " + reference.id + ".mjs.");
@@ -465,7 +519,7 @@ export async function proposeSwarmPlan({ task, sharedExample = null, referenceMo
           ...(check.publicAssertion && {failedAssertion: check.publicAssertion}),
           failedExample: m.handoffExample, observedFailure: observation }) },
       ],
-      maxTokens: 2048, thinking: 512, seed: 39, signal,
+      maxTokens: 2048, thinking: thinkMode === "off" ? 0 : 512, seed: 39, signal,
       responseSchema: { name: "handoff_example", strict: true, schema: { type: "object", additionalProperties: false,
         required: ["handoffExample"], properties: { handoffExample: string } } },
     });
@@ -481,7 +535,7 @@ export async function proposeSwarmPlan({ task, sharedExample = null, referenceMo
 
 function assembleProposal(task, proposal, sharedExample, checksDir, ownerIds, publicReview) {
   const example = proposal?.sharedExample;
-  if (!Array.isArray(proposal?.modules) || proposal.modules.length > maxPlannerOwners
+  if (!Array.isArray(proposal?.modules) || proposal.modules.length > Math.max(maxPlannerOwners, ownerIds?.length ?? 0)
       || (!checksDir && ![example?.input, example?.operation, example?.expected].every(value => typeof value === "string" && value.trim())))
     throw Error("swarm planner returned an invalid proposal");
   if (ownerIds) {
@@ -702,16 +756,27 @@ export async function checkSources(sources, check, verifier = verifySwarmCheck, 
       // Node resolves relative imports from the checker. Both routes must load the same module instance.
       fs.symlinkSync(path.join("work", file), path.join(dir, file));
     }
-    const test = path.join(dir, "check.test.mjs");
-    fs.writeFileSync(test, check);
-    const quoted = "'" + test.replaceAll("'", "'\\''") + "'";
-    const result = await verifier(work, "node --test " + quoted, 30000, {
+    const grouped = Array.isArray(check);
+    const bodies = grouped ? check : [check];
+    if (grouped && (bodies.length < 2 || bodies.length > 16 ||
+        bodies.some(body => typeof body !== "string" || !body.trim())))
+      throw Error("invalid group of follow-up tests");
+    const tests = bodies.map((body,i) => {
+      const name = grouped ? "public-" + String(i+1).padStart(2, "0") + ".test.mjs" : "check.test.mjs";
+      const test = path.join(dir, name);
+      fs.writeFileSync(test, body, { flag: "wx" });
+      return test;
+    });
+    const quote = test => "'" + test.replaceAll("'", "'\\''") + "'";
+    const command = "node --test " + (grouped ? "--test-concurrency=1 " : "") + tests.map(quote).join(" ");
+    const result = await verifier(work, command, 30000, {
       signal,
       shellSandbox: "docker",
       shellNetwork: false,
-      readOnlyHostFiles: [test],
+      readOnlyHostFiles: tests,
     });
-    if (publicCheck && !result.pass && result.status === "fail") {
+    if (publicCheck && !grouped && !result.pass && result.status === "fail") {
+      const [test] = tests;
       const assertion = publicAssertionFocus(result.detail, check, test);
       if (assertion) return {...result, publicAssertion: assertion};
     }
@@ -799,7 +864,11 @@ function previousReviewInputs(store, home, priorJob, target, byId, needEditBase)
   return {editBase, peerSummary};
 }
 
-export async function runFactorySwarm({
+export async function runFactorySwarm(options = {}) {
+  return measuredWorkflow(options.measure || options.agentMode, profile => runSwarm(options, profile));
+}
+
+async function runSwarm({
   file,
   root,
   endpoint = "http://127.0.0.1:8080",
@@ -810,10 +879,39 @@ export async function runFactorySwarm({
   reviewEdits = false,
   slots,
   maxTokens = 1200,
+  agentLoop = false,
+  agentMode = null,
+  inFlight,
+  dispatchers = 1,
+  followUps = null,
+  planning = null,
+  reuseCheck = false,
+  batchPublicChecks = false,
+  compactHistory = false,
+  interleaveChecks = false,
+  dispatchPolicy = null,
+  maxTurns = 18,
+  runAgentOwner = runSwarmAgentOwner,
   signal,
   worker,
   verifier,
-}) {
+}, profile) {
+  validateAgentMode(agentMode);
+  if (!Number.isSafeInteger(dispatchers) || dispatchers < 1 || dispatchers > 8
+      || (dispatchers > 1 && (!agentLoop || runAgentOwner !== runSwarmAgentOwner)))
+    throw Error("--dispatchers requires a built-in agent loop and 1..8 threads");
+  if (inFlight !== undefined && (!agentLoop || !Number.isSafeInteger(inFlight) || inFlight < 1))
+    throw Error("--in-flight requires --agent-loop and a positive integer");
+  if (dispatchPolicy && (!agentLoop || agentMode !== "adaptive")) throw Error("dispatch policies require an adaptive agent loop");
+  const policy = dispatchPolicy ? readPolicy(dispatchPolicy) : null;
+  if (interleaveChecks && (!agentLoop || agentMode !== "adaptive" || followUps))
+    throw Error("--interleave-checks requires an adaptive agent loop without follow-ups");
+  if (compactHistory && !followUps) throw Error("--compact-history requires --follow-ups");
+  if (batchPublicChecks && !followUps) throw Error("--batch-public-checks requires --follow-ups");
+  if (reuseCheck && (!agentLoop || agentMode !== "adaptive")) throw Error("--reuse-check requires an adaptive agent loop");
+  if (agentMode && !agentLoop) throw Error("--agent-mode requires --agent-loop on a swarm");
+  if (agentLoop && reviewEdits) throw Error("--review-edits selects the structured edit worker and cannot be combined with --agent-loop");
+  if (agentLoop && (!Number.isSafeInteger(maxTurns) || maxTurns < 1)) throw Error("--max-turns must be a positive integer");
   if (reviewEdits && (!reviewOwner || !reviewFile || !reuseFrom))
     throw Error("--review-edits requires --review-owner ID, --review-file FILE and --reuse-from JOB");
   if ((reviewOwner === null) !== (reviewFile === null))
@@ -822,6 +920,13 @@ export async function runFactorySwarm({
     throw Error("--review-owner requires a module id");
   const plan = readSwarmPlan(file);
   const byId = new Map(plan.modules.map(m => [m.id, m]));
+  if (followUps !== null) {
+    if (!agentLoop || agentMode !== "adaptive" || typeof followUps !== "string" || !followUps.trim())
+      throw Error("--follow-ups FILE requires --agent-loop --agent-mode adaptive");
+    attachFollowUps(followUps, byId, plan.finalCheck);
+    if (plan.acceptance && plan.modules.some(m => m.followUps?.some(r => r.check === plan.acceptance)))
+      throw Error("acceptance cannot serve as a follow-up check");
+  }
   if (reviewOwner !== null && !byId.has(reviewOwner)) throw Error("unknown --review-owner " + reviewOwner + " in the swarm plan");
   const requestedReview = reviewOwner === null ? null : readPublicReview(reviewFile);
   if (
@@ -840,9 +945,20 @@ export async function runFactorySwarm({
   if (reuseFrom && !fs.existsSync(path.join(home, reuseFrom, "owners")))
     throw Error("swarm reuse job not found: " + reuseFrom);
   const reviews = applyOwnerReviews(byId, reviewOwner, requestedReview, reuseFrom && path.join(home, reuseFrom));
-  const client = worker ?? (await localSwarmWorker(endpoint, signal));
+  const client = worker ?? (await timed("worker.discover", () => localSwarmWorker(endpoint, signal)));
   if (reviewEdits && !client.supportsRepairEdits) throw Error("--review-edits requires a worker that supports exact text edits");
+  if (agentLoop && !MODEL_PROFILES.qwen4.match(client.model)) throw Error("--agent-loop requires a local Qwen4 worker with native tools");
   const width = Math.min(slots ?? client.slots, client.slots, plan.modules.length);
+  if (inFlight !== undefined && inFlight < width) throw Error("--in-flight must be at least the active slot count");
+  const outstanding = Math.min(inFlight ?? width, plan.modules.length);
+  // Short fresh assignments can stage the next workspace during inference.
+  // The cross-process request leases still cap actual inference at width.
+  // Injected owner implementations retain the regular admission contract.
+  const staging = interleaveChecks && runAgentOwner === runSwarmAgentOwner && process.env.BANTAM_MODEL_LOCK !== "0"
+    ? Math.min(outstanding,2*width) : width;
+  const admission = outstanding > staging || interleaveChecks ? agentAdmission(staging, signal) : run => run();
+  // The contents are public tool definitions for this worker and job only.
+  const toolMenus = agentMode ? new Map() : undefined;
   fs.mkdirSync(home, { recursive: true });
   const store = new FactoryStore(root);
   if (store.list().includes(jobId)) throw Error("Factory job already exists: " + jobId);
@@ -875,8 +991,18 @@ export async function runFactorySwarm({
   const result = {
     jobId,
     model: client.model,
-    reasoningEffort: client.reasoningEffort ?? null,
+    reasoningEffort: agentLoop ? "none" : client.reasoningEffort ?? null,
+    ...(agentLoop && { ownerMode: "agent-loop", ownerRuns: 0 }),
+    ...(agentMode && { agentMode }),
+    ...(planning && { planning }),
+    ...(reuseCheck && { reuseCheck: true }),
+    ...(batchPublicChecks && { batchPublicChecks: true }),
+    ...(compactHistory && { compactHistory: true }),
+    ...(interleaveChecks && { interleaveChecks: true }),
+    ...(policy && { dispatch: { weights:policy.weights, sha256:hash(JSON.stringify(policy)) } }),
+    ...(plan.generatedChecks && { generatedChecks: true }),
     slots: width,
+    ...(inFlight !== undefined && { inFlight: outstanding }),
     status: "running",
     generatedCalls: 0,
     reused: [],
@@ -886,6 +1012,8 @@ export async function runFactorySwarm({
   const stateFile = path.join(dir, "result.json");
   save(stateFile, result);
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "bantam-swarm-"));
+  const threads = Math.min(dispatchers, staging);
+  let pool;
   function start(id, number) {
     const s = stationById.get(id),
       a = id + "-" + number;
@@ -994,7 +1122,7 @@ export async function runFactorySwarm({
     for (let attemptNo = cached !== null ? 0 : 1; attemptNo <= 3; attemptNo++) {
       const patchTurn = attemptNo === 3;
       const reviewEditTurn = attemptNo === 1 && feedback?.issue === "owner-edit";
-      if (patchTurn && (!client.supportsRepairEdits || feedback?.issue !== "test-failed")) break;
+      if (patchTurn && (agentLoop || !client.supportsRepairEdits || feedback?.issue !== "test-failed")) break;
       const attempt = start(m.id, attemptNo);
       let source = cached;
       const usedCache = attemptNo === 0;
@@ -1008,7 +1136,44 @@ export async function runFactorySwarm({
       // Keep storage and traveler failures out of the inference/verification retry path.
       let externalOperation = false;
       try {
-        if (!usedCache) {
+        if (agentLoop && !usedCache) {
+          result.ownerRuns++;
+          externalOperation = true;
+          const owner = await admission(onAgentSettled => withGpuRead(() => (pool?.run ?? runAgentOwner)({
+            id: m.id, attempt, sources, prior: feedback?.source, agentMode, toolMenus, onAgentSettled,
+            followUps: m.followUps, reuseCheck, batchPublicChecks, compactHistory, interleaveChecks: interleaveChecks && staging > width,
+            task: promptFor(m, byId, feedback, suppliedPeers, null)[1].content,
+            publicCheck: m.check === plan.finalCheck ? null : m.check,
+            root: path.join(dir, "cells"), scratch, endpoint, modelId: client.model,
+            contextWindow: client.contextTokens, capacity: interleaveChecks ? width : client.slots, maxTokens, maxTurns, signal,
+            onAction: (event) => writer.append("station.telemetry", {
+              stationAttempt: attempt, sourceType: "action", turn: event.turn ?? null,
+              artifactRef: store.putEvidence({
+                action: event.action.a, turn: event.turn ?? null,
+                ...(typeof event.action.p === "string" && { path: event.action.p }),
+                ...(typeof event.action.c === "string" && { command: event.action.c.slice(0, 600) }),
+                ...(Array.isArray(event.action.ops) && { inspect: event.action.ops.map(op => ({ action: op?.a, path: op?.p })) }),
+              }),
+            // The evidence blob above stays durable. A progress line is
+            // visible immediately. The next strict append on this same
+            // journal flushes it before completion or release.
+            }, bufferProgress(agentMode) ? { durability: "deferred" } : {}),
+          }), signal));
+          externalOperation = false;
+          record.cell = owner.cell;
+          result.generatedCalls += owner.cell.performance?.modelRequests ?? 0;
+          if (owner.cell.performance) writer.append("station.performance", {
+            ...owner.cell.performance, stationAttempt: attempt,
+          });
+          if (owner.source === null) {
+            record.issue = "agent-cell-held";
+            save(path.join(dir, "attempts", attempt + ".json"), record);
+            fail(attempt, record, "blocked");
+            held.set(m.id, record.issue);
+            return;
+          }
+          source = owner.source;
+        } else if (!usedCache) {
           const limit =
             !patchTurn && responseIssue === "output-limit" ? Math.min(65536, Math.max(2200, 2 * maxTokens)) : maxTokens;
           const messages = promptFor(m, byId, feedback, suppliedPeers, patchTurn ? null : responseIssue);
@@ -1030,7 +1195,7 @@ export async function runFactorySwarm({
           result.generatedCalls++;
           Object.assign(record, options);
           externalOperation = true;
-          const reply = await client.generate({ ...options, signal });
+          const reply = await timed("model.request", () => client.generate({ ...options, signal }));
           externalOperation = false;
           Object.assign(record, reply);
           const decoded = editing ? applyRepairEdits(feedback.source, reply) : decode(reply);
@@ -1049,12 +1214,37 @@ export async function runFactorySwarm({
         externalOperation = true;
         const verifyOwner = body => checkSources(sources, body, verifier, scratch, signal, body !== plan.finalCheck);
         let checkedSource = m.check;
-        let check = await verifyOwner(checkedSource);
+        // When every request has already been disclosed to this owner, the
+        // independent replay may run its public tests in one read-only container.
+        // Hand-off examples, withheld tests, acceptance and integration stay separate.
+        const combined = batchPublicChecks && !m.handoffExample && m.followUps
+          && canGroupPublic([{public: m.check !== plan.finalCheck}, ...m.followUps]);
+        const groupChecks = combined && [m.check, ...m.followUps.map(row => row.check)];
+        let check = combined
+          ? await timed("verify.ownerBatch", () => checkSources(sources, groupChecks, verifier, scratch, signal))
+          : await timed("verify.owner", () => verifyOwner(checkedSource));
+        if (combined) {
+          check = { ...check, checks: groupChecks.map(hash) };
+          record.followUpChecks = [check];
+        }
         record.check = check;
         if (check.pass && m.handoffExample) {
           checkedSource = handoffTest(m.id, m.handoffExample);
-          check = await verifyOwner(checkedSource);
+          check = await timed("verify.handoff", () => verifyOwner(checkedSource));
           record.handoffCheck = check;
+        }
+        if (check.pass && m.followUps && !combined) {
+          record.followUpChecks = [];
+          if (batchPublicChecks && canGroupPublic(m.followUps)) {
+            const group = m.followUps.map(r => r.check);
+            check = await timed("verify.finalFollowUpBatch", () => checkSources(sources, group, verifier, scratch, signal));
+            record.followUpChecks.push({ ...check, checks: group.map(hash) });
+          } else for (const step of m.followUps) {
+            checkedSource = step.check;
+            check = await timed("verify.finalFollowUp", () => checkSources(sources, checkedSource, verifier, scratch, signal));
+            record.followUpChecks.push(check);
+            if (!check.pass) break;
+          }
         }
         externalOperation = false;
         save(path.join(dir, "attempts", attempt + ".json"), record);
@@ -1068,8 +1258,8 @@ export async function runFactorySwarm({
           const usedPeerKey = usedCache ? cachedPeerKey : peerInterfaceKey;
           save(path.join(dir, "repairs", m.id + ".json"), { key, artifactRef: failedProduct, sourceHash: hash(source),
             ...(usedPeerKey && {peerInterfaceKey: usedPeerKey}) });
-          const publicCheck = checkedSource !== plan.finalCheck && checkedSource.length <= 6000 ? checkedSource : null;
-          feedback = { issue: "test-failed", source, detail: diagnosis(check.detail, sources),
+          const publicCheck = !record.followUpChecks && checkedSource !== plan.finalCheck && checkedSource.length <= 6000 ? checkedSource : null;
+          feedback = { issue: "test-failed", source, detail: record.followUpChecks ? "A follow-up regression check failed." : diagnosis(check.detail, sources),
             handoff: Boolean(record.handoffCheck), publicCheck,
             assertion: checkedSource !== plan.finalCheck ? check.publicAssertion : null };
           cached = null;
@@ -1109,17 +1299,23 @@ export async function runFactorySwarm({
     held.set(m.id, responseIssue ?? feedback?.issue ?? "failed verification");
   }
   const running = new Map(),
-    pending = new Set(byId.keys());
+    pending = new Set(policy ? policyOrder(plan.modules, policy) : agentMode === "adaptive" ? priorityOrder(plan.modules) : byId.keys());
   try {
+    if (threads > 1) {
+      // Initialize the shared bare repository before any worker can write to it.
+      new WorkspaceStore(path.join(dir, "cells", "workspace-store"));
+      pool = ownerPool(threads, signal);
+      result.dispatchers = threads;
+    }
     while (pending.size || running.size) {
       for (const id of pending) {
-        if (running.size >= width || signal?.aborted) break;
+        if (running.size >= outstanding || signal?.aborted) break;
         const m = byId.get(id);
         if (!m.deps.every((d) => artifacts.has(d))) continue;
         pending.delete(id);
         running.set(
           id,
-          runOwner(m).then(
+          inOwner(m.id, () => timed("owner.total", () => runOwner(m))).then(
             () => ({ id }),
             (error) => ({ id, error }),
           ),
@@ -1142,7 +1338,7 @@ export async function runFactorySwarm({
     }
     const attempt = start("release", 1);
     const all = new Map(plan.modules.map((m) => [m.id, artifacts.get(m.id).source]));
-    const check = await checkSources(all, plan.finalCheck, verifier, scratch, signal);
+    const check = await timed("verify.integration", () => checkSources(all, plan.finalCheck, verifier, scratch, signal));
     result.finalVerification = check;
     if (!check.pass) {
       fail(attempt, check);
@@ -1152,17 +1348,32 @@ export async function runFactorySwarm({
       const rest = failures.length > 4 ? " (+" + (failures.length - 4) + " more)" : "";
       throw Error("final verification " + check.status + (summary ? " — " + summary + rest : ""));
     }
+    if (plan.acceptance) {
+      const acceptance = await timed("verify.acceptance", () => checkSources(all, plan.acceptance, verifier, scratch, signal));
+      result.acceptance = { status: acceptance.status, pass: acceptance.pass, sha256: hash(plan.acceptance) };
+      if (!acceptance.pass) {
+        fail(attempt, acceptance);
+        throw Error("independent acceptance " + acceptance.status);
+      }
+    }
     const { output, evidence } = release(
       attempt,
       { owners: plan.modules.map((m) => result.owners[m.id].artifactRef) },
-      check,
+      result.acceptance ? { ...check, acceptance: result.acceptance } : check,
     );
     const candidate = path.join(dir, "candidate"),
       stage = fs.mkdtempSync(path.join(dir, ".candidate-"));
     for (const [id, src] of all) fs.writeFileSync(path.join(stage, id + ".mjs"), src);
     fs.renameSync(stage, candidate);
-    writer.append("job.released", { productRevision: output, evidenceRefs: [evidence] });
-    result.status = "released";
+    // A project built against examples from its own planner is a preview.
+    // The traveler needs independent operator checks for job release.
+    if (plan.generatedChecks && !plan.acceptance) {
+      writer.append("job.completed", { productRevision: output, evidenceRefs: [evidence], outcome: "completed-unverified" });
+      result.status = "completed-unverified";
+    } else {
+      writer.append("job.released", { productRevision: output, evidenceRefs: [evidence] });
+      result.status = "released";
+    }
     result.candidate = candidate;
   } catch (error) {
     await Promise.allSettled(running.values());
@@ -1170,8 +1381,10 @@ export async function runFactorySwarm({
     result.status = "held";
     result.reason = error.message;
   } finally {
+    await pool?.close();
     fs.rmSync(scratch, { recursive: true, force: true });
     save(stateFile, result);
+    saveWorkflow(profile, path.join(dir, "workflow.json"), width);
   }
   return result;
 }

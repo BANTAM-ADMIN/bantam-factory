@@ -101,3 +101,11 @@ test("labels Codex plan usage as subscription rather than local cost", () => {
   assert.match(formatUsage(usage), /\$0 subscription/);
   assert.doesNotMatch(formatUsage(usage), /\$0 local/);
 });
+test("local chat counts fresh input from measured prefix, never from slot occupancy", () => {
+  const local = (usage, meta = {}) => usageFromResponse({ usage, ...meta });
+  assert.equal(local({ prompt_tokens: 1200, prompt_tokens_details: { cached_tokens: 300 } }).cacheMissTokens, 900);
+  assert.equal(local({ prompt_tokens: 1200 }, { timings: { cache_n: 0 } }).cacheMissTokens, 1200);
+  assert.equal(local({ prompt_tokens: 1200, prompt_cache_hit_tokens: 100, prompt_cache_miss_tokens: 800 }).cacheMissTokens, 800);
+  assert.equal(local({ prompt_tokens: 1200 }, { tokens_cached: 300 }).cacheMissTokens, 0);
+  assert.equal(local({}, { tokens_evaluated: 600, timings: { cache_n: 300 } }).cacheMissTokens, 0);
+});

@@ -1559,3 +1559,109 @@ test("reconcile can borrow a transitive dependency when both consumers fail, wit
   assert.equal(result.checks.mixed.release.pass, true);
   assert.equal(result.checks.dependencyTrials[0].consumer, "join");
 });
+
+test("tool owners receive the discovered capacity, private inputs and the verified dependency handoff", async t => {
+  const fx = fixture(t);
+  fx.modules[0].test = "final.check";
+  fx.savePlan();
+  const seen = new Set();
+  const work = {
+    model: "Qwen4-35B-A3B-TableFree", slots: 48, contextTokens: 8192,
+    generate() { throw Error("unexpected structured worker"); },
+  };
+  const result = await runFactorySwarm({
+    ...fx, slots: 2, agentLoop: true, worker: work, verifier: async () => passed,
+    async runAgentOwner({ id, task, sources, publicCheck, capacity, contextWindow, onAction }) {
+      assert.equal(capacity, 48);
+      assert.equal(contextWindow, 8192);
+      assert.doesNotMatch(task, /hidden final sentinel/);
+      assert.equal(publicCheck, id === "alpha" ? null : id);
+      assert.deepEqual([...sources.keys()], id === "join" ? ["alpha", "beta"] : []);
+      if (id === "join") assert.equal(sources.get("alpha"), "export const alpha = 1;");
+      onAction({turn: 1, action: {a: "write_file"}});
+      seen.add(id);
+      return { source: "export const " + id + " = 1;", cell: {status: "released", performance: null} };
+    },
+  });
+  assert.equal(result.status, "released");
+  assert.deepEqual(seen, new Set(["alpha", "beta", "join"]));
+  assert.equal(result.ownerRuns, 3);
+  const events = new FactoryStore(fx.root).load(result.jobId);
+  assert.equal(events.filter(e => e.type === "station.telemetry" && e.payload.turn === 1).length, 3);
+});
+
+test("a held tool owner keeps its dependent waiting and the product held", async t => {
+  const fx = fixture(t);
+  const result = await runFactorySwarm({
+    ...fx, agentLoop: true, worker: {model: "Qwen4-35B-A3B", slots: 2}, verifier: async () => passed,
+    runAgentOwner: async ({id}) => ({source: id === "alpha" ? null : "export {};", cell: {performance: null}}),
+  });
+  assert.equal(result.status, "held");
+  assert.deepEqual(result.held, {alpha: "agent-cell-held"});
+  assert.deepEqual(result.waiting, ["join"]);
+  assert.equal(result.candidate, null);
+});
+
+test("adaptive owner telemetry buffers only progress lines, retaining durable execution and release events",async t=>{
+  const {LaneJournal}=await import('../src/journal.js');
+  const fx=fixture(t);
+  const append=LaneJournal.prototype.append;
+  const recorded=[];
+  t.mock.method(LaneJournal.prototype,'append',function(type,payload,opts){
+    if (type==='factory.event') recorded.push([payload.event.type,opts?.durability??'strict']);
+    return append.call(this,type,payload,opts);
+  });
+  const result=await runFactorySwarm({...fx,agentMode:'adaptive',agentLoop:true,
+    worker:{model:"Qwen4-35B-A3B-Heretic",slots:2},verifier:async()=>passed,
+    runAgentOwner:async({id,onAction})=>{
+      onAction({turn:1,action:{a:'write_file',p:id+'.mjs'}});
+      return {source:'export const '+id+'=0;',cell:{status:'released',performance:null}};
+    }});
+  assert.equal(result.status,'released');
+  assert.deepEqual(recorded.filter(([,flag])=>flag==='deferred').map(([name])=>name),Array(3).fill('station.telemetry'));
+  assert.equal(recorded.at(-1)[1],'strict');
+  const store=new FactoryStore(fx.root);
+  const journal=store.load(result.jobId);
+  assert.equal(journal.length,recorded.length);
+  for(const row of journal.filter(x=>x.type==='station.telemetry'))
+    assert.equal(store.getEvidence(row.payload.artifactRef).action,'write_file');
+});
+
+test("owner replay co-locates disclosed tests only and never dismisses a failed batch", async t=>{
+  for (const variant of ["public","private","fail","example","tooMany"]) {
+    const fx=fixture(t);
+    if(variant==="example") {
+      fx.modules[0].handoffExample="assert.ok(api.alpha);";
+      fx.savePlan();
+    }
+    const followUps=path.join(fx.root,"updates.json");
+    const requests=Array.from({length:variant==="tooMany"?16:2},(_,i)=>{
+      const file="step-"+i;
+      fs.writeFileSync(path.join(fx.root,file),file);
+      return {owner:"alpha",request:"Change "+i,test:file,public:variant!=="private"||i!==1};
+    });
+    fs.writeFileSync(followUps,JSON.stringify({schema:1,requests}));
+    const seen=[];
+    const result=await runFactorySwarm({...fx,agentMode:"adaptive",agentLoop:true,followUps,batchPublicChecks:true,
+      worker:{model:"Qwen4-35B-A3B-Heretic",slots:2},
+      async runAgentOwner({id}) {return {source:"export const "+id+"=1;",cell:{status:"released"}};},
+      async verifier(dir,command,timeout,opts) {
+        assert.equal(opts.shellNetwork,false);
+        const files=opts.readOnlyHostFiles.map(name=>fs.readFileSync(name,"utf8"));
+        seen.push(files);
+        return files.includes("step-0")&&variant==="fail"?failed:passed;
+      }});
+    assert.equal(result.status,variant==="fail"?"held":"released");
+    const includes=list=>seen.some(row=>JSON.stringify(row)===JSON.stringify(list));
+    if (variant==="public" || variant==="fail") {
+      assert.ok(includes(["alpha","step-0","step-1"]));
+      assert.equal(includes(["alpha"]),false);
+    } else {
+      assert.ok(includes(["alpha"]));
+      if (variant==="private") assert.ok(includes(["step-0"]) && includes(["step-1"]));
+      else assert.ok(includes(requests.map(r=>r.test)));
+    }
+    assert.equal(includes(["hidden final sentinel"]),variant!=="fail");
+    for(const row of seen) if(row.includes("hidden final sentinel"))assert.equal(row.length,1);
+  }
+});

@@ -7,12 +7,15 @@
 // model, but callers can select another profile as we benchmark more models.
 
 import crypto from "node:crypto";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { localModelEndpoint, waitForImageGpu } from './image-gpu.js';
 import { getGlobalDispatcher } from "undici";
 import { snapshotJsonValue } from "./json-file.js";
 import { MODEL_PROFILES, resolveProfile } from "./profiles.js";
 import { ChatSessionPlanner } from "./chat-sessions.js";
 import { grammarFieldFor, buildOpenAiBody, buildChatCompletionsBody, buildDeepSeekBody, extractCompletionText, extractStreamDelta, isStreamDone } from "./openai-transport.js";
+import { acquireModelLock } from "./model-lock.js";
+import { stage, recordNativeRequest, recordWorkflowEvent } from "./workflow-profile.js";
 import { addModelUsage, emptyModelUsage, usageFromResponse } from "./model-usage.js";
 import { defaultCodexModel, resolveCodexModelAlias } from "./codex-models.js";
 import { CodexAppServer, normalizeCodexStructuredContent } from "./codex-transport.js";
@@ -166,6 +169,24 @@ function requestForCodexModel(request, model, effort) {
 }
 
 export class ModelClient {
+  #serverSlot = new AsyncLocalStorage();
+
+  #spareCapacity = new AsyncLocalStorage();
+  #turnLeases = new AsyncLocalStorage();
+
+  // One short Factory assignment can release the GPU while a supervisor
+  // checks the file. Any subsequent repair or review must acquire a new
+  // lease before building its request, even if another owner took the slot.
+  withTurnLeases(capacity, onFirstReply, work) {
+    if (!Number.isSafeInteger(capacity) || capacity < 1 || this.apiMode || this.codex || !this.profile.nativeTools)
+      throw Error("turn leases require a local native worker and positive capacity");
+    return this.#turnLeases.run({capacity, onFirstReply},work);
+  }
+
+  withServerSlot(slot, work, spareCapacity = null) {
+    return this.#spareCapacity.run(spareCapacity, () => this.#serverSlot.run(slot, work));
+  }
+
   constructor(opts = {}) {
     const explicitProfile = opts.profile ?? process.env.BANTAM_PROFILE;
     this.profileExplicit = explicitProfile !== undefined && explicitProfile !== null;
@@ -208,6 +229,7 @@ export class ModelClient {
     this.lastContextBudget = null;
     this.grammarField = grammarFieldFor(this.apiDialect);
     this.configuredContextWindow = opts.contextWindow ?? null;
+    this.qwen4Menus = opts.qwen4Menus;
     // Usable context window reported by the connected server. Seeded by
     // startup discovery (which already read /v1/models) and refreshed by health().
     this.apiContextWindow = Number.isSafeInteger(opts.apiContextWindow) && opts.apiContextWindow > 0
@@ -306,6 +328,7 @@ export class ModelClient {
     }
     if (opts.actTemperature !== undefined || envActTemperature?.trim()) this.pinned.add("actTemperature");
     this.cachePrompt = opts.cachePrompt ?? true;
+    this.contextPreflightTimeoutMs = opts.contextPreflightTimeoutMs ?? 5000;
     // Opt-in chat transport (see src/chat-transport.js). `null` means the byte-
     // fidelity gate has not run yet; it runs once, on the first request, and a
     // failure pins this to false for the session.
@@ -397,6 +420,39 @@ export class ModelClient {
   }
 
   async complete(prompt, opts = {}) {
+    const turns = this.#turnLeases.getStore();
+    if (turns) {
+      const permit = await stage("model.leaseWait", () => acquireModelLock({
+        endpoint:this.endpoint, slots:turns.capacity, signal:opts.signal, pollMs:25,
+      }));
+      if (!permit) throw Error("short assignments require model slot locking");
+      let reply;
+      try {
+        reply = await this.withServerSlot(permit.slot, () => this._completeTurn(prompt, opts));
+      } finally { permit.release(); }
+      const notify = turns.onFirstReply;
+      turns.onFirstReply = null;
+      notify?.();
+      return reply;
+    }
+    const slots = this.#spareCapacity.getStore();
+    // A detached review or audit prompt evicts the writer's recurrent
+    // state. Borrow an unclaimed slot for the duration of that call if
+    // available. Never wait for two leases or use an unleased slot.
+    if (slots && !opts.qwen4Native && this.profile.nativeTools && !this.apiMode && !this.codex) {
+      const spare = slots > 1 ? await acquireModelLock({
+        endpoint: this.endpoint, slots, trySpare: true, signal: opts.signal,
+      }) : null;
+      try {
+        const complete = () => this._completeTurn(prompt, opts);
+        return await stage(spare ? "review.spare" : "review.inline",
+          () => spare ? this.withServerSlot(spare.slot, complete) : complete());
+      } finally { spare?.release(); }
+    }
+    return this._completeTurn(prompt, opts);
+  }
+
+  async _completeTurn(prompt, opts) {
     if (!this.diffusionGemma) await waitForImageGpu(localModelEndpoint(this), opts.signal);
     const requestOptions = { ...opts };
     if (requestOptions.signal?.aborted) throw interruptedError();
@@ -412,10 +468,10 @@ export class ModelClient {
     }
     if (opts.qwen4Native?.history && this.cachePrompt && this.profile.nativeTools && !this.apiMode && !this.codex) {
       this.qwen4Menus ??= new Map();
-      const menu = await qwen4TurnMenu(this.endpoint, opts.qwen4Native.verbs, this.qwen4Menus);
+      const menu = await stage("prompt.menu", () => qwen4TurnMenu(this.endpoint, opts.qwen4Native.verbs, this.qwen4Menus, opts.qwen4Native.leanSchema, opts.qwen4Native.focusJs, Boolean(opts.qwen4Native.append)));
       requestOptions.qwen4Native = { ...opts.qwen4Native, menu };
     }
-    const request = this.buildRequest(prompt, requestOptions);
+    const request = stage("prompt.serialize", () => this.buildRequest(prompt, requestOptions));
     if (this.diffusionGemma && opts.diffusionTools) {
       await this.ensureDiffusionGemma();
       const messages = JSON.parse(request.body).messages.filter(message => message.role !== 'assistant' || message.content.trim());
@@ -455,15 +511,34 @@ export class ModelClient {
     // A held-open chat session can vanish server-side (409 session_unavailable);
     // the retry must then carry the full transcript on a new id, not the delta.
     if (this.chatSessions) request.rebuild = () => this.buildRequest(prompt, requestOptions);
-    if (!request.qwen4Tools) return this._executeRequest(request, requestOptions);
+    if (!request.qwen4Tools) {
+      if (this.#serverSlot.getStore() === undefined || !this.profile.nativeTools || this.apiMode || this.codex)
+        return this._executeRequest(request, requestOptions);
+      const result = await stage("model.request", () => this._executeRequest(request, requestOptions));
+      recordNativeRequest({ result, kind: "review", tools: 0 });
+      return result;
+    }
     const executeNative = async (candidate, options) => {
-      const rendered = await this._checkQwen4Context(candidate, options.signal);
-      const result = await this._executeRequest(candidate, options);
+      // Only the adaptive owner loop after exhausting its pinned history
+      // can request this. Try to retain the full output budget by dropping
+      // optional historical function menus first. Never truncate input.
+      const fitRemaining = options.qwen4Native.fitRemaining === true
+        && options.qwen4Native.thinkMode === "off" && !options.qwen4Native.history?.size;
+      const rendered = await stage("prompt.preflight", () => this._checkQwen4Context(candidate, options.signal, fitRemaining));
+      if (rendered?.reducedFrom) {
+        options = { ...options, nPredict: rendered.outputTokens };
+        // max_tokens is not part of the server's template/tokenize input.
+        // Rebuild the wire body and its replay hashes with the measured cap.
+        candidate = this.buildRequest(prompt, options);
+        recordWorkflowEvent({ type: "factory_reply_fit", inputTokens: rendered.inputTokens,
+          outputTokens: rendered.outputTokens, originalBudget: rendered.reducedFrom });
+      }
+      const result = await stage("model.request", () => this._executeRequest(candidate, options));
+      let commonPrefixTokens = null;
       const { prefixState, onPrefix } = options.qwen4Native;
       if (prefixState && onPrefix) {
         const previous = prefixState.url === candidate.url ? prefixState.tokens : null;
         const tokens = rendered?.tokens ?? null;
-        let commonPrefixTokens = null;
         if (previous && tokens) {
           commonPrefixTokens = 0;
           const limit = Math.min(previous.length, tokens.length);
@@ -482,14 +557,19 @@ export class ModelClient {
           });
         }
       }
+      recordNativeRequest({ rendered, result, contextTokens: this.contextWindowTokens,
+        commonPrefixTokens, tools: candidate.qwen4Tools.length, reserve: rendered?.outputTokens,
+        ...(options.qwen4Native.draft && {kind:"review"}) });
       return result;
     };
     try {
       return await executeNative(request, requestOptions);
     } catch (error) {
       const history = requestOptions.qwen4Native.history;
-      if (error.code !== "context_overflow" || requestOptions.signal?.aborted || !history?.size) throw error;
+      if (error.code !== "context_overflow" || requestOptions.signal?.aborted || !history?.size
+          || requestOptions.qwen4Native.trimHistoryFirst) throw error;
       // Retry without optional past reasoning or historical function menus.
+      recordWorkflowEvent({ type: "native_menu_rebase", inputTokens: error.inputTokens });
       history.clear();
       const compact = { ...requestOptions, qwen4Native: { ...requestOptions.qwen4Native, menu: null } };
       return executeNative(this.buildRequest(prompt, compact), compact);
@@ -557,7 +637,7 @@ export class ModelClient {
     this.lastContextBudget = null;
   }
 
-  async _checkQwen4Context(request, signal) {
+  async _checkQwen4Context(request, signal, fitRemaining = false) {
     const window = this.contextWindowTokens;
     if (!window || this._qwen4ContextUnsupported === this.endpoint) return;
     const { messages, tools, tool_choice, parallel_tool_calls, chat_template_kwargs, reasoning_effort, max_tokens: outputTokens } = JSON.parse(request.body);
@@ -566,7 +646,7 @@ export class ModelClient {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify(payload),
-        signal: AbortSignal.any([AbortSignal.timeout(5000), ...(signal ? [signal] : [])]),
+        signal: AbortSignal.any([AbortSignal.timeout(this.contextPreflightTimeoutMs), ...(signal ? [signal] : [])]),
       });
       if (response.status === 404 || response.status === 405 || response.status === 501) {
         this._qwen4ContextUnsupported = this.endpoint;
@@ -583,11 +663,15 @@ export class ModelClient {
     const inputTokens = tokenized.count ?? tokenized.tokens?.length;
     if (!Number.isSafeInteger(inputTokens) || inputTokens < 0) throw Error("Qwen4 context preflight returned no token count");
     if (inputTokens + outputTokens + 256 > window) {
+      const available = window - inputTokens - 256;
+      if (fitRemaining && Number.isSafeInteger(outputTokens) && Number.isSafeInteger(available) && available >= 384)
+        return { inputTokens, outputTokens: available, reducedFrom: outputTokens,
+          tokens: Array.isArray(tokenized.tokens) ? tokenized.tokens : null };
       const error = new Error(`Qwen4 context overflow: ${inputTokens} input + ${outputTokens} reply + 256 margin exceeds ${window}`);
       Object.assign(error, { code: "context_overflow", inputTokens, outputTokens, contextTokens: window });
       throw error;
     }
-    return { inputTokens, tokens: Array.isArray(tokenized.tokens) ? tokenized.tokens : null };
+    return { inputTokens, outputTokens, tokens: Array.isArray(tokenized.tokens) ? tokenized.tokens : null };
   }
 
   async _inspectDiffusionRequest(request, signal) {
@@ -873,9 +957,10 @@ export class ModelClient {
       const { verbs, thinkMode } = opts.qwen4Native;
       const thinking = thinkMode !== 'off';
       url = `${this.endpoint}/v1/chat/completions`;
-      const conversation = qwen4ToolConversation(prompt, verbs, opts.qwen4Native.history, opts.qwen4Native.menu);
+      const conversation = qwen4ToolConversation(prompt, verbs, opts.qwen4Native.history,
+        opts.qwen4Native.menu, opts.qwen4Native.sharedMenu);
       qwen4Prefix = conversation.prefix;
-      body = { messages: conversation.messages, tools: qwen4Tools(verbs),
+      body = { messages: conversation.messages, tools: qwen4Tools(verbs, opts.qwen4Native.leanSchema, opts.qwen4Native.focusJs, Boolean(opts.qwen4Native.append)),
         // Free text can only become an action when the adapter can end the turn with it.
         tool_choice: verbs.length && !verbs.includes('done') && !verbs.includes('respond') ? 'required' : 'auto',
         parallel_tool_calls: false, temperature, top_p: this.topP, top_k: this.topK,
@@ -995,6 +1080,8 @@ export class ModelClient {
       url = `${this.endpoint}/completion`;
     }
 
+    const slot = this.#serverSlot.getStore();
+    if (slot !== undefined && !this.apiMode && !this.codex) body.id_slot = slot;
     const serializedBody = JSON.stringify(body);
     return {
       url,
@@ -1016,7 +1103,7 @@ export class ModelClient {
       cachePrompt: Boolean(body.cache_prompt),
       stream: Boolean(body.stream),
       ...(qwen4Prefix ? { qwen4Prefix } : {}),
-      ...(opts.qwen4Native && this.profile.nativeTools && !this.apiMode && !this.codex ? { qwen4Tools: opts.qwen4Native.verbs } : {}),
+      ...(opts.qwen4Native && this.profile.nativeTools && !this.apiMode && !this.codex ? { qwen4Tools: opts.qwen4Native.verbs, ...(opts.qwen4Native.focusJs && { qwen4Check: true }) } : {}),
       ...(this.diffusionGemma && opts.agentAction ? { diffusionAction: true } : {}),
       ...(this.diffusionGemma && opts.diffusionValue ? { diffusionValue: true } : {}),
     };
@@ -1132,7 +1219,7 @@ export class ModelClient {
         // The chat endpoint continues a trailing assistant message and echoes it
         // back at the head of `content`; /completion never does. Strip it, or the
         // action parser sees BANTAM's own prefill prepended to the model's output.
-        content: request.qwen4Tools ? qwen4ToolAction(data, request.qwen4Tools)
+        content: request.qwen4Tools ? qwen4ToolAction(data, request.qwen4Tools, request.qwen4Check, opts.qwen4Native?.append)
           : stripChatPrefill(extractCompletionText(data), request.chatTransport ? request.chatPrefill : ""),
         tokens: data.tokens_predicted ?? data.usage?.completion_tokens ?? 0,
         stoppedEos: Boolean(data.stopped_eos),
@@ -1169,7 +1256,7 @@ export class ModelClient {
         if (Number.isSafeInteger(cacheHit) && cacheHit >= 0) result.qwen4ReportedCacheHitTokens = cacheHit;
       }
       if (request.qwen4Tools && !result.content && !result.stoppedLimit) {
-        result.toolCallIssue = qwen4ToolIssue(data, request.qwen4Tools);
+        result.toolCallIssue = qwen4ToolIssue(data, request.qwen4Tools, request.qwen4Check, opts.qwen4Native?.append);
       }
       if (request.chatSession) result.content = normalizeCodexStructuredContent(
         result.content, request.actionSchema ?? JSON.parse(request.body).response_format?.json_schema?.schema);

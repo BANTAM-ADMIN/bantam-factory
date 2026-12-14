@@ -9,6 +9,16 @@ const valid = value => typeof value === "string" && /^[a-zA-Z0-9][a-zA-Z0-9_.-]*
 const ms = n => n == null ? "—" : n < 1000 ? Math.round(n) + "ms" : (n / 1000).toFixed(2) + "s";
 const pct = n => n == null ? "unknown" : (n * 100).toFixed(1) + "%";
 const count = n => Number.isFinite(n) ? n.toLocaleString("en-US") : "unknown";
+const speed = n => Number.isFinite(n) ? n.toFixed(1) : "unknown";
+
+// Use one elapsed build interval across all slots, including verification.
+// Summing request durations would count concurrent time more than once.
+export function workflowThroughput({ wallMs, dropped, requests }, records) {
+  const known = !dropped && wallMs > 0 && requests.count > 0 && requests.count === records.length;
+  const rate = key => known && records.every(row => Number.isFinite(row[key]))
+    ? Math.round(requests[key] * 10000 / wallMs) / 10 : null;
+  return { freshPerSecond: rate("fresh"), outputPerSecond: rate("output") };
+}
 
 export function workflowReport(root, id) {
   if (!valid(id)) throw Error("expected a job id");
@@ -46,6 +56,7 @@ export function workflowReport(root, id) {
     if (e.type === "follow_up_check" && !e.pass) owner(e.owner).failures++;
   }
   return { id, ...(fs.existsSync(resources) && {resources:read(resources)}), status: state.status, mode: state.agentMode ?? "default", ...summary,
+    throughput: workflowThroughput(summary, requests),
     coverage:summary.coverage ?? coverage(spans,summary.wallMs), ...(state.planning && {planning:state.planning}),
     owners: [...owners.values()].sort((a, b) => b.ms - a.ms) };
 }
@@ -57,6 +68,8 @@ export function formatWorkflowReport(r) {
     ...(r.planning ? [(r.planning.independent ? "Operator assignments   " : "Local planner  " + r.planning.calls.length + " calls   ") + ms(r.planning.ms)
       + "   plan + build " + ms(r.planning.ms + r.wallMs)] : []),
     ms(r.wallMs) + " build   " + r.slots + " slots   " + r.owners.length + " owners",
+    ...(r.throughput && totals.count ? ["Build throughput   " + speed(r.throughput.freshPerSecond)
+      + " fresh input tok/s   " + speed(r.throughput.outputPerSecond) + " output tok/s   (all slots, including checks)"] : []),
     totals.count + " profiled model calls   " + count(totals.output) + " output tokens",
     count(totals.input) + " input   " + count(totals.fresh) + " fresh   " + count(totals.hit)
       + " cached (" + pct(totals.hitRate) + ", measured on " + totals.measured + "/" + totals.count + " calls)",

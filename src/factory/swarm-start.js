@@ -130,7 +130,7 @@ export async function reviewExamples(planner, plan, integration, signal, thinkMo
 export async function startLocalSwarm({
   root, task, checksDir = null, acceptanceFile, thinkMode = "auto", scopeBrief = true, independent = false,
   endpoint = "http://127.0.0.1:8080", jobId = "swarm-" + randomUUID(),
-  signal, slots, maxTokens, maxTurns, inFlight, dispatchers, followUps = null, sharedExample = null,
+  signal, slots, maxTokens, maxTurns, inFlight, dispatchers, followUps = null, sharedExample = null, onProgress,
   worker, verifier, runAgentOwner, reuseCheck = false, batchPublicChecks = false, compactHistory = false, interleaveChecks = false, dispatchPolicy = null,
 }) {
   if (typeof task !== "string" || !task.trim()) throw Error("provide a public project brief");
@@ -151,6 +151,7 @@ export async function startLocalSwarm({
     throw Error("Factory job already exists: " + jobId);
   const start = performance.now();
   signal?.throwIfAborted();
+  onProgress?.({ jobId, phase: "Connecting" });
   const client = worker ?? await localSwarmWorker(endpoint,signal);
   if (!MODEL_PROFILES.qwen4.match(client.model)) throw Error("swarm start requires a local Qwen4 native tools worker");
   fs.mkdirSync(path.dirname(dir), { recursive: true });
@@ -160,10 +161,13 @@ export async function startLocalSwarm({
   // The operator's limit also covers concurrent planning and example reviews.
   const capacity = Math.min(slots ?? client.slots, client.slots);
   const planner = measuredPlanner(client, planning.calls, capacity);
+  onProgress?.({ jobId, phase: independent ? "Assigning" : "Planning", model: client.model,
+    slots: capacity, serverSlots: client.slots, contextTokens: client.contextTokens });
   let plan;
   try {
     plan = await proposeSwarmPlan({ task, checksDir, sharedExample, signal, worker: planner, thinkMode, scopeBrief, groupPlanning: true, independent });
     if (!checksDir) {
+      onProgress?.({ phase: "Reviewing examples" });
       writeJsonAtomic(path.join(dir, "proposal.json"), plan);
       const integration = acceptanceFile ? null : await integrationExample(planner, plan, signal, thinkMode);
       if (integration) saveText(dir, "proposed-integration.txt", integration);
@@ -188,7 +192,7 @@ export async function startLocalSwarm({
     writeJsonAtomic(path.join(dir,"planning.json"), planning);
   }
   const width = Math.min(capacity, plan.modules.length);
-  const result = await runFactorySwarm({ root, jobId, file, planning, worker: client, endpoint, signal, slots, maxTokens,
+  const result = await runFactorySwarm({ root, jobId, file, planning, worker: client, endpoint, signal, slots, maxTokens, onProgress,
     reuseCheck, batchPublicChecks, compactHistory, interleaveChecks, dispatchPolicy, maxTurns: maxTurns ?? (followUps ? 36 : 18), followUps, measure: true, agentLoop: true, agentMode: "adaptive",
     dispatchers: dispatchers ?? Math.min(4, width), inFlight: inFlight ?? Math.ceil(width*1.5), verifier, runAgentOwner });
   return { ...result, plan: file, totalMs: elapsed(start) };

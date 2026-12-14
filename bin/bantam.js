@@ -36,6 +36,7 @@ function noteKbTooLarge(e) {
   return describeTooLarge(e.tooLarge, e.workspace, { cols: process.stdout.columns });
 }
 import { renderReplHelp } from "../src/logic/repl-help.js";
+import { splitShellWords } from "../src/shell-lex.js";
 import { ONBOARDING_KEY, shouldOfferImageOnboarding, imageOnboardingPrompt, imageOnboardingDecision } from "../src/logic/image-onboarding.js";
 import { startBantamServer, lanAddresses } from "../src/server.js";
 import { buildGrounding, reconcileGrounding, loadGroundingCache, saveGroundingCache, describeTooLarge } from "../src/logic/grounding.js";
@@ -261,7 +262,7 @@ if (cmd === "factory") {
     process.once("SIGINT", stop);
     process.once("SIGTERM", stop);
     try {
-      process.exitCode = await runFactoryCommand(cliArgs, { signal: controller.signal });
+      process.exitCode = await runFactoryCommand(cliArgs, { signal: controller.signal, interrupt: stop });
     } finally {
       process.off("SIGINT", stop);
       process.off("SIGTERM", stop);
@@ -4433,6 +4434,7 @@ async function repl() {
   let running = false;       // a request is currently executing
   let aborted = false;       // user hit Ctrl-C during a run
   let activeRunController = null;
+  let swarmSession = false;
   let injections = [];       // messages typed mid-run, to steer the next turn
   let operatorQuestion = null; // { resolve } while an approval prompt owns the next line
   let attendantRun = null;   // event accumulator for the live second voice
@@ -4611,6 +4613,15 @@ async function repl() {
       return;
     }
     // Session settings are harness commands, never steering for either model.
+    if (swarmSession && tty) {
+      if (/^(?:stop|:q|exit|quit)$/i.test(s.trim())) activeRunController?.abort();
+      else if (s.trim()) emit("  Swarm in progress. Ctrl-C returns to chat.");
+      return;
+    }
+    if (running && tty && /^:swarm(?:\s|$)/i.test(s)) {
+      emit("  Finish or stop this request before starting a swarm.");
+      return;
+    }
     if (running && tty && handleMaxTurnsCommand(s)) return;
     if (running && tty && /^:compact(?:\s|$)/i.test(s)) {
       pending.push(s);
@@ -5261,6 +5272,42 @@ async function repl() {
     if (["exit", "quit", ":q"].includes(request.toLowerCase())) break;
 
     if (handleMaxTurnsCommand(request)) continue;
+    if (/^:swarm(?:\s|$)/i.test(request)) {
+      // Parse quoted arguments only. The user's brief never enters a shell
+      // or the chat model, even when this session uses a cloud backend.
+      const words = splitShellWords(request.slice(6));
+      const command = words[0];
+      const has = key => words.some(w => w === key || w.startsWith(key + "="));
+      const options = [];
+      if (["status", "start", "plan", "run", "pair", "--task", "--brief-file", "--status"].includes(command)
+          && !has("--endpoint") && !has("--codex") && !model.apiMode && !model.codex
+          && model.endpoint && isLoopbackUrl(model.endpoint)) options.push("--endpoint", model.endpoint);
+      if (args["factory-home"] && !has("--factory-home") && !["status", "--status"].includes(command))
+        options.push("--factory-home", args["factory-home"]);
+      if (!words.length || command === "help") {
+        console.log("  Use :swarm in place of bantamfactory swarm. Quote a multi-word brief.");
+        await runFactoryCommand(["factory", "swarm", "--help"]);
+        continue;
+      }
+      running = true;
+      swarmSession = true;
+      aborted = false;
+      activeRunController = new AbortController();
+      try {
+        // readline owns raw input and Ctrl-C for the entire chat session.
+        await runFactoryCommand(["factory", "swarm", ...options, ...words], {
+          cwd: workspace, stdin: null, signal: activeRunController.signal,
+        });
+      } catch (error) {
+        console.error("  Swarm: " + error.message);
+      } finally {
+        activeRunController = null;
+        running = false;
+        swarmSession = false;
+        aborted = false;
+      }
+      continue;
+    }
     if (/^:compact(?:\s|$)/i.test(request)) {
       if (!/^:compact$/i.test(request)) emit("  Usage: :compact");
       else if (teamSession || trioSession) emit("  :compact applies to single-agent chat. Team and trio manage their own history.");

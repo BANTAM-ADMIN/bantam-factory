@@ -923,6 +923,7 @@ async function runSwarm({
   dispatchPolicy = null,
   maxTurns = 18,
   runAgentOwner = runSwarmAgentOwner,
+  onProgress,
   signal,
   worker,
   verifier,
@@ -1022,6 +1023,8 @@ async function runSwarm({
   const result = {
     jobId,
     model: client.model,
+    serverSlots: client.slots,
+    contextTokens: client.contextTokens,
     reasoningEffort: agentLoop ? "none" : client.reasoningEffort ?? null,
     ...(agentLoop && { ownerMode: "agent-loop", ownerRuns: 0 }),
     ...(agentMode && { agentMode }),
@@ -1042,6 +1045,11 @@ async function runSwarm({
   };
   const stateFile = path.join(dir, "result.json");
   save(stateFile, result);
+  // The in-process view reads the same committed events as a second terminal.
+  // These brief, in-flight phases never change an owner's release decision.
+  const phases = onProgress && new Map();
+  onProgress?.({ phase: "Building", jobId, model: client.model, slots: width, serverSlots: client.slots,
+    contextTokens: client.contextTokens, phases, readEvents: () => writer.events });
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "bantam-swarm-"));
   const threads = Math.min(dispatchers, staging);
   let pool;
@@ -1170,26 +1178,34 @@ async function runSwarm({
         if (agentLoop && !usedCache) {
           result.ownerRuns++;
           externalOperation = true;
-          const owner = await admission(onAgentSettled => withGpuRead(() => (pool?.run ?? runAgentOwner)({
-            id: m.id, attempt, sources, prior: feedback?.source, agentMode, toolMenus, onAgentSettled,
-            followUps: m.followUps, reuseCheck, batchPublicChecks, compactHistory, interleaveChecks: interleaveChecks && staging > width,
-            task: promptFor(m, byId, feedback, suppliedPeers, null)[1].content,
-            publicCheck: m.check === plan.finalCheck ? null : m.check,
-            root: path.join(dir, "cells"), scratch, endpoint, modelId: client.model,
-            contextWindow: client.contextTokens, capacity: interleaveChecks ? width : client.slots, maxTokens, maxTurns, signal,
-            onAction: (event) => writer.append("station.telemetry", {
-              stationAttempt: attempt, sourceType: "action", turn: event.turn ?? null,
-              artifactRef: store.putEvidence({
-                action: event.action.a, turn: event.turn ?? null,
-                ...(typeof event.action.p === "string" && { path: event.action.p }),
-                ...(typeof event.action.c === "string" && { command: event.action.c.slice(0, 600) }),
-                ...(Array.isArray(event.action.ops) && { inspect: event.action.ops.map(op => ({ action: op?.a, path: op?.p })) }),
-              }),
-            // The evidence blob above stays durable. A progress line is
-            // visible immediately. The next strict append on this same
-            // journal flushes it before completion or release.
-            }, bufferProgress(agentMode) ? { durability: "deferred" } : {}),
-          }), signal));
+          phases?.set(attempt, "queued");
+          const owner = await admission(onAgentSettled => withGpuRead(() => {
+            phases?.set(attempt, "working");
+            return (pool?.run ?? runAgentOwner)({
+              id: m.id, attempt, sources, prior: feedback?.source, agentMode, toolMenus,
+              onAgentSettled: phases ? () => {
+                phases.set(attempt, "checking");
+                onAgentSettled?.();
+              } : onAgentSettled,
+              followUps: m.followUps, reuseCheck, batchPublicChecks, compactHistory, interleaveChecks: interleaveChecks && staging > width,
+              task: promptFor(m, byId, feedback, suppliedPeers, null)[1].content,
+              publicCheck: m.check === plan.finalCheck ? null : m.check,
+              root: path.join(dir, "cells"), scratch, endpoint, modelId: client.model,
+              contextWindow: client.contextTokens, capacity: interleaveChecks ? width : client.slots, maxTokens, maxTurns, signal,
+              onAction: (event) => writer.append("station.telemetry", {
+                stationAttempt: attempt, sourceType: "action", turn: event.turn ?? null,
+                artifactRef: store.putEvidence({
+                  action: event.action.a, turn: event.turn ?? null,
+                  ...(typeof event.action.p === "string" && { path: event.action.p }),
+                  ...(typeof event.action.c === "string" && { command: event.action.c.slice(0, 600) }),
+                  ...(Array.isArray(event.action.ops) && { inspect: event.action.ops.map(op => ({ action: op?.a, path: op?.p })) }),
+                }),
+              // The evidence blob above stays durable. A progress line is
+              // visible immediately. The next strict append on this same
+              // journal flushes it before completion or release.
+              }, bufferProgress(agentMode) ? { durability: "deferred" } : {}),
+            });
+          }, signal));
           externalOperation = false;
           record.cell = owner.cell;
           result.generatedCalls += owner.cell.performance?.modelRequests ?? 0;
@@ -1242,6 +1258,7 @@ async function runSwarm({
           responseIssue = null;
         }
         sources.set(m.id, source);
+        phases?.set(attempt, "checking");
         externalOperation = true;
         const verifyOwner = body => checkSources(sources, body, verifier, scratch, signal, body !== plan.finalCheck);
         let checkedSource = m.check;

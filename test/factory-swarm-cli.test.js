@@ -111,3 +111,38 @@ test("swarm aliases preserve input validation and never reinterpret an unknown c
   }
   assert.deepEqual(calls, []);
 });
+
+test("chat routes :swarm to the selected local worker without sending chat prompts", { timeout: 20000 }, async t => {
+  const cwd = temp(t);
+  const { calls, endpoint } = await worker(t);
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("BANTAM_")));
+  const chat = invoke(factory, ["chat", "--workspace", cwd, "--endpoint", endpoint, "--profile", "qwen4-native",
+    "--no-ground", "--no-pregate", "--no-rooster"], {
+    cwd, timeout: 15000, env: { ...env, HOME: cwd, BANTAM_HOME: cwd, BANTAM_GPU_HANDOFF: "off",
+      BANTAM_CHAT_RUNS: "0", BANTAM_SKIP_GRAMMAR_CHECK: "1", BANTAM_STREAM: "0", NO_COLOR: "1" },
+  });
+  // readline treats lines arriving in one paste window as a single request.
+  // Synchronize on each response as an interactive caller would.
+  const lines = [
+    [/type a request/i, ":swarm status"],
+    [/2 slots.*1 busy/, ':swarm start "two words" --slots 0'],
+    [/invalid --slots/, ":swarm"],
+    [/bantamfactory swarm watch/, "exit"],
+  ];
+  let received = "";
+  const feed = chunk => {
+    received += chunk;
+    if (lines.length && lines[0][0].test(received)) {
+      received = "";
+      chat.child.stdin.write(lines.shift()[1] + "\n");
+    }
+  };
+  chat.child.stdout.on("data", feed);
+  chat.child.stderr.on("data", feed);
+  const { stdout, stderr } = await chat;
+  assert.match(stdout, /2 slots.*1 busy/);
+  assert.match(stderr, /invalid --slots/);
+  assert.match(stdout, /bantamfactory swarm watch/);
+  assert.doesNotMatch(stdout + stderr, /never-show-prompt/);
+  assert.equal(calls.some(([method, url]) => method === "POST" && url.includes("completions")), false);
+});

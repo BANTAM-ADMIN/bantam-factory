@@ -26,6 +26,7 @@ export function renderReplHelp({ cols = 80, heading = (s) => s, command = (s) =>
       ['exit  quit  :q', 'Leave the session.'],
     ]),
     ...section('Factory & research', [
+      [':swarm [command]', 'Start or watch parallel Factory owners.'],
       [':self-improve [plan]', 'Build and test improvements; plan to inspect.'],
       [':fight [task]', 'Compare harnesses on the same task.'],
       [':research <question>', 'Research the web and save cited sources.'],

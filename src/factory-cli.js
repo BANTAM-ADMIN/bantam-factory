@@ -12,6 +12,7 @@ import { FactoryStore } from "./factory/store.js";
 import { localSwarmStatus, localSwarmWorker, proposeSwarmPlan, runFactorySwarm } from "./factory/swarm-cell.js";
 import { validateAgentMode } from "./factory/agent-mode.js";
 import { withCodexPlanner } from "./factory/codex-planner.js";
+import { runWithSwarmScreen, SwarmScreen, swarmLayout, useSwarmTui } from "./factory/swarm-tui.js";
 import { startLocalSwarm } from "./factory/swarm-start.js";
 import { MODEL_PROFILES } from "./profiles.js";
 import { readSwarmAcceptanceTest, reconcileSwarmCandidates } from "./factory/swarm-reconcile.js";
@@ -44,12 +45,14 @@ import {
   loadProofLadder,
 } from "./factory/claim-ledger.js";
 
-const FACTORY_BOOLEAN_FLAGS = new Set(["help", "json", "yes", "once", "codex", "review-edits", "measure", "scope-brief", "independent", "reuse-check", "interleave-checks", "batch-public-checks", "compact-history", "full-brief", "agent-loop", "preserve-tests", "allow-error-channel-change"]);
+const FACTORY_BOOLEAN_FLAGS = new Set(["help", "json", "tui", "no-tui", "yes", "once", "codex", "review-edits", "measure", "scope-brief", "independent", "reuse-check", "interleave-checks", "batch-public-checks", "compact-history", "full-brief", "agent-loop", "preserve-tests", "allow-error-channel-change"]);
 
 export async function runFactoryCommand(argv, {
   cwd = process.cwd(),
   env = process.env,
   stdout = process.stdout,
+  stdin = process.stdin,
+  interrupt,
   stderr = process.stderr,
   model = undefined,
   runAgentFn = undefined,
@@ -94,7 +97,7 @@ export async function runFactoryCommand(argv, {
     subcommand = args._[1];
   }
   const unknown = Object.keys(args).find((key) => !new Set([
-    "_", "help", "json", "yes", "once", "codex", "factory-home", "at", "timeline", "output",
+    "_", "help", "json", "tui", "no-tui", "yes", "once", "codex", "factory-home", "at", "timeline", "output",
     "workspace", "verify", "focused-verify", "handoff-file", "handoff-probe", "shared-example", "reference-module", "checks-dir", "review-file", "max-turns", "verify-timeout", "job-id", "think",
     "interval", "idle-after", "port",
     "cell", "public-verify", "editable", "preserve-tests", "allow-error-channel-change", "diagnosis-turns", "mutation-turns", "rework-cycles",
@@ -114,6 +117,15 @@ export async function runFactoryCommand(argv, {
     return 2;
   }
   const swarmAction = subcommand === "swarm" ? args._[2] : null;
+  const watchSwarm = swarm && subcommand === "watch";
+  if ((args.tui || args["no-tui"]) && (!watchSwarm && !["start", "run"].includes(swarmAction))) {
+    stderr.write("factory: --tui and --no-tui apply to swarm start, run and watch\n");
+    return 2;
+  }
+  if (args.tui && args["no-tui"]) {
+    stderr.write("factory swarm: choose --tui or --no-tui\n");
+    return 2;
+  }
   if (swarmAction === "status") {
     try {
       if (args._.length !== 3 || Object.keys(args).some(key => !["_", "endpoint", "json"].includes(key)))
@@ -220,6 +232,8 @@ export async function runFactoryCommand(argv, {
   }
   const root = resolveFactoryHome({ cwd, env, explicit: args["factory-home"] });
   const store = new FactoryStore(root);
+  const screen = (watchSwarm || ["start", "run"].includes(swarmAction)) && useSwarmTui(args, stdout, env)
+    ? new SwarmScreen({ stdout, stdin, env, store, interrupt, watch: watchSwarm }) : null;
 
   if (subcommand === "workflow") {
     try {
@@ -303,24 +317,25 @@ export async function runFactoryCommand(argv, {
     const reviewFile = review === undefined ? null : path.resolve(cwd, review);
     if (swarmAction === "start") {
       try {
-        const allowed = new Set(["_", "json", "factory-home", "job-id", "endpoint", "slots", "n-predict", "max-turns",
+        const allowed = new Set(["_", "json", "tui", "no-tui", "factory-home", "job-id", "endpoint", "slots", "n-predict", "max-turns",
           "acceptance-test", "think", "checks-dir", "follow-ups", "in-flight", "dispatchers", "brief-file", "full-brief", "independent", "reuse-check", "interleave-checks", "batch-public-checks", "compact-history", "shared-example", "dispatch-policy"]);
         for (const [name, value] of Object.entries(args)) {
           if (!allowed.has(name)) throw Error("unsupported swarm start option --" + name);
-          if (!["_","json","full-brief","independent","reuse-check","interleave-checks","batch-public-checks","compact-history"].includes(name) && (typeof value !== "string" || !value.trim()))
+          if (!["_","json","tui","no-tui","full-brief","independent","reuse-check","interleave-checks","batch-public-checks","compact-history"].includes(name) && (typeof value !== "string" || !value.trim()))
             throw Error("--" + name + " requires a value");
         }
         const file = key => args[key] && path.resolve(cwd, args[key]);
         const count = key => args[key] === undefined ? undefined : Number(args[key]);
         if (args._.length !== (args["brief-file"] ? 3 : 4)) throw Error("provide one project brief or --brief-file FILE");
-        const result = await startLocalSwarm({
+        const result = await runWithSwarmScreen(screen, onProgress => startLocalSwarm({
+          onProgress,
           root, signal, verifier, jobId: args["job-id"], endpoint: args.endpoint, reuseCheck: args["reuse-check"], batchPublicChecks: args["batch-public-checks"], compactHistory: args["compact-history"], interleaveChecks: args["interleave-checks"],
           task: args["brief-file"] ? fs.readFileSync(file("brief-file"),"utf8") : args._[3],
           dispatchPolicy: file("dispatch-policy"), checksDir: file("checks-dir"), acceptanceFile: file("acceptance-test"), followUps: file("follow-ups"),
           sharedExample: args["shared-example"], thinkMode: args.think, scopeBrief: !args["full-brief"], independent: args.independent,
           slots: count("slots"), maxTokens: count("n-predict"), maxTurns: count("max-turns"),
           dispatchers: count("dispatchers"), inFlight: count("in-flight"),
-        });
+        }));
         const preview = result.status === "completed-unverified";
         stdout.write(args.json ? JSON.stringify(result,null,2) + "\n" : [
           result.jobId + " " + result.status + " · " + (result.candidate ?? result.reason),
@@ -405,7 +420,8 @@ export async function runFactoryCommand(argv, {
       return 2;
     }
     try {
-      const result = await runFactorySwarm({
+      const result = await runWithSwarmScreen(screen, onProgress => runFactorySwarm({
+        onProgress,
         file: path.resolve(cwd, args._[3]), root, signal,
         agentLoop: args["agent-loop"] === true,
         agentMode, measure: args.measure, reuseCheck: args["reuse-check"], batchPublicChecks: args["batch-public-checks"], compactHistory: args["compact-history"], interleaveChecks: args["interleave-checks"],
@@ -419,7 +435,7 @@ export async function runFactoryCommand(argv, {
         slots: args.slots === undefined ? undefined : Number(args.slots),
         maxTokens: args["n-predict"] === undefined ? undefined : Number(args["n-predict"]),
         verifier,
-      });
+      }));
       stdout.write(args.json ? JSON.stringify(result, null, 2) + "\n"
         : result.jobId + " " + result.status + " · " + (result.candidate ?? result.reason) + "\n");
       return result.status === "released" ? 0 : 1;
@@ -998,23 +1014,34 @@ export async function runFactoryCommand(argv, {
       return 2;
     }
     let prior = null;
-    while (!signal?.aborted) {
-      let events;
-      try { events = store.load(jobId); }
-      catch (error) {
-        stderr.write(`factory: cannot watch ${jobId}: ${error.message}\n`);
-        return 1;
+    try {
+      while (!signal?.aborted) {
+        const events = store.load(jobId);
+        const live = projectFactoryLiveness(events, { idleAfterMs: idleAfter.value });
+        const signature = `${live.sequence}:${live.condition}:${live.idleMs >= live.idleAfterMs}`;
+        if (screen) {
+          screen.idleAfterMs = idleAfter.value;
+          if (!screen.info.model) Object.assign(screen.info, swarmLayout(root, jobId));
+          if (args.once || live.terminal) {
+            screen.stop();
+            stdout.write(screen.frame(events) + "\n");
+          } else {
+            if (!screen.active) screen.start();
+            screen.update({ readEvents: () => events });
+          }
+        } else if (signature !== prior) {
+          stdout.write(args.json ? `${JSON.stringify(live)}\n` : `${formatFactoryLiveness(live)}\n`);
+          prior = signature;
+        }
+        if (args.once || live.terminal) return live.condition === "released" ? 0 : (live.terminal ? 1 : 0);
+        await wait(interval.value, signal);
       }
-      const live = projectFactoryLiveness(events, { idleAfterMs: idleAfter.value });
-      const signature = `${live.sequence}:${live.condition}:${live.idleMs >= live.idleAfterMs}`;
-      if (signature !== prior) {
-        stdout.write(args.json ? `${JSON.stringify(live)}\n` : `${formatFactoryLiveness(live)}\n`);
-        prior = signature;
-      }
-      if (args.once || live.terminal) return live.condition === "released" ? 0 : (live.terminal ? 1 : 0);
-      await wait(interval.value, signal);
-    }
-    return 130;
+      return screen?.detached ? 0 : 130;
+    } catch (error) {
+      screen?.stop();
+      stderr.write(`factory: cannot watch ${jobId}: ${error.message}\n`);
+      return 1;
+    } finally { screen?.stop(); }
   }
 
   if (subcommand === "list") {
@@ -1210,7 +1237,8 @@ function formatSwarmStatus(info) {
 function swarmUsage(action) {
   const command = ["watch", "workflow", "floor"].includes(action) ? action : "swarm " + action;
   const usage = factoryUsage().split("\n").find(line => line.startsWith("bantam factory " + command + " "));
-  if (usage) return usage.replace("bantam factory " + command, "bantamfactory swarm " + action);
+  if (usage) return usage.replace("bantam factory " + command, "bantamfactory swarm " + action)
+    + (action === "watch" ? " [--tui | --no-tui]" : "");
   return `Bantam Factory  ·  Swarm mode
 
   bantamfactory swarm status                  Show local model, slots and context
@@ -1225,6 +1253,8 @@ function swarmUsage(action) {
   bantamfactory swarm workflow JOB           Inspect measured work and timings
   bantamfactory swarm floor JOB              Open the local Factory floor
 
+Interactive terminals show the live board for start, run and watch.
+Use --no-tui for text. Pipes and --json always keep their plain output.
 Start uses a running local Qwen4 worker and Docker. Generated checks alone give
 a preview. Supply --checks-dir DIR or --acceptance-test FILE for release.
 --endpoint URL defaults to http://127.0.0.1:8080. --slots N caps concurrency.
@@ -1242,11 +1272,11 @@ bantam factory settings nedo [--root DIR --python EXECUTABLE | off]
 bantam factory settings image-worker [local|codex|off] [--cui-root CUI_DIR] [--comfy-config FILE]
 bantam factory swarm status [--endpoint URL] [--json]
 bantam factory swarm studio "<goal>" [--workspace PUBLIC_SITE] [--history-mode rolling|editable] [--modeling-worker off|sculta|sculta-blender] [--image-worker local|codex|off] [--cui-root CUI_DIR] [--comfy-config FILE] [--endpoint URL] [--max-turns N]
-bantam factory swarm start "<brief>" | --brief-file FILE [--checks-dir DIR [--independent]] [--acceptance-test FILE] [--endpoint URL] [--think auto|always|off] [--full-brief] [--reuse-check] [--interleave-checks] [--dispatch-policy FILE] [--follow-ups FILE [--batch-public-checks] [--compact-history]] [--slots N] [--dispatchers N] [--in-flight N] [--n-predict N] [--max-turns N] [--factory-home DIR] [--job-id ID] [--json]
+bantam factory swarm start "<brief>" | --brief-file FILE [--tui | --no-tui] [--shared-example TEXT] [--checks-dir DIR [--independent]] [--acceptance-test FILE] [--endpoint URL] [--think auto|always|off] [--full-brief] [--reuse-check] [--interleave-checks] [--dispatch-policy FILE] [--follow-ups FILE [--batch-public-checks] [--compact-history]] [--slots N] [--dispatchers N] [--in-flight N] [--n-predict N] [--max-turns N] [--factory-home DIR] [--job-id ID] [--json]
 bantam factory swarm plan "<task>" [--scope-brief] [--shared-example TEXT] [--review-file FILE] [--reference-module FILE | --checks-dir DIR] [--endpoint URL --think auto|always|off | --codex --model astra --effort high]
 bantam factory swarm reconcile <plan.json> <base-dir> <peer-dir> --output <new-dir> [--acceptance-test FILE] [--json]
 bantam factory swarm pair <plan.json> [--slots TOTAL] [--acceptance-test FILE] [--n-predict N] [--endpoint URL] [--job-id ID] [--factory-home DIR] [--json]
-bantam factory swarm run <plan.json> [--slots N] [--measure] [--agent-loop [--max-turns N] [--in-flight N] [--dispatchers 1..8] [--reuse-check] [--interleave-checks] [--dispatch-policy FILE] [--follow-ups FILE [--batch-public-checks] [--compact-history]] [--agent-mode shared|focused|adaptive]] [--endpoint URL] [--n-predict N] [--review-owner ID --review-file FILE [--review-edits]] [--reuse-from JOB] [--job-id ID] [--factory-home DIR] [--json]
+bantam factory swarm run <plan.json> [--tui | --no-tui] [--slots N] [--measure] [--agent-loop [--max-turns N] [--in-flight N] [--dispatchers 1..8] [--reuse-check] [--interleave-checks] [--dispatch-policy FILE] [--follow-ups FILE [--batch-public-checks] [--compact-history]] [--agent-mode shared|focused|adaptive]] [--endpoint URL] [--n-predict N] [--review-owner ID --review-file FILE [--review-edits]] [--reuse-from JOB] [--job-id ID] [--factory-home DIR] [--json]
   General build also accepts --measure or --agent-mode shared|focused|adaptive --endpoint URL [--n-predict N] with a local Qwen4 worker.
 bantam factory cohort run <fixture-dir> --yes [--id ID] [--model sol|luna] [--effort LEVEL] [--order native,bantam,factory] [--factory-home DIR] [--json]
 bantam factory cohort show <cohort-id> [--factory-home DIR] [--json]
@@ -1315,8 +1345,14 @@ function readJsonFile(file, label) {
 
 function wait(milliseconds, signal) {
   return new Promise((resolve) => {
-    const timer = setTimeout(resolve, milliseconds);
-    if (signal) signal.addEventListener("abort", () => { clearTimeout(timer); resolve(); }, { once: true });
+    const done = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", done);
+      resolve();
+    };
+    const timer = setTimeout(done, milliseconds);
+    if (signal?.aborted) done();
+    else signal?.addEventListener("abort", done, { once: true });
   });
 }
 

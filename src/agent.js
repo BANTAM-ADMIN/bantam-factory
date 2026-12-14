@@ -176,6 +176,7 @@ import {
   LINE_EDIT_FEATURE,
   PROBE_ACTION_FEATURE,
   JEV_DECIDE_FEATURE,
+  SWARM_DELEGATE_FEATURE,
   REA_MCP_FEATURE,
   EDIT_CONFIRMATION_FEATURE,
 } from "./action-protocol.js";
@@ -237,6 +238,7 @@ import { forgetOpenFile, noteOpenFile, renderOpenFiles } from "./open-files.js";
 import { evaluateDoneGates } from "./done-gates.js";
 import { unresolvedRunFailure } from "./logic/evidence-guard.js";
 import { verificationVerdict } from "./done-guard.js";
+import { classifyTaskIntent } from "./task-intent.js";
 import { taskRequiresVisualPreview, taskRequiresInteractivePreview } from "./logic/preview-evidence.js";
 import { deliveryFor, BLOCK, WARN } from "./gate-policy.js";
 import { detectSpecGap, formatSpecGap } from "./logic/spec-gap-detector.js";
@@ -446,8 +448,12 @@ export async function runAgent(options = {}) {
     throw Error("invalid or already borrowed inspection model lease");
   }
   if (inherited) inherited.borrowed = true;
-  const turnLeases = options.factoryInterleave && !inherited && options.factoryFreshFile
-    && options.factoryAgentMode === "adaptive" && options.pinModelSlot && model.withTurnLeases;
+  // A lead waiting for its own workers must not retain a slot. In particular,
+  // two simultaneous leads must never exhaust the pool before dispatch.
+  const lead = options.swarmDispatch && process.env.BANTAM_MODEL_LOCK !== "0";
+  const turnLeases = !inherited && model.withTurnLeases && (lead ||
+    (options.factoryInterleave && options.factoryFreshFile
+      && options.factoryAgentMode === "adaptive" && options.pinModelSlot));
   const lock = inherited || turnLeases ? null : await stage("model.leaseWait", () => acquireModelLock({
     endpoint: model.apiMode || model.codex === true || model.codexBacked === true
       ? null : model.endpoint,
@@ -529,6 +535,7 @@ function extraModelStationsEnabled(model) {
 
 async function runAgentCore({
   task,
+  currentRequest = task,
   supportingContext = "",
   inheritedInstructionScope = null,
   workspace,
@@ -797,6 +804,7 @@ async function runAgentCore({
   probeEnabled = envTruthy(process.env.BANTAM_PROBE),
   // Jev mode's decide tool (src/jev/commands.js jevDecideTool): null keeps the verb out of the grammar.
   jevDecide = null,
+  swarmDispatch = null,
   reaMcp = null,
   commonplaceTool = null,
   // Direct delete/move actions only for tasks that explicitly name those file
@@ -974,6 +982,7 @@ async function runAgentCore({
     ...(fileOperationPolicy.enabled ? [FILE_OPS_FEATURE] : []),
     ...(probeEnabled ? [PROBE_ACTION_FEATURE] : []),
     ...(jevDecide ? [JEV_DECIDE_FEATURE] : []),
+    ...(swarmDispatch ? [SWARM_DELEGATE_FEATURE] : []),
     ...(reaMcp?.tools?.length && typeof reaMcp.call === "function" ? [REA_MCP_FEATURE] : []),
   ];
   // Codex places the response schema before conversation history. Changing a
@@ -988,9 +997,12 @@ async function runAgentCore({
   // Is this a "build/create something" request (vs a question or a small edit)? On these the
   // deliverable is running code, so a plan-only answer before any file exists is premature —
   // the build-first guard below pushes the model to start writing instead of describing.
-  const buildRequest = interactive && !advisoryMode
-    && /\b(build|create|implement|rebuild|remake|recreate|scaffold|port|generate|make)\b/i.test(String(task))
-    && !/^\s*(what|why|how|is|are|should|could|can|do|does|where|when|which|who)\b/i.test(String(task).trim());
+  // Chat's task includes old requests and proposed next steps. An old "build"
+  // must never force a write when the user just asked a follow-up question.
+  const swarmQuestion = interactive && swarmDispatch && currentRequest && classifyTaskIntent(currentRequest) === "advisory";
+  const buildRequest = interactive && !advisoryMode && !swarmQuestion
+    && /\b(build|create|implement|rebuild|remake|recreate|scaffold|port|generate|make)\b/i.test(String(currentRequest))
+    && !/^\s*(what|why|how|is|are|should|could|can|do|does|where|when|which|who)\b/i.test(String(currentRequest).trim());
   let buildRespondRejections = 0;
   // Mirror the executor's sandbox resolution so the prompt teaches the physics
   // the shell will actually have (per-action docker container vs host shell).
@@ -1025,6 +1037,7 @@ async function runAgentCore({
     inspectMaxChars: readObservationMaxChars,
     probeEnabled,
     jevDecide,
+    swarmDispatch,
     reaMcpCall: reaMcp?.call,
     reaMcpDiscover: reaMcp?.discover,
     fullReadContext,
@@ -2958,6 +2971,12 @@ async function runAgentCore({
     if (contractAuditPhase.active && !exec.hasPendingEditConfirmation()) {
       requestedExclusions.push(EDIT_CONFIRMATION_FEATURE);
     }
+    // The native transport otherwise interprets plain text as done. A review
+    // mentioning a "fix" could then trigger an empty-build objection and force
+    // edits. Offer respond for the answer. Once anything changes, all the
+    // ordinary completion and verification rules apply.
+    if (swarmQuestion && !editedPathsThisRun.size && !requestedExclusions.includes("respond"))
+      requestedExclusions.push("done");
     const excludeThisTurn = [...new Set([...(terminalClosureTurn
       ? [...callerExcludedActions, ...[...enabledTurnVerbs].filter(verb => verb !== "done")]
       : requestedExclusions), ...contractAuditPhase.excludeVerbs])]
@@ -3989,6 +4008,7 @@ async function runAgentCore({
           continue;
         }
         if (callerExcludedActions.includes(normalizedAction.a)
+            || (normalizedAction.a === "delegate" && !swarmDispatch)
             || (normalizedAction.a === "probe" && !probeEnabled)
             || (normalizedAction.a === "decide" && !jevDecide)) {
           metrics.invalid++;

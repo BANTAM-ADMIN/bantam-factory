@@ -142,6 +142,7 @@ export class Executor {
     this.probeEnabled = opts.probeEnabled ?? envEnabled(process.env.BANTAM_PROBE);
     // Jev mode's decide tool: async (action) => observation text, or null when off.
     this.jevDecide = typeof opts.jevDecide === "function" ? opts.jevDecide : null;
+    this.swarmDispatch = typeof opts.swarmDispatch === "function" ? opts.swarmDispatch : null;
     this.reaMcpCall = typeof opts.reaMcpCall === "function" ? opts.reaMcpCall : null;
     this.reaMcpDiscover = typeof opts.reaMcpDiscover === "function" ? opts.reaMcpDiscover : null;
     this.fullReadContext = opts.fullReadContext === true;
@@ -459,6 +460,10 @@ export class Executor {
         case "probe": {
           if (!this.probeEnabled) return { observation: "ERROR: probe is disabled; enable BANTAM_PROBE=1 for this experimental action.", shellExecution: null, verificationEvidence: null };
           return await runProbe(this.workspace, action, { signal, dockerImage: this.dockerImage, processRunner: this.processRunner });
+        }
+        case "delegate": {
+          if (!this.swarmDispatch) return { observation: "ERROR: delegation is disabled." };
+          return { observation: await this.swarmDispatch(action.tasks, { signal }) };
         }
         case "decide": {
           if (!this.jevDecide) return { observation: "ERROR: decide needs Jev mode (:jev on, then :jev tool on)." };

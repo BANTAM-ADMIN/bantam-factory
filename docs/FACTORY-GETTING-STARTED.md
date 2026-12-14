@@ -1,5 +1,9 @@
 # Build. Inspect. Apply.
 
+For a conversation in your current project, type `:swarm` in Factory chat
+and describe the work. One lead can coordinate local workers, apply edits
+and run your checks. [How swarm chat works](FACTORY-SWARMS.md#talk-to-one-lead)
+
 Want to review the result before it lands in your project? The factory build
 command works in a separate workspace, checks the candidate, and saves a report.
 You apply it after review.

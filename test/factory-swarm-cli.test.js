@@ -9,6 +9,7 @@ import os from "node:os";
 import { fileURLToPath } from "node:url";
 import { runFactoryCommand } from "../src/factory-cli.js";
 import { localSwarmStatus, localSwarmWorker } from "../src/factory/swarm-cell.js";
+import { connectChatSwarm } from "../src/factory/chat-swarm.js";
 
 const factory = fileURLToPath(new URL("../bin/bantamfactory", import.meta.url));
 const invoke = promisify(execFile);
@@ -18,7 +19,7 @@ function temp(t) {
   return cwd;
 }
 
-async function worker(t) {
+async function worker(t, complete) {
   const calls = [];
   const data = {
     "/health": { status: "ok" },
@@ -29,10 +30,18 @@ async function worker(t) {
       { n_ctx: 16384, is_processing: true, prompt: "never-show-prompt" },
     ],
   };
-  const server = createServer((req, res) => {
+  const server = createServer(async (req, res) => {
     calls.push([req.method, req.url]);
-    if (!Object.hasOwn(data, req.url)) res.statusCode = 404;
     res.setHeader("content-type", "application/json");
+    if (complete && req.url === "/v1/chat/completions") {
+      let body = "";
+      for await (const chunk of req) body += chunk;
+      const message = { role: "assistant", ...await complete(JSON.parse(body)) };
+      res.end(JSON.stringify({ choices: [{ message, finish_reason: message.tool_calls ? "tool_calls" : "stop" }],
+        usage: { prompt_tokens: 400, completion_tokens: 40, prompt_tokens_details: { cached_tokens: 90 } } }));
+      return;
+    }
+    if (!Object.hasOwn(data, req.url)) res.statusCode = 404;
     res.end(JSON.stringify(data[req.url] ?? {}));
   });
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
@@ -49,7 +58,7 @@ test("the installed wrapper exposes focused swarm help and retains the long form
   ]);
   assert.equal(bare.stdout, help.stdout);
   assert.equal(long.stdout, help.stdout);
-  for (const cmd of ["start", "status", "run", "plan", "pair", "reconcile", "studio", "watch", "workflow"])
+  for (const cmd of ["demo", "start", "status", "run", "plan", "pair", "reconcile", "studio", "watch", "workflow"])
     assert.ok(bare.stdout.includes("bantamfactory swarm " + cmd));
   assert.deepEqual(fs.readdirSync(cwd), []);
 });
@@ -86,6 +95,21 @@ test("live sampling reads only slot counts and hides stale or incomplete occupan
   assert.ok(calls.every(([method, route]) => method === "GET" && route === "/slots"));
 });
 
+test("chat rejects a single slot or incompatible worker and leaves sleeping workers alone", async t => {
+  const { data, calls, endpoint } = await worker(t);
+  const model = { endpoint, profile: { nativeTools: true } };
+  data["/v1/models"].data[0].id = "other";
+  await assert.rejects(connectChatSwarm(model), /Qwen4/);
+  data["/v1/models"].data[0].id = "Qwen4-35B-A3B";
+  data["/props"].total_slots = 1;
+  data["/slots"].pop();
+  await assert.rejects(connectChatSwarm(model), /at least two slots/);
+  calls.length = 0;
+  data["/health"] = { state: "sleeping" };
+  await assert.rejects(connectChatSwarm(model), /sleeping/);
+  assert.deepEqual(calls, [["GET", "/health"]]);
+});
+
 test("parked workers are left alone, inconsistent metadata is never displayed as capacity", async t => {
   const { calls, endpoint, data } = await worker(t);
   data["/health"] = { state: "parked", model: "idle" };
@@ -116,6 +140,9 @@ test("swarm aliases preserve input validation and never reinterpret an unknown c
     [["--brief-file", "unknown.txt"], /unknown.txt/],
     [["start", "a", "b"], /one project brief/],
     [["strat"], /expected a command/],
+    [["demo", "extra"], /demo: use --help/],
+    [["demo", "--checks-dir", "other"], /demo: use --help/],
+    [["demo", "--slots", "0"], /invalid --slots/],
     [["workflow"], /job id/],
     [["watch"], /job id/],
   ]) {
@@ -127,23 +154,15 @@ test("swarm aliases preserve input validation and never reinterpret an unknown c
   assert.deepEqual(calls, []);
 });
 
-test("chat routes :swarm to the selected local worker without sending chat prompts", { timeout: 20000 }, async t => {
-  const cwd = temp(t);
-  const { calls, endpoint } = await worker(t);
+function runChat(cwd, endpoint, lines) {
   const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("BANTAM_")));
   const chat = invoke(factory, ["chat", "--workspace", cwd, "--endpoint", endpoint, "--profile", "qwen4-native",
-    "--no-ground", "--no-pregate", "--no-rooster"], {
+    "--no-ground", "--no-pregate", "--no-rooster", "--max-turns", "6"], {
     cwd, timeout: 15000, env: { ...env, HOME: cwd, BANTAM_HOME: cwd, BANTAM_GPU_HANDOFF: "off",
       BANTAM_CHAT_RUNS: "0", BANTAM_SKIP_GRAMMAR_CHECK: "1", BANTAM_STREAM: "0", NO_COLOR: "1" },
   });
   // readline treats lines arriving in one paste window as a single request.
   // Synchronize on each response as an interactive caller would.
-  const lines = [
-    [/type a request/i, ":swarm status"],
-    [/2 slots.*1 busy/, ':swarm start "two words" --slots 0'],
-    [/invalid --slots/, ":swarm"],
-    [/bantamfactory swarm watch/, "exit"],
-  ];
   let received = "";
   const feed = chunk => {
     received += chunk;
@@ -154,10 +173,80 @@ test("chat routes :swarm to the selected local worker without sending chat promp
   };
   chat.child.stdout.on("data", feed);
   chat.child.stderr.on("data", feed);
-  const { stdout, stderr } = await chat;
+  return chat;
+}
+
+test("chat routes :swarm to the selected local worker without sending chat prompts", { timeout: 20000 }, async t => {
+  const cwd = temp(t);
+  const { calls, endpoint } = await worker(t);
+  const { stdout, stderr } = await runChat(cwd, endpoint, [
+    [/type a request/i, ":swarm status"],
+    [/2 slots.*1 busy/, ':swarm start "two words" --slots 0'],
+    [/invalid --slots/, ":swarm"],
+    [/Swarm on/, ":swarm off"],
+    [/Swarm off/, "exit"],
+  ]);
   assert.match(stdout, /2 slots.*1 busy/);
   assert.match(stderr, /invalid --slots/);
-  assert.match(stdout, /bantamfactory swarm watch/);
+  assert.match(stdout, /Swarm on.*2 local slots/);
+  assert.match(stdout, /Swarm off/);
+  assert.doesNotMatch(stdout, /bantamfactory swarm watch/);
   assert.doesNotMatch(stdout + stderr, /never-show-prompt/);
   assert.equal(calls.some(([method, url]) => method === "POST" && url.includes("completions")), false);
 });
+
+test("a native chat lead releases its slot, receives both reports and keeps one conversation after :swarm off",
+  { timeout: 20000 }, async t => {
+    const cwd = temp(t);
+    const lead = [], workers = [], ordinary = [];
+    const call = (name, args) => ({ tool_calls: [{ id: "tool", type: "function",
+      function: { name, arguments: JSON.stringify(args) } }] });
+    // Only answer when both worker requests have reached the server. A lead
+    // holding an entire-run lease would deadlock on this two-slot server.
+    let release;
+    const overlap = new Promise(resolve => { release = resolve; });
+    const names = req => req.tools.map(tool => tool.function.name);
+    const { endpoint } = await worker(t, async req => {
+      if (names(req).includes("delegate")) {
+        lead.push(req);
+        if (lead.length === 1) return call("delegate", { tasks: [
+          { label: "Lint", task: "Review lint settings" },
+          { label: "Tests", task: "Review test settings" },
+        ] });
+        return { content: lead.length === 2 ? "One combined build answer." : "Quick follow-up." };
+      }
+      if (!names(req).includes("shell")) {
+        const id = workers.push(req);
+        if (id === 2) release();
+        await overlap;
+        return { content: "private-report-" + id };
+      }
+      ordinary.push(req);
+      return call("respond", { text: "Normal chat resumed." });
+    });
+    const { stdout, stderr } = await runChat(cwd, endpoint, [
+      [/type a request/i, ":swarm 2"],
+      [/Swarm on/, "Review the build settings for lint and tests."],
+      [/\+2 worker calls/, "Which setting matters?"],
+      [/Quick follow-up/, ":swarm status"],
+      [/2 slots.*1 busy/, ":swarm off"],
+      [/Swarm off/, "What did we discuss?"],
+      [/Normal chat resumed/, "exit"],
+    ]);
+    assert.equal(workers.length, 2);
+    assert.deepEqual(workers.map(w => w.id_slot).sort(), [0, 1]);
+    for (const req of workers)
+      assert.ok(names(req).every(n => ["list_dir", "read_file", "search", "inspect", "respond", "query"].includes(n)));
+    assert.equal(lead.length, 3);
+    assert.ok(names(lead[0]).includes("write_batch"));
+    assert.equal(ordinary.length, 1);
+    for (const req of lead) assert.ok(!names(req).includes("done"));
+    for (const id of [1, 2]) assert.ok(JSON.stringify(lead[1].messages).includes("private-report-" + id));
+    assert.match(JSON.stringify(lead[2].messages), /One combined build answer/);
+    assert.match(JSON.stringify(ordinary[0].messages), /Quick follow-up/);
+    assert.ok(!names(ordinary[0]).includes("delegate"));
+    assert.equal(stdout.match(/One combined build answer/g)?.length, 1);
+    assert.match(stdout, /2\/2 reports.*Lead reviewing/);
+    assert.match(stdout, /Last round.*2\/2 reports/);
+    assert.doesNotMatch(stdout + stderr, /private-report|never-show-prompt|invalid action/i);
+  });

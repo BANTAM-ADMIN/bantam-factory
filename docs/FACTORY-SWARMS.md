@@ -1,10 +1,47 @@
 # Run a Bantam swarm
 
-Swarm mode is built into Factory. Run `bantamfactory swarm --help` or use
-`./bin/bantamfactory` from this checkout. The existing `bantam factory swarm`
-commands still work. No separate launcher or model catalog is needed.
+## Talk to one lead
 
-## Start a job and see it run
+Type `:swarm` in your current Factory chat. Or open your project in an
+interactive terminal and run `bantamfactory swarm`. From a checkout, use
+`./bin/bantamfactory swarm`. Select a running local Qwen4 llama.cpp worker
+with native tools, the slots API and at least two slots. The prompt changes
+to `bantam swarm ❯`. Describe the work as you normally would.
+
+```text
+bantam ❯ :swarm
+bantam swarm ❯ Check the parser, command line and tests for inconsistent defaults.
+bantam swarm ❯ Fix the mismatches and run the relevant tests.
+bantam swarm ❯ What changed in the command line?
+bantam swarm ❯ :swarm off
+```
+
+Bantam keeps the conversation, workspace and verifier. The lead can answer
+on its own or divide work among local specialists. Workers see the current
+request and their assignment. They can inspect project files and propose
+code. Only the lead can edit the workspace, run commands and ask you for
+approval. It releases its model slot while the workers run. You'll see the
+assignments and a live count of returned reports, then one answer.
+
+- Type a correction while Bantam works to steer the lead at its next step.
+  **Ctrl-C** stops the current request and its workers.
+- `:swarm status` shows progress, or the last worker round and the current
+  server. Worker rates divide measured fresh input and generated tokens by
+  elapsed worker time. They exclude the lead's planning and integration.
+- `:swarm 2` or `:swarm 4` limits the team. Choose any number from 2 to 8.
+  `:swarm auto` lets the lead use up to eight slots as needed. The server
+  configuration stays the same. A limit is a ceiling, so a brief follow-up
+  can use just the lead. `:swarm off` continues in regular chat.
+- `:swarm demo` runs the separate eight-owner example below. After a demo,
+  start or run, `:swarm workflow` and `:swarm watch` use the most recent
+  build in this conversation. `:swarm help` shows the short guide.
+
+For small edits, the cost of assigning and reviewing work can outweigh the
+benefit of parallelism. Independent modules with clear contracts and fast
+checks are a good fit for a Factory job. Compare elapsed time through the
+final check, including time the lead spends integrating results.
+
+## Start a separate job and see it run
 
 Use a running local Qwen4 llama.cpp worker with native tools, the slots API
 and Docker. For another loopback port, pass `--endpoint http://127.0.0.1:PORT`
@@ -13,9 +50,7 @@ to each worker command. The default is `http://127.0.0.1:8080`.
 
 ```sh
 ./bin/bantamfactory swarm status
-demo=examples/factory/swarm-metrics
-./bin/bantamfactory swarm start --brief-file "$demo/brief.txt" \
-  --checks-dir "$demo" --independent --reuse-check --job-id metrics
+./bin/bantamfactory swarm demo --job-id metrics
 ```
 
 The [example](../examples/factory/swarm-metrics/brief.txt) builds eight
@@ -23,7 +58,14 @@ reporting functions. Each owner works in a private coding cell and can
 inspect its own public check. The assembled library must also pass
 `release.check.mjs`. `--reuse-check` allows an eligible unchanged submission
 to reuse a successful supervisor check. Factory still verifies the handoff
-and runs the release tests. Use a fresh job ID for a new run.
+and runs the release tests. Use a fresh job ID for a new run or omit the ID
+to let Factory pick one. For the equivalent explicit command, use
+
+```sh
+demo=examples/factory/swarm-metrics
+./bin/bantamfactory swarm start --brief-file "$demo/brief.txt" \
+  --checks-dir "$demo" --independent --reuse-check --job-id another-run
+```
 
 Open another terminal in the same directory. You can attach with `watch`
 as soon as planning begins. It follows the job into the build automatically.
@@ -56,6 +98,9 @@ terminal. Use `--no-tui` for plain text, `--tui` to request the board or
 Inside Factory chat, type `:swarm status`, `:swarm start "your brief"` or
 `:swarm watch metrics`. Chat uses the workspace, the current local endpoint
 when available and its own Ctrl-C handler. Quote paths with spaces.
+Use `bantamfactory swarm --help` for the full command list. The existing
+`bantam factory swarm` commands still work. With redirected input or output,
+the bare `bantamfactory swarm` prints help.
 
 After a measured run, inspect the job without contacting the model.
 

@@ -30,8 +30,9 @@ hour markers and seat both hands on the hub.
 - **Factory Studio** builds and playtests web projects in an offline browser. Its
   optional Blender tools author editable scenes and animation, run scene checks,
   and bake garments with NeDO.
-- **[Swarm mode](docs/FACTORY-SWARMS.md)** assigns modules to parallel workers.
-  Watch owners build, test and hand off files in the terminal.
+- **[Swarm mode](docs/FACTORY-SWARMS.md)** keeps one conversation while
+  Bantam divides work among local agents. You can also watch independent
+  owners build and test modules in a separate Factory job.
 - **Recorded builds** let you [play the games](https://bantam-admin.github.io/bantam-factory/#builds)
   and [inspect the coding benchmarks](https://bantam-admin.github.io/bantam-factory/fights.html).
 
@@ -40,22 +41,23 @@ Optional local knowledge and persistent memory are available through
 
 ## Run a swarm
 
-From the checkout, start Docker and a local Qwen4 llama.cpp worker. Check the
-model and its available slots, then try the eight-owner example.
+Type `:swarm` in Factory chat, or open a terminal in your project and run
+`bantamfactory swarm`. From a checkout, use `./bin/bantamfactory swarm`.
+Select a local Qwen4 worker with native tools and at least two slots.
 
-```sh
-./bin/bantamfactory swarm status
-demo=examples/factory/swarm-metrics
-./bin/bantamfactory swarm start --brief-file "$demo/brief.txt" \
-  --checks-dir "$demo" --independent --reuse-check --job-id metrics
-./bin/bantamfactory swarm workflow metrics
+```text
+bantam ❯ :swarm
+bantam swarm ❯ Review the parser and its tests. Which cases are missing?
+bantam swarm ❯ Add those cases and run the tests.
+bantam swarm ❯ :swarm off
 ```
 
-The live terminal shows each owner and its latest action. Use
-`bantamfactory swarm watch metrics` in a second terminal, or type
-`:swarm status` and `:swarm watch metrics` in Factory chat. For a new
-project, start with `bantamfactory swarm start "your brief"`. Generated tests
-alone earn a preview. [How to supply release checks](docs/FACTORY-SWARMS.md)
+Ask in your own words. The lead can answer directly or send independent
+assignments to workers who read files and draft changes. The lead edits your
+workspace, runs checks and gives one answer. `:swarm off` keeps your history.
+
+To watch eight owners build a separate example with Docker, type `:swarm demo`.
+Use `:swarm workflow` to inspect the result. [Chat, speed and release checks](docs/FACTORY-SWARMS.md)
 
 ## Run on cloud Codex
 

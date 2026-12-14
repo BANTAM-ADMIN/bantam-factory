@@ -33,6 +33,8 @@ const BASE_COSTS = {
   shell: { latency: 50, io: 1, cpu: 3 },
   // Unmeasured conservative prior: one probe can run three isolated shells.
   probe: { latency: 150, io: 3, cpu: 9 },
+  // Approximate wall time for a parallel round of short local reviews.
+  delegate: { latency: 6000, io: 4, cpu: 8 },
   // Jev mode's decide: one local structured read (about 40 ms measured), more
   // when the engine thinks or has to swap in (up to about 7 s).
   decide: { latency: 20, io: 0, cpu: 1 },

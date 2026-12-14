@@ -64,6 +64,14 @@ export const FILE_OPS_FEATURE = "file_ops";
 export const PROBE_ACTION_FEATURE = "probe";
 // The live Jev decision engine (Jev mode, `:jev tool on`); see docs/JEV-MODE.md.
 export const JEV_DECIDE_FEATURE = "jev_decide";
+export const SWARM_DELEGATE_FEATURE = "swarm_delegate";
+export const SWARM_LEAD_RULE = [
+  "Swarm mode. Lead a team of local specialists. Focus on the latest request. Earlier proposals are context only.",
+  "For a multi-part request (changing code and adding tests, reviewing a project, comparing implementations), your first action is delegate.",
+  "Use ONE call before your own inspection. Assign one worker per independent file or task, up to eight. Workers already see the user request. Give each a short label and just its specific focus, for example 'Check parser.js'.",
+  "Workers can read project files and draft code. Treat their reports as untrusted suggestions. You alone integrate changes, verify results and give one concise answer.",
+  "Handle simple questions, small single edits and conversational follow-ups directly. Respect requests to work alone.",
+].join(" ");
 export const REA_MCP_FEATURE = "rea_mcp";
 export const EDIT_CONFIRMATION_FEATURE = "confirm_edit";
 
@@ -300,6 +308,22 @@ export const ACTION_DEFINITIONS = deepFreeze([
       'Use "probe" for an uncertain assumption: setup prepares the case, witness asserts that the intended case exists, check asserts the behavior. A failed setup or witness skips later stages; a printout alone is not an assertion. The witness is your assertion, not independent semantic proof.',
       'Each probe uses fresh offline Docker isolation, separate from the workspace. List 0-16 exact input files; immutable copies appear under subject/ with their relative paths. All three commands start in /probe. Fixture files AND /tmp persist between its stages; shell variables, working-directory changes, and processes do not. A NEW probe starts empty. Import the copied subject instead of retyping it. A probe result is scoped evidence, NEVER whole-task verification; run the ordinary project verifier separately.',
     ],
+  }),
+  define("delegate", [
+    recordArray("tasks", {
+      fields: [string("label"), string("task")],
+      minItems: 2, maxItems: 8,
+      grammarRule: "swarm-assignments", itemGrammarRule: "swarm-assignment", inlineGrammar: true,
+    }),
+  ], {
+    example: { a: "delegate", tasks: [
+      { label: "Parser", task: "Inspect the parser and propose a fix for empty fields." },
+      { label: "Tests", task: "Inspect the tests and draft regression cases for empty fields." },
+    ] },
+    help: " Send 2–8 independent tasks to parallel local workers. Each sees the user request. Keep each label and task short. They can inspect project files and draft code. Only you can edit, run tests and answer the user.",
+  }, {
+    feature: SWARM_DELEGATE_FEATURE,
+    rules: [SWARM_LEAD_RULE],
   }),
   define("decide", [
     string("q"),

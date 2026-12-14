@@ -147,7 +147,9 @@ export function qwen4ToolConversation(prompt, allowed, history, menu, sharedMenu
 function qwen4SelectionRule(allowed) {
   const instructions = ["Select one top-level function per turn, then wait for its observation."];
   const reads = actionDefinitionsInGroup('readOnly').map(d => d.verb).filter(verb => allowed.includes(verb));
-  if (allowed.includes('inspect') && reads.length)
+  if (allowed.includes('delegate'))
+    instructions.push("For independent tasks, use delegate first. After the reports arrive, check them and finish the work yourself.");
+  else if (allowed.includes('inspect') && reads.length)
     instructions.push("For independent reads, call inspect once with ops drawn from: " + reads.join(", ") + ".");
   if (allowed.includes('query')) instructions.push("Call query on its own turn.");
   if (allowed.includes('write_batch')) instructions.push("Use one write_batch call to create several files.");

@@ -36,7 +36,6 @@ function noteKbTooLarge(e) {
   return describeTooLarge(e.tooLarge, e.workspace, { cols: process.stdout.columns });
 }
 import { renderReplHelp } from "../src/logic/repl-help.js";
-import { splitShellWords } from "../src/shell-lex.js";
 import { ONBOARDING_KEY, shouldOfferImageOnboarding, imageOnboardingPrompt, imageOnboardingDecision } from "../src/logic/image-onboarding.js";
 import { startBantamServer, lanAddresses } from "../src/server.js";
 import { buildGrounding, reconcileGrounding, loadGroundingCache, saveGroundingCache, describeTooLarge } from "../src/logic/grounding.js";
@@ -76,7 +75,7 @@ import { planProvision, downloadResumable, freeDiskBytes, modelsDir, formatBytes
 import { detectVerifier } from "../src/verifier-detect.js";
 import { pickLlamaAsset, findReleaseAsset, findLlamaServer, extractArchive, llamaInstallRoot, RELEASES_LATEST_API } from "../src/llama-install.js";
 import { loadApiConfig, saveApiConfig } from "../src/openai-transport.js";
-import { formatUsage, formatPrefixReuse } from "../src/model-usage.js";
+import { addModelUsage, formatUsage, formatPrefixReuse } from "../src/model-usage.js";
 import { buildExecResult } from "../src/exec-result.js";
 import {
   modelUsageBreakdownDelta,
@@ -198,12 +197,15 @@ import {
   formatTrajectoryHypotheses,
 } from "../src/trajectory-comparison.js";
 import { runFactoryCommand, resolveFactoryHome } from "../src/factory-cli.js";
+import { chatSwarmTools, connectChatSwarm, parseChatSwarm, swarmChatHelp, waveProgress, waveDetails } from "../src/factory/chat-swarm.js";
 import { FactoryRunTelemetry } from "../src/factory.js";
 import { classifyTaskIntent, ADVISORY_EXCLUDED_ACTIONS } from "../src/task-intent.js";
 
 const cliArgs = process.argv.slice(2);
 // The short form shares Factory's argument checks, signal handling and store.
-if (cliArgs[0] === "swarm") cliArgs.unshift("factory");
+const startInSwarm = cliArgs.length === 1 && cliArgs[0] === "swarm" && process.stdin.isTTY && process.stdout.isTTY;
+if (startInSwarm) cliArgs[0] = "chat";
+else if (cliArgs[0] === "swarm") cliArgs.unshift("factory");
 const args = parseArgs(cliArgs);
 const invalidModelLimit = ["context-window", "max-output-tokens"].find((option) => {
   const value = args[option];
@@ -435,7 +437,7 @@ function renderBanner({ profileName, workspace, verify, tty, servedModel = null,
   const status = "  " + paint(C.dim, "model ") + paint(C.paper, profileName) + paint(C.dim, "  ·  ")
     + paint(C.paper, dir) + paint(C.dim, "  ·  ") + verifyBit + paint(C.dim, "  ·  ") + contextMode;
   const help = "  " + paint(C.dim, tty
-    ? "type a request · steer mid-run · :help for commands · Ctrl-C to stop · exit"
+    ? "type a request · :swarm for parallel help · :help · Ctrl-C to stop · exit"
     : 'type a request, or "exit"');
 
   // The first screen is a compact card: the idle sprite, the wordmark, and one
@@ -469,7 +471,7 @@ function renderBanner({ profileName, workspace, verify, tty, servedModel = null,
       K("sandbox") + sandbox,
       "",
       paint(C.dim, "type a request · :help · Ctrl-C stops · exit"),
-      paint(C.dim, ":modes to see what else is switched on"),
+      paint(C.beak, ":swarm") + paint(C.dim, "  one chat with parallel workers"),
       "",
     ];
     const card = renderFirstScreen({ cols: process.stdout.columns, bird, lines, paint: (t) => paint(C.rule, t) });
@@ -1753,7 +1755,7 @@ model.onUsage = ({ entry, totals }) => {
  * startup and listed by `:modes` — one builder feeds both, because a summary
  * that drifts from the live toggles is worse than none.
  */
-function sessionModeEntries({ contextMode, contextSource, stream, deepResearch, rooster, usage, image, imageProvider }) {
+function sessionModeEntries({ contextMode, contextSource, stream, deepResearch, rooster, usage, image, imageProvider, swarm = false }) {
   return [
     {
       key: "context",
@@ -1762,6 +1764,7 @@ function sessionModeEntries({ contextMode, contextSource, stream, deepResearch, 
       detail: describeContextMode(contextMode),
     },
     { key: "stream", value: stream ? "on" : "off", command: ":stream [on|off]", detail: "render reasoning and answers live as they generate" },
+    { key: "swarm", value: swarm ? "on" : "off", command: ":swarm [on|off]", detail: "one lead can delegate parallel work on the local model" },
     { key: "deepresearch", value: deepResearch ? "on" : "off", command: ":deepresearch [on|off]", detail: "pre-answer gap check, then one governed source errand" },
     { key: "rooster", value: rooster ? "on" : "off", command: ":rooster [on|off]", detail: "mood labels and a crow when work lands" },
     { key: "usage", value: usage ? "on" : "off", command: ":usage [on|off|reset]", detail: "token and cost reporting after each turn" },
@@ -4266,7 +4269,7 @@ function makeInteractiveLogger(emit, activity = {}) {
         activity.outputAt = null;
       }
       // `done`/`respond` carry the final reply, which the REPL prints itself.
-      const line = (a.a === "done" || a.a === "respond") ? null : describeAction(a);
+      const line = (a.a === "done" || a.a === "respond" || a.a === "delegate") ? null : describeAction(a);
       // Quiet by default; edits get plume, shell/query get beak — so changes and commands scan.
       if (line) {
         const col = EDIT_VERBS.has(a.a) ? C.plume : (a.a === "shell" || a.a === "query") ? C.beak : C.dim;
@@ -4381,8 +4384,14 @@ async function repl() {
   }
   const tty = Boolean(process.stdin.isTTY && process.stdout.isTTY);
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-  const IDLE_PROMPT = `${paint(`1;${C.comb}`, "bantam")} ${paint(C.plume, "❯")} `;
-  rl.setPrompt(IDLE_PROMPT);
+  let swarmInfo = null;
+  let swarmLimit = null;
+  let swarmWave = null;
+  let lastSwarmWave = null;
+  let lastSwarmJob = null;
+  const chatName = () => paint(`1;${C.comb}`, "bantam") + (swarmInfo ? paint(C.beak, " swarm") : "");
+  const idlePrompt = () => `${chatName()} ${paint(C.plume, "❯")} `;
+  rl.setPrompt(idlePrompt());
 
   // No verifier set? A change graded by the project's own tests is what makes a
   // small model trustworthy — so detect the test command and just USE it.
@@ -4428,7 +4437,8 @@ async function repl() {
       sinceOutputMs: running ? (outputAt ? now - outputAt : elapsedMs) : null,
       buffered: running && bufferingFilterIn(activity.detail || ""),
     });
-    return `${paint(`1;${C.comb}`, "bantam")} ${paint(C.beak, spinner)} ${word}${paint("2", suffix)} ${paint(C.plume, "❯")} `;
+    const phase = swarmInfo && swarmWave?.phase === "work" ? waveProgress(swarmWave) : word;
+    return `${chatName()} ${paint(C.beak, spinner)} ${phase}${paint("2", suffix)} ${paint(C.plume, "❯")} `;
   };
 
   let running = false;       // a request is currently executing
@@ -4619,7 +4629,10 @@ async function repl() {
       return;
     }
     if (running && tty && /^:swarm(?:\s|$)/i.test(s)) {
-      emit("  Finish or stop this request before starting a swarm.");
+      if (swarmInfo && /^:swarm(?:\s+status)?$/i.test(s.trim())) {
+        emit("  Swarm on  ·  " + (swarmWave ? waveProgress(swarmWave) : "Lead working"));
+        if (swarmWave) emit(waveDetails(swarmWave, process.stdout.columns));
+      } else emit("  Finish or stop this request before changing swarm mode.");
       return;
     }
     if (running && tty && handleMaxTurnsCommand(s)) return;
@@ -4636,6 +4649,10 @@ async function repl() {
         // answer late.
         if (isStatusQuestion(s)) {
           const secs = Math.round((Date.now() - (lastRunStartedAt || Date.now())) / 1000);
+          if (swarmWave?.phase === "work") {
+            emit("  " + secs + "s in · " + waveProgress(swarmWave) + "\n" + waveDetails(swarmWave, process.stdout.columns));
+            return;
+          }
           const doing = activity.label ? `${activityLabel(activity)}` : "working";
           emit(paint("36", `  ⏱ ${secs}s in — ${doing}${activity.detail ? `: ${String(activity.detail).slice(0, 80)}` : ""}`));
           return;
@@ -4669,7 +4686,7 @@ async function repl() {
           ? "queued for the next step (current command keeps running; Ctrl-C stops it)"
           : "queued for the next step";
         emit(paint("2", `  ↪ ${state}: ${s}`));
-        maybeAttendantReply(s);
+        if (!swarmInfo) maybeAttendantReply(s);
       }
       return;
     }
@@ -4823,6 +4840,7 @@ async function repl() {
   let trioSession = null;
   let teamSession = null;
   const startTrioSession = async (effort = "high") => {
+    if (swarmInfo) throw new Error("Use :swarm off before starting a trio.");
     if (teamSession) throw new Error("team mode is already active");
     if (trioSession) throw new Error("trio mode is already active");
     const clients = [];
@@ -4858,6 +4876,7 @@ async function repl() {
     }
   };
   const startTeamSession = async () => {
+    if (swarmInfo) throw new Error("Use :swarm off before starting a team.");
     if (trioSession) throw new Error("trio mode is already active");
     if (teamSession) throw new Error("team mode is already active");
     let catalog = [];
@@ -5264,49 +5283,93 @@ async function repl() {
     return true;
   }
 
+  if (startInSwarm) pending.unshift(":swarm");
   for (;;) {
     const raw = await nextRequest();
     if (raw === null) break;                    // EOF / Ctrl-C at the prompt
-    const request = String(raw).trim();
+    let request = String(raw).trim();
     if (!request) continue;
     if (["exit", "quit", ":q"].includes(request.toLowerCase())) break;
 
     if (handleMaxTurnsCommand(request)) continue;
     if (/^:swarm(?:\s|$)/i.test(request)) {
-      // Parse quoted arguments only. The user's brief never enters a shell
-      // or the chat model, even when this session uses a cloud backend.
-      const words = splitShellWords(request.slice(6));
-      const command = words[0];
-      const has = key => words.some(w => w === key || w.startsWith(key + "="));
-      const options = [];
-      if (["status", "start", "plan", "run", "pair", "--task", "--brief-file", "--status"].includes(command)
-          && !has("--endpoint") && !has("--codex") && !model.apiMode && !model.codex
-          && model.endpoint && isLoopbackUrl(model.endpoint)) options.push("--endpoint", model.endpoint);
-      if (args["factory-home"] && !has("--factory-home") && !["status", "--status"].includes(command))
-        options.push("--factory-home", args["factory-home"]);
-      if (!words.length || command === "help") {
-        console.log("  Use :swarm in place of bantamfactory swarm. Quote a multi-word brief.");
-        await runFactoryCommand(["factory", "swarm", "--help"]);
+      const { mode, words, request: goal, limit } = parseChatSwarm(request.slice(6));
+      if (mode === "help") { console.log(swarmChatHelp()); continue; }
+      if (mode === "off") {
+        swarmInfo = lastSwarmWave = null;
+        swarmLimit = null;
+        rl.setPrompt(idlePrompt());
+        emit("  Swarm off  ·  Continuing in this chat.");
         continue;
       }
-      running = true;
-      swarmSession = true;
+      if (mode === "on" && (teamSession || trioSession)) {
+        emit("  Use " + (teamSession ? ":team off" : ":trio off") + " before starting swarm chat.");
+        continue;
+      }
+      running = swarmSession = true;
       aborted = false;
       activeRunController = new AbortController();
       try {
-        // readline owns raw input and Ctrl-C for the entire chat session.
-        await runFactoryCommand(["factory", "swarm", ...options, ...words], {
-          cwd: workspace, stdin: null, signal: activeRunController.signal,
-        });
+        const signal = activeRunController.signal;
+        if (mode === "on") {
+          const alreadyOn = Boolean(swarmInfo);
+          swarmInfo = await connectChatSwarm(model, signal);
+          if (limit !== undefined) swarmLimit = limit;
+          rl.setPrompt(idlePrompt());
+          const capacity = Math.min(swarmInfo.slots, swarmLimit ?? 8);
+          if (alreadyOn) {
+            if (!goal) console.log("  Swarm on  ·  " + (swarmLimit === null ? "auto  ·  " : "") + "up to " + capacity + " workers");
+          } else {
+            console.log("\n  " + paint(C.beak, "Swarm on") + "  ·  " + swarmInfo.slots + " local slots  ·  " +
+              (swarmInfo.busy == null ? "ready" : swarmInfo.busy + " busy") +
+              (swarmLimit !== null || capacity < swarmInfo.slots ? "  ·  up to " + capacity + " workers" : ""));
+            console.log("  Tell me what you want done. I’ll split up the work and check the results.");
+            console.log(paint(C.dim, "  :swarm status   ·   :swarm demo   ·   :swarm off") + "\n");
+          }
+          if (!goal) continue;
+          request = goal;
+        } else {
+          const command = words[0];
+          const has = key => words.some(w => w === key || w.startsWith(key + "="));
+          const options = [];
+          if (lastSwarmJob && ["workflow", "watch", "floor"].includes(command) &&
+              (!words[1] || words[1].startsWith("--")) && !has("--help") && !has("--factory-home")) {
+            words.splice(1, 0, lastSwarmJob.jobId);
+            options.push("--factory-home", lastSwarmJob.root);
+          }
+          if (swarmInfo && swarmLimit && ["demo", "start", "run"].includes(command) && !has("--slots"))
+            options.push("--slots", String(swarmLimit));
+          if (["status", "demo", "start", "plan", "run", "pair", "--task", "--brief-file", "--status"].includes(command)
+              && !has("--endpoint") && !has("--codex") && !model.apiMode && !model.codex
+              && model.endpoint && isLoopbackUrl(model.endpoint)) options.push("--endpoint", model.endpoint);
+          if (args["factory-home"] && !has("--factory-home") && !options.includes("--factory-home") && !["status", "--status"].includes(command))
+            options.push("--factory-home", args["factory-home"]);
+          if (command === "status" && !has("--json") && !has("--help")) {
+            console.log("  Swarm chat " + (swarmInfo ? "on" : "off") +
+              (swarmInfo && swarmLimit !== null ? "  ·  limit " + swarmLimit : "") +
+              (lastSwarmWave ? "  ·  Last round  " + waveProgress(lastSwarmWave) : ""));
+            if (lastSwarmWave) console.log(waveDetails(lastSwarmWave, process.stdout.columns));
+            if (lastSwarmJob) console.log("  Last build  " + lastSwarmJob.jobId + " · " + lastSwarmJob.status + " · :swarm workflow");
+          }
+          // Explicit Factory jobs use their own job history. Readline owns
+          // input and Ctrl-C for the entire chat session.
+          await runFactoryCommand(["factory", "swarm", ...options, ...words], {
+            cwd: workspace, stdin: null, signal,
+            onSwarmJob: job => { lastSwarmJob = job; },
+          });
+          continue;
+        }
       } catch (error) {
+        if (mode === "on" && !activeRunController?.signal.aborted) {
+          swarmInfo = lastSwarmWave = swarmLimit = null;
+          rl.setPrompt(idlePrompt());
+        }
         console.error("  Swarm: " + error.message);
+        continue;
       } finally {
         activeRunController = null;
-        running = false;
-        swarmSession = false;
-        aborted = false;
+        running = swarmSession = aborted = false;
       }
-      continue;
     }
     if (/^:compact(?:\s|$)/i.test(request)) {
       if (!/^:compact$/i.test(request)) emit("  Usage: :compact");
@@ -5836,6 +5899,7 @@ async function repl() {
     // `:modes` — every optional mode, its state, and the command that flips it.
     if (/^:modes?\b/i.test(request)) {
       for (const line of renderModeTable(sessionModeEntries({
+        swarm: Boolean(swarmInfo),
         contextMode: contextModeState.mode,
         contextSource: contextModeState.source,
         stream: streamMode,
@@ -5892,6 +5956,7 @@ async function repl() {
     lastRunStartedAt = Date.now();
     activeRunController = new AbortController();
     let usageBeforeRun = null;
+    let workerCalls = 0;
     let requestMode = null;
     const t0 = Date.now();
     let lastStallNote = null;
@@ -5980,6 +6045,18 @@ async function repl() {
           signal: activeRunController.signal,
         });
       } else {
+        // Check before any optional research or other model request. Model
+        // selection can change between messages in the same conversation.
+        if (swarmInfo) {
+          try { swarmInfo = await connectChatSwarm(model, activeRunController.signal); }
+          catch (error) {
+            if (activeRunController.signal.aborted) throw error;
+            swarmInfo = lastSwarmWave = null;
+            swarmLimit = null;
+            rl.setPrompt(idlePrompt());
+            throw Error(error.message + " Swarm chat is off. Your message was not sent.");
+          }
+        }
         if (!args["no-ground"]) {
           if (!chatGround) {
             // Project KB is a saved artifact: restore from .bantam/ and let
@@ -6084,8 +6161,32 @@ async function repl() {
               : `  REA (reverse-engineering add-on) could help here; install it with ${REA_INSTALL_HINT}, then :rea on.`));
           }
         }
+        const swarmTools = swarmInfo && chatSwarmTools({
+          info: swarmInfo, workspace, request, workerLimit: swarmLimit, signal: activeRunController.signal,
+          onProgress(state) {
+            swarmWave = lastSwarmWave = state;
+            if (state.phase === "work") return;
+            evidence?.note({ type: "chat_swarm", ...state });
+            if (state.phase === "dispatch") {
+              emit("  " + paint(C.beak, state.workers.length + " workers") + "\n" + waveDetails(state, process.stdout.columns));
+            } else if (state.phase === "review") {
+              const reviewing = state.workers.some(w => w.state === "ready");
+              emit("  " + paint(reviewing ? C.plume : C.beak, waveProgress(state)) +
+                (reviewing ? "  ·  Lead reviewing" : "  ·  Lead continuing alone"));
+            } else if (state.phase === "stopped") {
+              emit("  " + waveProgress(state));
+            }
+          },
+          onUsage(usage) {
+            workerCalls += usage.requests;
+            model.usageTotals = addModelUsage(model.usageTotals, usage);
+          },
+        });
         res = await runAgent({
-          task, workspace, model, imageJobs, jevDecide,
+          task, currentRequest: request, workspace, model, imageJobs, jevDecide, ...swarmTools,
+          supportingContext: swarmInfo && lastSwarmJob
+            ? "Last separate Factory build in this chat: " + lastSwarmJob.jobId + " · " + lastSwarmJob.status + ". It did not apply files to this workspace."
+            : "",
           resumeOutputCheckpoint: sessionLog.at(-1)?.pendingOutputCheckpoint ?? null,
           profileText: operatorProfile?.text ?? null,
           // Net access is OFF by default. --dangerously-allow-net grants it
@@ -6194,11 +6295,12 @@ async function repl() {
       if (hb) clearInterval(hb);
       if (spin) {
         clearInterval(spin);
-        rl.setPrompt(IDLE_PROMPT);           // back to the calm prompt before the result prints
+        rl.setPrompt(idlePrompt());          // back to the calm prompt before the result prints
         readline.cursorTo(process.stdout, 0);
         readline.clearLine(process.stdout, 0);
       }
       activeRunController = null;
+      swarmWave = null;
       attendantRun = null; // Late sibling replies belong to this completed run only.
       running = false;
     }
@@ -6286,8 +6388,10 @@ async function repl() {
 
     // Result prints via the plain path now that the run is over.
     const secs = res ? ((Date.now() - t0) / 1000).toFixed(0) : "0";
+    const count = (n, noun) => n + " " + noun + (n === 1 ? "" : "s");
     const modelCalls = Number.isInteger(res?.metrics?.modelRequests)
-      ? `, ${res.metrics.modelRequests} model calls`
+      ? ", " + count(res.metrics.modelRequests, workerCalls ? "lead call" : "model call") +
+        (workerCalls ? ", +" + count(workerCalls, "worker call") : "")
         + (res.metrics.auxiliaryModelRequests > 0
           ? `, +${res.metrics.auxiliaryModelRequests} auxiliary`
           : "")
@@ -6300,7 +6404,7 @@ async function repl() {
     const sessionNote = sessionStats && (sessionStats.delta + sessionStats.full + sessionStats.rebases)
       ? `, sessions ${sessionStats.delta} delta/${sessionStats.full + sessionStats.rebases} full${sessionStats.rebases ? ` (${sessionStats.rebases} rebase)` : ""}${sessionStats.lost ? ` (${sessionStats.lost} lost)` : ""}`
       : "";
-    const meta = res ? paint("2", `(${res.metrics.turns} turns${modelCalls}, ${secs}s${reuse ? `, ${reuse}` : ""}${modeNote}${sessionNote})`) : "";
+    const meta = res ? paint("2", `(${count(res.metrics.turns, "turn")}${modelCalls}, ${secs}s${reuse ? `, ${reuse}` : ""}${modeNote}${sessionNote})`) : "";
     const verdict = res ? classifyInteractiveResult(res) : null;
     if (verdict && (verdict.kind === "success" || verdict.kind === "response")) await roosterCrow();
     if (err) {
@@ -6917,7 +7021,8 @@ bantam run --task "..." [--workspace . | --lane ID [--state-home DIR]] [--max-tu
 bantam exec [options] "<task text>"   one-shot: run a task, verify, exit (headless, no TUI)
 bantam factory list|show|audit|report ...
                                   inspect durable factory travelers without a model server
-bantamfactory swarm status|start|plan|run|pair|studio|reconcile|watch|workflow
+bantamfactory swarm               chat with one lead and parallel local workers (also :swarm)
+bantamfactory swarm status|demo|start|plan|run|pair|studio|reconcile|watch|workflow
                                   build and monitor parallel module owners. See bantamfactory swarm --help
 bantam eval [fixtureDir ...] [--save-run[=path]]
 bantam experiment spec.json [--output path] [--dry-run] [--yes for native CLI arms]

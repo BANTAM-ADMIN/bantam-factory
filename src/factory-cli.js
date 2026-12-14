@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { parseArgs } from "./cli-args.js";
 import { ModelClient } from "./model.js";
@@ -65,6 +66,7 @@ export async function runFactoryCommand(argv, {
   runContractEdgeFactoryCellFn = runContractEdgeFactoryCell,
   runContractTestPlanFactoryCellFn = runContractTestPlanFactoryCell,
   runTestScenarioFactoryCellFn = runTestScenarioFactoryCell,
+  onSwarmJob,
   signal = null,
 } = {}) {
   let args;
@@ -78,6 +80,17 @@ export async function runFactoryCommand(argv, {
   if (args.help || (swarm && (args._[2] === "help" || (args._.length === 2 && Object.keys(args).length === 1)))) {
     stdout.write((swarm ? swarmUsage(args._[2]) : factoryUsage()) + "\n");
     return 0;
+  }
+  if (swarm && args._[2] === "demo") {
+    const allowed = ["_", "json", "endpoint", "factory-home", "slots", "job-id", "tui", "no-tui"];
+    if (args._.length !== 3 || Object.keys(args).some(k => !allowed.includes(k))) {
+      stderr.write("factory swarm demo: use --help for the available options\n");
+      return 2;
+    }
+    const dir = fileURLToPath(new URL("../examples/factory/swarm-metrics/", import.meta.url));
+    args._[2] = "start";
+    Object.assign(args, { "brief-file": path.join(dir, "brief.txt"), "checks-dir": dir,
+      independent: true, "reuse-check": true });
   }
   if (swarm && args._.length === 2) {
     if (args.status === true) {
@@ -337,6 +350,7 @@ export async function runFactoryCommand(argv, {
           dispatchers: count("dispatchers"), inFlight: count("in-flight"),
         }));
         const preview = result.status === "completed-unverified";
+        onSwarmJob?.({ root, jobId: result.jobId, status: result.status });
         stdout.write(args.json ? JSON.stringify(result,null,2) + "\n" : [
           result.jobId + " " + result.status + " · " + (result.candidate ?? result.reason),
           "Plan  " + result.plan,
@@ -440,6 +454,7 @@ export async function runFactoryCommand(argv, {
         maxTokens: args["n-predict"] === undefined ? undefined : Number(args["n-predict"]),
         verifier,
       }));
+      onSwarmJob?.({ root, jobId: result.jobId, status: result.status });
       stdout.write(args.json ? JSON.stringify(result, null, 2) + "\n"
         : result.jobId + " " + result.status + " · " + (result.candidate ?? result.reason) + "\n");
       return result.status === "released" ? 0 : signal?.aborted ? 130 : 1;
@@ -1262,12 +1277,15 @@ function formatSwarmStatus(info) {
 }
 
 function swarmUsage(action) {
+  if (action === "demo") return "bantamfactory swarm demo [--slots N] [--endpoint URL] [--job-id ID] [--factory-home DIR] [--tui | --no-tui] [--json]";
   const command = ["watch", "workflow", "floor"].includes(action) ? action : "swarm " + action;
   const usage = factoryUsage().split("\n").find(line => line.startsWith("bantam factory " + command + " "));
   if (usage) return usage.replace("bantam factory " + command, "bantamfactory swarm " + action)
     + (action === "watch" ? " [--tui | --no-tui]" : "");
   return `Bantam Factory  ·  Swarm mode
 
+  bantamfactory swarm                         Chat with one lead and local workers
+  bantamfactory swarm demo                    Build and test the eight-file example
   bantamfactory swarm status                  Show local model, slots and context
   bantamfactory swarm start "<brief>"         Plan, build and check a project
   bantamfactory swarm start --brief-file FILE [--checks-dir DIR] [--independent]

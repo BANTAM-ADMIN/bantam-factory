@@ -35,7 +35,8 @@ test('playable comparison files match recorded deliveries, prompts and measured 
     for(const file of [row.file,row.record])assert.ok(SHOWCASE_STATIC_FILES.includes('examples/arcade/'+file));
     for(const match of bytes.toString().matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi))new vm.Script(match[1]);
     for(const action of record.actions){assert.ok(action.observation===null||typeof action.observation==='string');assert.ok(!Object.hasOwn(action,'reasoning'));}
-    assert.doesNotMatch(JSON.stringify(record),/"rawUsage"|"threadId"|"rawOutput"|\/home\/deveraux\//);
+    // The export uses a generic runner path. Reject any local account.
+    assert.doesNotMatch(JSON.stringify(record),/"rawUsage"|"threadId"|"rawOutput"|\/(?:home|Users)\/(?!runner(?:\/|["\s]|$))[^/\s"\\]+/);
   }
   for(const key of ['left','right'])assert.ok(ids.has(data.defaults[key]));
   assert.match(data.usageNote,/Prefix-cache tokens are included in total input/);

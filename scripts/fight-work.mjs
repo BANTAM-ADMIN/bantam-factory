@@ -40,6 +40,13 @@ export function validateFightWork(value, row, card) {
       || !Array.isArray(value.stations) || !Array.isArray(value.events)
       || !Array.isArray(value.sources) || !value.sources.some(s => s.kind === 'run-manifest' && hex(s.sha256)))
     throw Error('Invalid or unbound recorded work');
+  // Reject recognizable host paths even if an old exporter or a clipped
+  // tool response bypassed normalization. Never echo private text in CI.
+  const serialized = JSON.stringify(value);
+  if (/\/(?:home|Users)\/(?!runner(?:[\/\\\s"'<>]|$))[^/\\\s"'<>]+/.test(serialized)
+      || /\/home\/runner\/(?:Desktop|Documents|Downloads)\/(?!AGENTS\.md(?:[\\\s"']|$))[^/\\\s"']+/.test(serialized)
+      || /\/\.bantam\/fight-cards\/[^/\\\r\n"]+\/repeat-\d+\//.test(serialized))
+    throw Error('Normalize local paths before publishing recorded work');
   const ids = new Set();
   for (const action of value.actions) {
     if (!/^action-[1-9]\d*$/.test(action.id) || ids.has(action.id) || !text(action.name, 100)

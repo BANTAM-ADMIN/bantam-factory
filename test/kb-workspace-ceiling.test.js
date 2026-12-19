@@ -7,9 +7,8 @@ import path from "node:path";
 import { walk, WorkspaceTooLargeError } from "../src/logic/codefacts.js";
 import { buildGrounding, describeTooLarge, kbMaxFilesFromEnv, DEFAULT_KB_MAX_FILES } from "../src/logic/grounding.js";
 
-// 2026-09-05. `bantam` launched from ~/Desktop/PROJECTAI — a directory of
-// projects, 5,010,396 files — walked 672,891 source files and indexed them
-// until the heap hit 4 GB:
+// Indexing an entire directory of projects can exhaust the heap. One
+// 672,891-source-file walk hit the 4 GB limit before indexing completed.
 //
 //   FATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory
 //
@@ -63,7 +62,7 @@ test("the ceiling comes from BANTAM_KB_MAX_FILES, with a sane default", () => {
 
 test("the note wraps to the terminal with a hanging indent — never hard-wrapped wider than the screen", () => {
   for (const cols of [80, 85, 120]) {
-    const lines = describeTooLarge({ files: 10001, maxFiles: 10000 }, "/x/PROJECTAI", { cols }).trimEnd().split("\n");
+    const lines = describeTooLarge({ files: 10001, maxFiles: 10000 }, "/x/projects", { cols }).trimEnd().split("\n");
     assert.match(lines[0], /^ {2}\u{1F9ED} code KB: off/u);
     for (const l of lines.slice(1)) assert.match(l, /^ {5}\S/, `hanging indent: ${JSON.stringify(l)}`);
     // the emoji is two columns wide on screen; count it as such
@@ -74,9 +73,9 @@ test("the note wraps to the terminal with a hanging indent — never hard-wrappe
 
 test("the message names the count, the diagnosis, and every remedy", () => {
   // The note is wrapped to the terminal, so match phrases on the collapsed text.
-  const text = describeTooLarge({ files: 10001, maxFiles: 10000 }, "/home/someone/Desktop/PROJECTAI").replace(/\s+/g, " ");
+  const text = describeTooLarge({ files: 10001, maxFiles: 10000 }, "/workspace/projects").replace(/\s+/g, " ");
   assert.match(text, /code KB: off/);
-  assert.match(text, /PROJECTAI has more than 10,000 source files/);
+  assert.match(text, /projects has more than 10,000 source files/);
   assert.match(text, /stopped counting at 10,001/);
   assert.match(text, /directory of projects, not a project/, "say what the workspace actually is");
   assert.match(text, /--workspace <dir>/);

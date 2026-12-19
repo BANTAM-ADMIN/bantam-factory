@@ -38,7 +38,7 @@
     {
       "name": "exec",
       "category": "command",
-      "request": "text(await tools.exec_command({cmd:\"cat package.json context-packet.js test/public.test.js; for p in /home /home/runner /home/runner/Desktop /home/runner/Desktop/PROJECTAI /home/runner/Desktop/PROJECTAI/FABLESKILLS /factory; do if [ -f \\\"$p/AGENTS.md\\\" ]; then cat \\\"$p/AGENTS.md\\\"; fi; done\",\"max_output_tokens\":5000}));\n",
+      "request": "text(await tools.exec_command({cmd:\"cat package.json context-packet.js test/public.test.js; for p in /home /home/runner /home/runner/Desktop /factory-parent-2 /factory-parent-1 /factory; do if [ -f \\\"$p/AGENTS.md\\\" ]; then cat \\\"$p/AGENTS.md\\\"; fi; done\",\"max_output_tokens\":5000}));\n",
       "output": [
         {
           "type": "input_text",

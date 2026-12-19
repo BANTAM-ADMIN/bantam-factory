@@ -58,6 +58,7 @@ export function readSwarmAcceptanceTest(file) {
 
 export async function reconcileSwarmCandidates({ file, baseDir, peerDir, output, signal, verifier, acceptanceTest }) {
   const plan = readSwarmPlan(file);
+  acceptanceTest ??= plan.acceptance;
   baseDir = fs.realpathSync(baseDir);
   if (peerDir) peerDir = fs.realpathSync(peerDir);
   output = path.join(fs.realpathSync(path.dirname(output)), path.basename(output));

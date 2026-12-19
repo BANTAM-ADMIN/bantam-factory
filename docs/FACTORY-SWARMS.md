@@ -41,6 +41,18 @@ benefit of parallelism. Independent modules with clear contracts and fast
 checks are a good fit for a Factory job. Compare elapsed time through the
 final check, including time the lead spends integrating results.
 
+Name at least four files and describe which work is independent to help
+the lead prioritize dispatch on the first turn. “Trust flags alone” and
+“leave test files alone” describe the task. “Work alone” or “do not
+delegate” removes that priority. Use `:swarm off` to disable workers.
+
+If a suite passes and a separate inline assertion exits with an error,
+chat reports both outcomes. Check the assertion against the specification.
+A mistaken expectation can fail even when the implementation is correct.
+The warning does not change the suite result or force another edit. A
+successful rerun of the same command in the same directory clears it.
+A workspace edit starts a new set of checks.
+
 ### What the workers do
 
 For independent files the lead can queue up to 16 assignments at once.
@@ -213,8 +225,7 @@ example=examples/factory/swarm-box-office
 ./bin/bantamfactory factory swarm run "$example/plan.json" \
   --slots 3 --n-predict 5500 --job-id box-team --json
 ./bin/bantamfactory factory swarm pair "$example/plan.json" \
-  --slots 4 --n-predict 5500 --job-id box-pair \
-  --acceptance-test "$example/acceptance.mjs" --json
+  --slots 4 --n-predict 5500 --job-id box-pair --json
 ```
 
 Use fresh job IDs on subsequent runs, or omit `--job-id` to generate them. The JSON field `candidate` gives the verified output directory. The commands keep generated files under the factory home.
@@ -223,7 +234,25 @@ Use fresh job IDs on subsequent runs, or omit `--job-id` to generate them. The J
 
 ## Decide what counts as a passing build
 
-An **owner check** exercises one module with its declared dependencies. An optional `handoffExample` demonstrates an observable behavior that its consumers can rely on. Bantam runs the **release check** on the assembled modules. A pair or offline reconciliation can also run an **acceptance test** you supply on each proposed build that passes release. The verifier runs the checks in Docker. Only the verifier receives the supplementary test body. The example exercises repeated request IDs, cancellations, mutated receipts and two independent offices. [Acceptance test](../examples/factory/swarm-box-office/acceptance.mjs)
+An **owner check** exercises one module with its declared dependencies.
+An optional `handoffExample` demonstrates behavior that callers can rely
+on. Bantam runs the **release check** on the assembled modules.
+
+For an independent final check, set `"acceptanceTest": "acceptance.mjs"`
+in the plan. Relative paths resolve from the plan directory. After release
+checks pass, `run`, `pair` and `reconcile` require this test to pass before
+approving a candidate. Only the verifier receives the test body. For a
+different check on one invocation, `pair` and `reconcile` accept an explicit
+`--acceptance-test FILE` that takes precedence over the plan.
+
+These examples include an acceptance test and an `instrument.json` manifest
+for separate grading with `bin/judge-card.mjs`.
+
+| Example | What the independent test covers |
+| --- | --- |
+| [Box office](../examples/factory/swarm-box-office/acceptance.mjs) | Replay of accepted and declined requests, mutable receipts, empty names and special IDs |
+| [Copydesk](../examples/factory/swarm-copydesk/acceptance.mjs) | Unicode offsets, literal replacements and 2,401 four-command editing histories |
+| [Shift](../examples/factory/swarm-shift/acceptance.mjs) | All 1,440 starting minutes, midnight rollover and the length of uppercased labels |
 
 Pair prefers the team when it passes. If it fails, Bantam can use passing files from the solo project, select the complete solo project or hold the job. If two complete implementations still fail, a reviewer gets up to two attempts to propose an executable assertion against the public specification. When it fails on the team with an assertion error, Bantam replays it on solo and gives one owner the evidence for a repair. The revised project goes through verification again. A reviewer’s reproduction can pass after repair while a broader acceptance test still fails.
 
@@ -315,4 +344,4 @@ One RTX 4090 served Qwen4-35B-A3B-Unbound Q4_K_M through llama.cpp with four 65,
 
 The queue scores are from the independent five-test contract suite. On a separate replay of two failing queue builds, a reviewer reproduced a team failure and an owner repair raised its score from 3/5 to 5/5. The 128-case check still caught a wrong result for keys A, A, B, so the handoff stayed held. This is a reason to include a check that exercises the *whole* operation. [Queue contract suite](../gauntlet/fixtures/keyed-task-pool-strong/grader/contract.test.cjs)
 
-The box-office grader groups 1,372 seven-request histories into four tests, one per capacity. Each history interleaves two offices and mutates returned receipts. The first trial ran the three-slot team, pair and serial team in that order. The repeat reversed the order and used the packaged checks. The plan was the same. Owner-only times exclude the separate acceptance replay. Pair times include it. On the batch task, separately reverifying the standalone team with the extra check brought its time to 40.8 s. These small trials give examples of the latency and coverage trade-off. [Box-office acceptance test](../examples/factory/swarm-box-office/acceptance.mjs) · [Grading manifest](../examples/factory/swarm-box-office/instrument.json)
+The box-office grader used in these trials grouped 1,372 seven-request histories into four tests, one per capacity. The current example adds a fifth test for special string IDs. Each history interleaves two offices and mutates returned receipts. The first trial ran the three-slot team, pair and serial team in that order. The repeat reversed the order and used the packaged checks. The plan was the same. Owner-only times exclude the separate acceptance replay. Pair times include it. On the batch task, separately reverifying the standalone team with the extra check brought its time to 40.8 s. These small trials give examples of the latency and coverage trade-off. [Box-office acceptance test](../examples/factory/swarm-box-office/acceptance.mjs) · [Grading manifest](../examples/factory/swarm-box-office/instrument.json)

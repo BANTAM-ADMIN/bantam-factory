@@ -31,5 +31,6 @@
       "test": "desk.check.mjs"
     }
   ],
-  "releaseTest": "release.check.mjs"
+  "releaseTest": "release.check.mjs",
+  "acceptanceTest": "acceptance.mjs"
 }

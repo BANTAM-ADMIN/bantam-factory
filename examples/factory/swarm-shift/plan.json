@@ -23,5 +23,6 @@
       "test": "shift.test.mjs"
     }
   ],
-  "releaseTest": "release.test.mjs"
+  "releaseTest": "release.test.mjs",
+  "acceptanceTest": "acceptance.mjs"
 }

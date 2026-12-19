@@ -17,9 +17,30 @@ test("a small related edit and its tests stay together unless the operator wants
   const choose = request => chatSwarmTools({ info, request, workerLimit: 4 });
   assert.equal(choose(task).swarmDispatch, undefined);
   assert.equal(choose(task).modelSlotCapacity, info.slots);
+  const multi = "Check each unit in one.js, two.js, three.js and four.js.";
+  assert.equal(choose(multi).swarmQueueFirst, true);
+  assert.equal(choose("Work alone. " + multi).swarmQueueFirst, false);
+  assert.equal(choose(task + " Also fix runner.ts.").swarmQueueFirst, false);
   for (const request of ["Use two workers. " + task, "Split this. " + task, "In parallel, " + task,
     task + " Also fix runner.ts.", "Review reader.ts and types.ts for errors.", "Find tests and fix the regression."])
     assert.equal(typeof choose(request).swarmDispatch, "function");
+});
+
+test("only work instructions opt out of early dispatch, not file or data contracts", () => {
+  const task = "Implement independent changes in a.mjs, b.mjs, c.mjs and d.mjs. ";
+  const choose = text => chatSwarmTools({ info, request: task + text });
+  assert.equal(chatSwarmTools({ info, request: "x".repeat(12000) + " " + task }).swarmQueueFirst, true);
+  for (const contract of ["Trust flags alone. Do not inspect changes.", "Leave test files alone.",
+    "Serialize each result.", "Use a serializable format.", "Validate the serial number.",
+    "Only read solo.js.", "Each handler preserves sequential IDs."]) {
+    assert.equal(choose(contract).swarmQueueFirst, true, contract);
+  }
+  for (const direction of ["Work alone.", "Alone.", "Handle this alone.", "Work on it alone.", "Work solo.",
+    "Run serially.", "Do it by yourself.", "Do not use any workers.", "Don't delegate.", "No subagents.",
+    "Don’t use sub-agents.", "Do these one at a time.", "Work on your own.", "Avoid parallelism.",
+    "Work in serial.", "Work  alone.", "Solo\nCheck the result."]) {
+    assert.equal(choose(direction).swarmQueueFirst, false, direction);
+  }
 });
 
 test("swarm chat switches modes and preserves prose verbatim alongside explicit Factory commands", () => {

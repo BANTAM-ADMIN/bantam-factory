@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { DONE_GATES } from "../src/done-gates.js";
-import { unresolvedRunFailure, unresolvedEvidenceObjection } from "../src/logic/evidence-guard.js";
+import { unresolvedRunFailure, unresolvedEvidenceObjection, followupCheckWarning } from "../src/logic/evidence-guard.js";
 import { deliverableTurnEvidence, recordTurns } from "../src/logic/runlog.js";
 import { legacyProcessObservation, nonZeroExit } from "../src/logic/deliverable-signals.js";
 import { verificationEvidence, verificationReceipt } from "../src/verification-evidence.js";
@@ -117,4 +117,49 @@ test("unknown bracketed process logs and metadata-only prefixes cannot clear a p
     assert.equal(deliverableTurnEvidence(uncertain), null, observation);
     assert.equal(unresolvedRunFailure([failure, uncertain]).idx, 0);
   }
+});
+
+test("a failed supplemental assertion stays separate from a green suite on the same checkout", () => {
+  const suite = shell(receipt());
+  const probe = (overrides = {}) => ({ observation: "All checks passed.", shellExecution: {
+    generation: 13, exitCode: 1, command: 'node --input-type=module -e "throw new Error()"', ...overrides,
+  } });
+  const warning = followupCheckWarning([suite, probe()], 13);
+  assert.equal(warning.gate, "followup_check");
+  assert.match(warning.message, /turn 1.*turn 2.*code 1/);
+  assert.doesNotMatch(warning.message, /node|throw/);
+  assert.equal(followupCheckWarning([probe()], 13), null);
+  assert.equal(followupCheckWarning([suite, probe()], 14), null);
+  assert.equal(followupCheckWarning([suite, probe(), probe({ exitCode: 0 })], 13), null);
+  assert.ok(followupCheckWarning([suite, probe(), probe({ command: "python3 -c 'assert True'", exitCode: 0 })], 13));
+  assert.equal(followupCheckWarning([suite, { observation: "Error: FAIL; exit 1" }], 13), null);
+  for (const overrides of [{ generation: 12 }, { exitCode: null }, { exitCode: 0 }, { exitCode: -1 },
+    { invalidated: true }, { blocked: true }, { interrupted: true }, { timedOut: true },
+    { command: "grep -q assert src/app.js" }, { command: "node -p 'process.exit(1)'" }])
+    assert.equal(followupCheckWarning([suite, probe(overrides)], 13), null);
+  for (const command of [
+    'false && node -e "throw Error()"', 'node -e "throw Error()" | cat',
+    'node -e "throw Error()" || false', 'node -e "throw Error()"; false',
+    'echo "node -e assert"'
+  ]) assert.equal(followupCheckWarning([suite, probe({ command })], 13), null, command);
+  assert.equal(followupCheckWarning([suite, probe(), shell(receipt("fail", { exitCode: 1 }))], 13), null);
+  assert.ok(followupCheckWarning([suite, probe(), shell(receipt())], 13));
+});
+
+test("only a successful replay of the same command in the same directory clears the warning", () => {
+  const suite = shell(receipt());
+  const command = 'node -e "require(\'node:assert\').equal(require(\'./counts\').total, 5)"';
+  const probe = (overrides = {}) => ({ shellExecution: {
+    generation: 13, exitCode: 1, cwd: "first", command, ...overrides,
+  } });
+  const check = overrides => followupCheckWarning([suite, probe(), probe({ exitCode: 0, ...overrides })], 13);
+  assert.equal(check({}), null);
+  assert.ok(check({ cwd: "other" }));
+  assert.ok(check({ command: command.replace("total", "min") }));
+  assert.ok(check({ executedCommand: "true" }));
+  assert.ok(check({ invalidated: true }));
+  const later = probe({ command: "python3 -c 'assert 1 == 2'", exitCode: 3 });
+  const warning = followupCheckWarning([suite, probe(), later, probe({ exitCode: 0 })], 13);
+  assert.match(warning.message, /turn 3.*code 3/);
+  assert.doesNotMatch(warning.message, /python|counts/);
 });

@@ -16,7 +16,11 @@ export function classifyInteractiveResult(result) {
   if (verification?.status === "unverified") {
     return verdict("verification_unverified", res, { externallyVerified: false });
   }
-  if (res.responded) return verdict("response", res, { externallyVerified });
+  if (res.responded) {
+    const warnings = (res.warnings ?? []).filter(w => w?.gate === "followup_check");
+    if (warnings.length) return verdict("warning", res, { externallyVerified, warnings });
+    return verdict("response", res, { externallyVerified });
+  }
   if (res.controllerStop?.kind === 'invalid-output') return verdict('invalid_output', res, { externallyVerified });
   if (!res.reachedDone) return verdict("paused", res, { externallyVerified });
 
@@ -47,9 +51,12 @@ export function verificationDetailLines(detail, { maxLines = 8, maxWidth = 160 }
 }
 
 function verdict(kind, res, { externallyVerified, warnings = res.warnings ?? [] }) {
+  // A model can claim that every check passed even after seeing a nonzero
+  // exit. Lead with the execution record and preserve the original answer.
+  const check = kind === "warning" && warnings.find(w => w?.gate === "followup_check");
   return {
     kind,
-    summary: res.summary ?? null,
+    summary: check?.message ?? res.summary ?? null,
     warnings,
     verification: res.verification ?? null,
     blocked: res.blocked ?? null,

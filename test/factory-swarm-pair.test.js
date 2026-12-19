@@ -36,6 +36,29 @@ const code = value => "export const value = " + value + ";";
 const stop = data => ({ finish: "stop", content: JSON.stringify(data) });
 const ownerOf = request => /^Assigned file: ([a-z]+)\.mjs/.exec(request.messages[1].content)[1];
 
+function usePlanAcceptance(fx) {
+  const plan = JSON.parse(fs.readFileSync(fx.file));
+  plan.acceptanceTest = path.basename(fx.acceptanceFile);
+  fs.writeFileSync(fx.file, JSON.stringify(plan));
+}
+
+test("a pair uses the plan's independent test without exposing it to either writer", async t => {
+  const fx = fixture(t);
+  usePlanAcceptance(fx);
+  const worker = { model: "test", slots: 4, generate: async request => {
+    assert.doesNotMatch(JSON.stringify(request.messages), /private (release|acceptance) sentinel/);
+    if (request.responseSchema?.name === "project_sources") return stop(Object.fromEntries(fx.ids.map(id => [id, code(1)])));
+    return stop({ source: code(0) });
+  } };
+  const result = await runSwarmPair({ ...fx, acceptanceFile: undefined, worker });
+  assert.equal(result.status, "verified");
+  assert.equal(result.handoff.strategy, "peer");
+  const receipt = JSON.parse(fs.readFileSync(result.handoff.receipt));
+  assert.equal(receipt.checks.base.release.pass, true);
+  assert.equal(receipt.checks.base.acceptance.pass, false);
+  assert.equal(receipt.checks.peer.acceptance.pass, true);
+});
+
 test("pair runs all four slots, keeps acceptance private, and selects the independently passing peer", { timeout: 15000 }, async t => {
   const fx = fixture(t);
   let started = 0, release;
@@ -162,6 +185,14 @@ test("offline reconciliation can replay the same private acceptance test on save
   assert.equal(read("ordinary").strategy, "base");
   assert.equal(read("ordinary").acceptanceSha256, undefined);
 
+  usePlanAcceptance(fx);
+  assert.equal(await invoke("by-plan"), 0);
+  assert.equal(read("by-plan").strategy, "peer");
+  fs.writeFileSync(path.join(fx.root, "override.test"), "operator override");
+  assert.equal(await invoke("override", "--acceptance-test", "override.test"), 0);
+  assert.equal(read("override").strategy, "base");
+  assert.equal(read("override").acceptanceSha256, createHash("sha256").update("operator override").digest("hex"));
+
   assert.equal(await invoke("gated", "--acceptance-test", "independent.test"), 0);
   const gated = read("gated");
   assert.equal(gated.strategy, "peer");
@@ -170,6 +201,8 @@ test("offline reconciliation can replay the same private acceptance test on save
   assert.equal(gated.acceptanceSha256, createHash("sha256").update(fs.readFileSync(fx.acceptanceFile)).digest("hex"));
 
   fs.writeFileSync(path.join(fx.root, "peer", "alpha.mjs"), code(0));
+  assert.equal(await invoke("held-by-plan"), 1);
+  assert.equal(read("held-by-plan").candidate, null);
   assert.equal(await invoke("held", "--acceptance-test", "independent.test"), 1);
   assert.equal(read("held").candidate, null);
   fs.writeFileSync(fx.acceptanceFile, "  \n");

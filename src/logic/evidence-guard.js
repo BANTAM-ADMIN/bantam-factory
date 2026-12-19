@@ -18,6 +18,9 @@
 // model-defined failure tokens risks false positives on passing runs that print "fail" while exploring.
 
 import { recordTurns, unresolvedDeliverableFailure } from "./runlog.js";
+import { isInlineEvalProbe } from "./deliverable-signals.js";
+import { shellSegments } from "../shell-lex.js";
+import { verificationShellStatusRisk, withoutLiteralHeredocBodies } from "../verification-command.js";
 
 const EVIDENCE_TAG = "[done-guard]";
 
@@ -63,4 +66,42 @@ export function unresolvedEvidenceObjection(turns, alreadyRejected = 0, { maxRej
     + ` not fix it. Command:\n  ${String(fail.cmd).slice(0, 200)}\nreported: ${fail.reason}.\n`
     + `Re-run that command, confirm it now succeeds`
     + ` (clean exit, no crash, no test failures), and only then call done.`;
+}
+
+// An inline assertion can have a mistaken expectation even when a real
+// test suite passes. Report its exit separately. It cannot certify or
+// invalidate the project, and it must never force another edit.
+export function inlineAssertionExit(receipt) {
+  if (!receipt || receipt.invalidated || receipt.blocked || receipt.interrupted
+      || receipt.timedOut || receipt.bufferExceeded || receipt.error
+      || !Number.isSafeInteger(receipt.exitCode) || receipt.exitCode < 0) return null;
+  const command = receipt.executedCommand || receipt.command;
+  if (typeof command !== "string" || !/\b(?:assert\w*|throw|raise)\b/.test(command)
+      || !isInlineEvalProbe(command)) return null;
+  // The exit code of a chain or pipeline need not belong to the probe.
+  if (shellSegments(withoutLiteralHeredocBodies(command)).length !== 1
+      || verificationShellStatusRisk(command)) return null;
+  return receipt.exitCode;
+}
+
+// Only the current workspace generation counts. Bind a successful rerun to
+// the same command. A green but unrelated command cannot erase a failure.
+export function followupCheckWarning(turns, generation) {
+  if (!Number.isSafeInteger(generation)) return null;
+  const passed = new Set();
+  let failed = null;
+  for (let i = turns.length - 1; i >= 0; i--) {
+    const { verificationEvidence: proof, shellExecution: receipt } = turns[i];
+    if (proof?.generation === generation && proof.status === "fail") return null;
+    if (failed && proof?.generation === generation && proof.status === "pass" && proof.exitCode === 0)
+      return { gate: "followup_check",
+        message: `A check passed on turn ${i + 1}. A separate inline check on turn ${failed.turn} exited with code ${failed.code}. Review its expectation before relying on the summary.` };
+    if (failed || receipt?.generation !== generation || proof?.status === "pass") continue;
+    const code = inlineAssertionExit(receipt);
+    if (code === null) continue;
+    const key = JSON.stringify([receipt.cwd, receipt.executedCommand || receipt.command]);
+    if (code === 0) passed.add(key);
+    else if (!passed.has(key)) failed = { turn: i + 1, code };
+  }
+  return null;
 }

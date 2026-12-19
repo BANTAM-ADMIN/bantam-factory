@@ -7,7 +7,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { createServer } from "node:http";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { localSwarmWorker, proposeSwarmPlan, runFactorySwarm } from "../src/factory/swarm-cell.js";
+import { localSwarmWorker, proposeSwarmPlan, readSwarmPlan, runFactorySwarm } from "../src/factory/swarm-cell.js";
 import { FactoryStore } from "../src/factory/store.js";
 import { runFactoryCommand } from "../src/factory-cli.js";
 
@@ -344,6 +344,57 @@ test("a held run keeps passing owners and reuses them in a new traveler", async 
   assert.equal(delta.status, "released");
   assert.deepEqual(delta.reused, ["beta"]);
   assert.equal(delta.generatedCalls, 2);
+});
+
+test("packaged swarms and the independent judge use the same acceptance files", () => {
+  for (const id of ["box-office", "copydesk", "shift"]) {
+    const dir = path.resolve("examples/factory/swarm-" + id);
+    const file = path.join(dir, "plan.json");
+    const { modules, acceptance, finalCheck } = readSwarmPlan(file);
+    const instrument = JSON.parse(fs.readFileSync(path.join(dir, "instrument.json")));
+    assert.deepEqual(instrument.checks, [{ kind: "holdout", test: "acceptance.mjs" }]);
+    assert.equal(acceptance, fs.readFileSync(path.join(dir, "acceptance.mjs"), "utf8"));
+    assert.notEqual(acceptance, finalCheck);
+    assert.ok(!JSON.stringify(modules).includes("acceptance.mjs"));
+  }
+});
+
+test("the shift acceptance check catches a single bad start minute after release passes", async t => {
+  const { root } = fixture(t);
+  const file = path.resolve("examples/factory/swarm-shift/plan.json");
+  const verifier = (dir, _cmd, _ms, options) => runFixtureCheck(dir, options);
+  for (const broken of [true, false]) {
+    const sources = {
+      clock: String.raw`export function clockMinutes(text) {
+        if (typeof text !== "string" || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(text)) return null;
+        return Number(text.slice(0, 2)) * 60 + Number(text.slice(3));
+      }`,
+      label: String.raw`export function normalizeLabel(text) {
+        if (typeof text !== "string") return null;
+        const label = text.trim().replace(/\s+/g, " ").toUpperCase();
+        return label && [...label].length <= 18 ? label : null;
+      }`,
+      shift: `import { clockMinutes } from "./clock.mjs";
+        import { normalizeLabel } from "./label.mjs";
+        export function summarizeShift(row) {
+          if (!row || Array.isArray(row)) return null;
+          const label = normalizeLabel(row.label);
+          const start = clockMinutes(row.start), end = clockMinutes(row.end);
+          if (!label || start === null || end === null) return null;
+          const minutes = (end - start + 1440) % 1440;
+          return { label, minutes: ${broken ? "start === 1 ? minutes + 1 : minutes" : "minutes"} };
+        }`,
+    };
+    const worker = client(async request => {
+      assert.doesNotMatch(JSON.stringify(request.messages), /every starting minute|normalized label in code points/);
+      return reply(sources[owner(request)]);
+    });
+    const result = await runFactorySwarm({ root, file, worker, verifier, jobId: broken ? "shift-fail" : "shift-pass" });
+    assert.equal(result.finalVerification?.pass, true, result.reason);
+    assert.equal(result.acceptance?.pass, !broken, result.reason);
+    assert.equal(result.status, broken ? "held" : "released");
+    assert.equal(Boolean(result.candidate), !broken);
+  }
 });
 
 test("a failed independent integration check holds the job and does not publish a candidate", async (t) => {

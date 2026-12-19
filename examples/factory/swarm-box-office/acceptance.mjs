@@ -54,3 +54,22 @@ for (const capacity of [0, 1, 2, 3]) {
     }
   });
 }
+
+test("empty and special strings are valid independent booking and request IDs", () => {
+  for (const id of ["", "__proto__", "constructor", "toString", "\u0000", "💼"]) {
+    const submit = createOffice(2);
+    const first = Object.freeze({ id, booking: id, seats: 2, kind: "book" });
+    const actual = submit(first);
+    const expected = { id, outcome: "accepted", free: 0 };
+    assert.deepEqual(actual, expected);
+    actual.outcome = "changed";
+    const decline = Object.freeze({ id: id + "d", booking: id, seats: 1, kind: "book" });
+    assert.deepEqual(submit(decline), { id: decline.id, outcome: "declined", free: 0 });
+    assert.deepEqual(submit(Object.freeze({ id: id + "x", booking: id, kind: "cancel" })),
+      { id: id + "x", outcome: "accepted", free: 2 });
+    // A decline is a receipt too, even when the same request would now fit.
+    assert.deepEqual(submit(decline), { id: decline.id, outcome: "declined", free: 0 });
+    assert.deepEqual(submit({ ...first, kind: "cancel" }), expected);
+    assert.deepEqual(submit({ ...first, id: id + "y" }), { ...expected, id: id + "y" });
+  }
+});

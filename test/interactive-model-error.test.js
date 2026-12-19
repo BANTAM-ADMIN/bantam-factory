@@ -34,3 +34,37 @@ test('exhausted malformed-action retries report invalid output instead of a zero
   assert.equal(classifyInteractiveResult(result).kind, 'invalid_output');
   assert.equal(fs.existsSync(path.join(workspace, 'broken.html')), false);
 });
+
+for (const finish of ['done', 'respond']) {
+  test('a failed inline assertion remains visible when a native lead uses ' + finish, async t => {
+    const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'bantam-followup-check-'));
+    t.after(() => fs.rmSync(workspace, { recursive: true, force: true }));
+    fs.writeFileSync(path.join(workspace, 'pass.test.mjs'), "import assert from 'node:assert/strict'; assert.equal(1, 1);\n");
+    const actions = [
+      { a: 'shell', c: 'node --test pass.test.mjs' },
+      { a: 'shell', c: `node -e "require('node:assert/strict').equal(5, 0)"` },
+      finish === 'done' ? { a: 'done', summary: 'All passed.' } : { a: 'respond', text: 'All passed.' },
+    ];
+    let calls = 0;
+    const result = await runAgent({
+      workspace, task: 'Run the test suite and one supplemental inline assertion, then summarize.',
+      interactive: true, grounding: false, useGrammar: true, maxTurns: 8, shellSandbox: 'host',
+      model: { profile: { nativeTools: true }, assistantPrefill: '', nPredict: 8192, async complete() {
+        return { content: JSON.stringify(actions[calls++]), tokens: 22 };
+      } },
+    });
+    assert.equal(calls, 3);
+    assert.equal(result.reachedDone, true);
+    assert.equal(result.responded, finish === 'respond');
+    assert.equal(result.turns[0].verificationEvidence.status, 'pass');
+    assert.equal(result.turns[1].shellExecution.exitCode, 1);
+    assert.match(result.turns[1].observation, /separate inline check failed/);
+    const verdict = classifyInteractiveResult(result);
+    assert.equal(verdict.kind, 'warning');
+    const check = verdict.warnings.find(w => w.gate === 'followup_check');
+    assert.equal(verdict.summary, check.message);
+    assert.match(verdict.summary, /turn 1.*turn 2.*code 1/);
+    assert.doesNotMatch(verdict.summary, /All passed/);
+    assert.equal(result.summary, 'All passed.');
+  });
+}

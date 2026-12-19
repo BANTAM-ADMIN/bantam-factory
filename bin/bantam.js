@@ -6473,15 +6473,20 @@ async function repl() {
       // preview" read as a contradiction (operator feedback, 2026-08-17). The
       // truthful shape: the done was ACCEPTED, and the bullets below name the
       // specific residual doubts. Label the whole, blame the parts.
-      console.log(`\n${paint("33", "⚠ done with caveats")} ${res.summary || "done"} ${meta}`);
+      const summary = String(verdict.summary || "done");
+      const reported = res.summary && res.summary !== verdict.summary ? `The agent reported “${res.summary}”` : "";
+      console.log(`\n${paint("33", "⚠ done with caveats")} ${summary} ${meta}`);
       for (const warning of verdict.warnings) {
+        if (warning.message === summary) continue;
         console.log(`  ${paint("33", "•")} ${paint("2", warning.message)}`);
       }
+      if (reported && !streamedAnswerShown) console.log(`  ${reported}`);
       // Proposals surface here too — an unverified finish still has a next.
       lastProposedNext = extractNextStep(res.summary);
       if (lastProposedNext) console.log(`${paint("36", "→ next:")} ${lastProposedNext} ${paint("2", "(Enter or any yes continues)")}`);
       console.log("");
-      sessionLog.push({ request, summary: `${String(res.summary || "done").replace(/\s+/g, " ").slice(0, 200)} (done with caveats)`, fullSummary: String(res.summary || "done").slice(0, 900) });
+      const fullSummary = reported ? summary + "\n" + reported : summary;
+      sessionLog.push({ request, summary: `${summary.replace(/\s+/g, " ").slice(0, 200)} (done with caveats)`, fullSummary: fullSummary.slice(0, 900) });
     } else {
       const verified = verdict.externallyVerified ? ` ${paint("2", "· verifier passed")}` : "";
       console.log(`\n${paint("32", "✓")} ${res.summary || "done"}${verified} ${meta}`);

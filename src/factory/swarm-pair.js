@@ -187,7 +187,9 @@ export async function runSwarmPair({ file, root, jobId = "pair-" + randomUUID(),
   if (!Number.isSafeInteger(slots) || slots < 2) throw Error("pair requires at least two slots");
   if (!Number.isSafeInteger(maxTokens) || maxTokens < 1 || maxTokens > 65536) throw Error("initial output limit must be 1..65536");
   const plan = readSwarmPlan(file);
-  const acceptanceTest = readSwarmAcceptanceTest(acceptanceFile);
+  // Snapshot the private check before dispatch. Both writers receive only
+  // the assignment, and the handoff grades both candidates against this copy.
+  const acceptanceTest = readSwarmAcceptanceTest(acceptanceFile) ?? plan.acceptance;
   const client = worker ?? await localSwarmWorker(endpoint, signal);
   const width = Math.min(slots, client.slots, plan.modules.length + 1);
   if (width < 2) throw Error("pair requires at least two server slots");

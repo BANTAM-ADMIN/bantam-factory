@@ -67,6 +67,21 @@ bantamfactory run --workspace . \
 Want to review a separate candidate before changing your project?
 Use [build, inspect, apply](FACTORY-GETTING-STARTED.md).
 
+## Work with a local team
+
+With a local Qwen4 worker serving native tools and at least two slots, type
+`:swarm` at the Bantam prompt. You can also open a project and run
+`bantamfactory swarm`. Ask one lead for the whole job.
+
+> Check each parser against its matching test in tests/. Fix the regressions
+> and run the suite.
+
+The lead can assign independent files to workers, review their proposals
+and apply changes. Type `:swarm status` to check elapsed time, throughput
+and how many slots were busy. Use `:swarm off` to continue the same chat
+solo. The [swarm guide](FACTORY-SWARMS.md) covers team limits and a
+separate eight-owner demo you can run with Docker.
+
 ## A few useful things to know
 
 - **Make the check count.** Choose tests that exercise what you asked for.

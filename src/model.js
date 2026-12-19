@@ -470,7 +470,8 @@ export class ModelClient {
     }
     if (opts.qwen4Native?.history && this.cachePrompt && this.profile.nativeTools && !this.apiMode && !this.codex) {
       this.qwen4Menus ??= new Map();
-      const menu = await stage("prompt.menu", () => qwen4TurnMenu(this.endpoint, opts.qwen4Native.verbs, this.qwen4Menus, opts.qwen4Native.leanSchema, opts.qwen4Native.focusJs, Boolean(opts.qwen4Native.append)));
+      const menu = await stage("prompt.menu", () => qwen4TurnMenu(this.endpoint, opts.qwen4Native.verbs, this.qwen4Menus,
+        opts.qwen4Native.leanSchema, opts.qwen4Native.focusJs, Boolean(opts.qwen4Native.append), opts.qwen4Native.fileMode));
       requestOptions.qwen4Native = { ...opts.qwen4Native, menu };
     }
     const request = stage("prompt.serialize", () => this.buildRequest(prompt, requestOptions));
@@ -960,9 +961,10 @@ export class ModelClient {
       const thinking = thinkMode !== 'off';
       url = `${this.endpoint}/v1/chat/completions`;
       const conversation = qwen4ToolConversation(prompt, verbs, opts.qwen4Native.history,
-        opts.qwen4Native.menu, opts.qwen4Native.sharedMenu);
+        opts.qwen4Native.menu, opts.qwen4Native.sharedMenu, opts.qwen4Native.fileMode);
       qwen4Prefix = conversation.prefix;
-      body = { messages: conversation.messages, tools: qwen4Tools(verbs, opts.qwen4Native.leanSchema, opts.qwen4Native.focusJs, Boolean(opts.qwen4Native.append)),
+      body = { messages: conversation.messages, tools: qwen4Tools(verbs, opts.qwen4Native.leanSchema,
+        opts.qwen4Native.focusJs, Boolean(opts.qwen4Native.append), opts.qwen4Native.fileMode),
         // Free text can only become an action when the adapter can end the turn with it.
         tool_choice: verbs.length && !verbs.includes('done') && !verbs.includes('respond') ? 'required' : 'auto',
         parallel_tool_calls: false, temperature, top_p: this.topP, top_k: this.topK,
@@ -1056,14 +1058,13 @@ export class ModelClient {
       if (this.profile.preservedTokens) body.preserved_tokens = this.profile.preservedTokens;
       if (opts.grammar) body.grammar = this.profile.formatGrammar?.(opts.grammar) ?? opts.grammar;
       if (seed !== undefined) body.seed = seed;
-      // Streaming is OPT-IN via onProgress: the interactive surface streams so a minutes-long
-      // generation can say what it's producing as it goes. Eval/benchmark paths (no onProgress)
-      // stay non-streaming and byte-identical to before.
-      if (onProgress) body.stream = true;
+      // A progress observer or a private worker can opt into streaming.
+      // The latter needs prompt cancellation without displaying any tokens.
+      if (onProgress || opts.streamToStop) body.stream = true;
       // The chat transport only ever takes over once the gate has PROVED the
       // server re-renders these messages byte-for-byte; until then, and forever
       // after a failure, this is the ordinary /completion path.
-      if (this.chatTransport && this.chatTransportReady === true) {
+      if (!opts.streamToStop && this.chatTransport && this.chatTransportReady === true) {
         const decomposed = decomposeRenderedPrompt(prompt);
         if (decomposed) {
           body = buildChatBody({
@@ -1209,7 +1210,8 @@ export class ModelClient {
       }
       if (!request.qwen4Tools && (onProgress || request.stream)) {
         const streamed = await this._readStream(res, onProgress ?? (() => {}), requestStartedAt,
-          request.diffusionAction || request.diffusionValue ? { finishContent: request.diffusionValue ? completedDiffusionGemmaValue : completedDiffusionGemmaAction, signal: externalSignal } : {});
+          request.diffusionAction || request.diffusionValue ? { finishContent: request.diffusionValue ? completedDiffusionGemmaValue : completedDiffusionGemmaAction, signal: externalSignal }
+            : { requireEnd: opts.streamToStop });
         if (request.chatSession) streamed.result.content = normalizeCodexStructuredContent(
           streamed.result.content, request.actionSchema ?? JSON.parse(request.body).response_format?.json_schema?.schema);
         exchange.response = responseRecord(res, streamed.rawBody, streamed.result);
@@ -1283,7 +1285,7 @@ export class ModelClient {
   // Accumulate a llama.cpp SSE stream ("data: {json}\n\n" events; the final event carries
   // stop=true with tokens_predicted/timings). onProgress is throttled to ~2 calls/sec with the
   // content accumulated SO FAR, so the caller can show what is being generated as it grows.
-  async _readStream(res, onProgress, startedAt = nowMs(), { finishContent = null, signal } = {}) {
+  async _readStream(res, onProgress, startedAt = nowMs(), { finishContent = null, signal, requireEnd = false } = {}) {
     const decoder = new TextDecoder();
     let buffered = "";
     let raw = "";
@@ -1385,6 +1387,7 @@ export class ModelClient {
     if (chunks === 0) {
       try {
         const data = JSON.parse(raw);
+        if (requireEnd && !isStreamDone(data)) throw Error("Incomplete model stream.");
         return {
           rawBody: raw,
           result: {
@@ -1393,6 +1396,7 @@ export class ModelClient {
             stoppedEos: Boolean(data.stopped_eos),
             ...(data.stopping_word ? { stoppingWord: data.stopping_word } : {}),
             stoppedLimit: stoppedLimitOf(data),
+            ...(requireEnd && { truncated: Boolean(data.truncated) }),
             timings: serverTimings(data.timings) ?? measuredTimings({
               promptN: Number(data.usage?.prompt_tokens ?? data.tokens_evaluated ?? 0) || 0,
               genN: Number(data.usage?.completion_tokens ?? data.tokens_predicted ?? 0) || 0,
@@ -1406,6 +1410,7 @@ export class ModelClient {
         };
       } catch { /* fall through to the (empty) stream result */ }
     }
+    if (requireEnd && !final && !completedAction) throw Error("Incomplete model stream.");
     // Final report is UNTHROTTLED: the 500ms gate can swallow the closing
     // bytes between the last report and stream end, and a live-text consumer
     // would render a truncated answer (caught by the 2026-08-19 smoke).

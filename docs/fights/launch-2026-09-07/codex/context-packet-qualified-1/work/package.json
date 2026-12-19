@@ -42,8 +42,8 @@
     },
     {
       "path": "codex-astra.json",
-      "bytes": 42202,
-      "sha256": "7ddd58b8a408fbbbdb77a2347c5a8af87c4e06e57ac9d582ffd65bd228467276",
+      "bytes": 42164,
+      "sha256": "e8dd3a21eef8bd852785c54ce9953664f5f15d3abeef38e017af89b6e5983e54",
       "arm": "codex-astra",
       "wallMs": 102410,
       "outcome": "PASS",
@@ -80,8 +80,8 @@
     },
     {
       "path": "bantam-astra-terra.json",
-      "bytes": 124064,
-      "sha256": "9af8f48672e7643d0d7359398cd0c1338681b6cd0d027fb5a49f99075227fb3f",
+      "bytes": 124047,
+      "sha256": "6842f2d9f46bc9dec64d1ef9add5a45874372546cdb0b8274a69646d6d863cc2",
       "arm": "bantam-astra-terra",
       "wallMs": 228275,
       "outcome": "PASS",

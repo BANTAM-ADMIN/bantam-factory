@@ -40,8 +40,8 @@
     },
     {
       "path": "codex-astra.json",
-      "bytes": 64121,
-      "sha256": "a49d4533f4931992814453edf26ce82358e2465506814eb06b8b0b9477b14f58",
+      "bytes": 64083,
+      "sha256": "d85f9176a60818e48295a397833f5956d6870915cb3b33c5322342bd0b52f933",
       "arm": "codex-astra",
       "wallMs": 139496,
       "outcome": "PASS",

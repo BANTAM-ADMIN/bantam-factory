@@ -74,7 +74,7 @@ test("an 80-column terminal gets the card, not the fallback — long path and mo
   // the elision are what keep the card on the common case.
   const cols = 80;
   const budget = columnBudget(cols, 22) - 9;              // minus the 9-char key
-  const longDir = "~/Desktop/PROJECTAI/FABLESKILLS/some/very/deep/project/tree/BANTAM_LAUNCH";
+  const longDir = "~/Desktop/projects/lab/some/very/deep/project/tree/example-tools";
   const longModel = "Qwen3.8-27B-BANTAM-Finetune-Instruct-Q4_K_M-2026-08-25";
   const host = "localhost:8085";
   const model = elideMiddle(longModel, Math.max(12, budget - host.length - 2)) + "  " + host;
@@ -86,8 +86,8 @@ test("an 80-column terminal gets the card, not the fallback — long path and mo
   assert.ok(card, "must render on 80 columns");
   for (const r of rows(card)) assert.ok(visibleWidth(r) <= cols, `row wider than the terminal: ${visibleWidth(r)}`);
   const flat = strip(card);
-  assert.match(flat, /~\/Desktop\/…\/BANTAM_LAUNCH|~\/Desktop\/PROJECTAI\/…LAUNCH|…/, "path keeps both ends");
-  assert.match(flat, /BANTAM_LAUNCH/, "the tail of the path — the project name — survives");
+  assert.match(flat, /~\/Desktop\/[^…\n]*…[^\n]*example-tools/, "path keeps both ends");
+  assert.match(flat, /example-tools/, "the tail of the path — the project name — survives");
   assert.match(flat, /localhost:8085/, "the endpoint host survives elision");
 });
 

@@ -48,7 +48,7 @@ export function columnBudget(cols, birdW = 22, gap = GAP) {
 /**
  * Shorten a PLAIN string (no colour codes) to `max` visible columns by
  * replacing its middle with `…`, keeping head and tail — a path stays
- * recognisable at both ends (`~/Desktop/…/BANTAM_LAUNCH`).
+ * recognisable at both ends (`~/Desktop/…/example-tools`).
  */
 export function elideMiddle(s, max) {
   const str = String(s);

@@ -4,8 +4,8 @@
   "files": [
     {
       "path": "bantam-local-27b.json",
-      "bytes": 120402,
-      "sha256": "9dee8227f235dd6795e67220bd1ecc62ddbd415c7d471e9f31e7048cdcc5b094",
+      "bytes": 120302,
+      "sha256": "90a2ad911644feecd3ac535be86aeee96dfdce2dabda5f22ce0dbe2556e03abc",
       "arm": "bantam-local-27b",
       "wallMs": 264143,
       "outcome": "PASS",

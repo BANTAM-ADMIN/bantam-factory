@@ -70,8 +70,8 @@
     },
     {
       "path": "bantam-local-27b.json",
-      "bytes": 217795,
-      "sha256": "c29f2d15237fb5927c55d12d04dc1ffc3cdf81818d8f79c3ea8c6527a124dd6a",
+      "bytes": 217650,
+      "sha256": "11383e36f16d18b7b9f5962a6991292394141e3be1cf7cbf483ae0b0e5c3eddc",
       "arm": "bantam-local-27b",
       "wallMs": 432749,
       "outcome": "PASS",

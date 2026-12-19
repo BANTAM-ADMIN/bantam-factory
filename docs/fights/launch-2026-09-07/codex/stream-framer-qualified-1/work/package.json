@@ -4,8 +4,8 @@
   "files": [
     {
       "path": "codex-astra.json",
-      "bytes": 60809,
-      "sha256": "de4af37373f49c5f671fbddbf5827daccbe42de799d1e11b98e9190d23239b71",
+      "bytes": 60771,
+      "sha256": "18590fc948753786d6a035b07b2fb1b8447de31a12d4be3425533afaa64f4671",
       "arm": "codex-astra",
       "wallMs": 144096,
       "outcome": "PASS",

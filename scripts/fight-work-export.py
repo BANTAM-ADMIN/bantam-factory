@@ -105,17 +105,45 @@ class Extractor:
         self.replacements = [(str(directory / 'ws'), '/workspace'), (str(directory), '/recording')]
         self.replacements += [(str(repo / 'examples/fights' / manifest['kitId']), '/work-order')]
         self.replacements += [(str(repo), '/factory')]
+        # Tools looking for AGENTS.md may list the checkout's parents too.
+        # Keep their order and depth without exposing local project names.
+        self.ancestors = []
+        if repo.is_absolute() and repo.parts[1:2] in [('home',), ('Users',)]:
+            for depth, parent in enumerate(repo.parents, 1):
+                if len(parent.parts) <= 3:
+                    break
+                if len(parent.parts) == 4 and parent.name in {'Desktop', 'Documents', 'Downloads'}:
+                    break
+                pattern = re.compile(re.escape(str(parent)) + r'(?=[/\s"\'<>;:)]|$)')
+                self.ancestors.append((pattern, '/factory-parent-' + str(depth)))
 
     def clean(self, value):
         if isinstance(value, str):
+            # A test digest can also end the retained head partway through
+            # a stack frame. Do not guess the missing filename.
+            value, count = re.subn(
+                r'/(?:home|Users)/[^\s"\'<>]+(?=\r?\n\.\.\. (?:\(test output digest:|\[\d+ chars clipped\]))',
+                '/host-path', value)
+            self.normalized += count
+            # A clipped shell observation may resume in the middle of its
+            # workspace path. Recognize the full recording suffix only on
+            # the line immediately after the clipping marker.
+            value, count = re.subn(
+                r'(?m)^(\.\.\. \[\d+ chars clipped\] \.\.\.\r?\n)'
+                r'[^\r\n"\'<>:]*?/\.bantam/fight-cards/[^/\r\n]+/repeat-\d+/[a-z0-9-]+/[a-z0-9-]+/ws(?=[/\s"\'<>:]|$)',
+                r'\1/workspace', value)
+            self.normalized += count
             for old, new in sorted(self.replacements, key=lambda pair: -len(pair[0])):
                 self.normalized += value.count(old)
                 value = value.replace(old, new)
+            for pattern, alias in self.ancestors:
+                value, count = pattern.subn(alias, value)
+                self.normalized += count
             # Saved child workspaces may have moved into an archive after the
             # run. Their original host directory is still an execution detail.
             value, count = re.subn(r'/home/[^\s\"\'<>]*?/repeat-\d+/[a-z0-9-]+/[a-z0-9-]+/ws(?=[/\s\"\'<>:]|$)', '/workspace', value)
             self.normalized += count
-            value, count = re.subn(r'/home/[^/\s\"\'<>]+', '/home/runner', value)
+            value, count = re.subn(r'/(?:home|Users)/[^/\s\"\'<>]+', '/home/runner', value)
             self.normalized += count
             value, count = re.subn(r'/(?:tmp|home)/[^\s\"\'<>]*?/examples/fights/' + re.escape(self.manifest['kitId']), '/work-order', value)
             self.normalized += count

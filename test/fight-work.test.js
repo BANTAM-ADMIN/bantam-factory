@@ -164,6 +164,40 @@ with tempfile.TemporaryDirectory() as temp:
   assert.match(execFileSync('python3',['-c',script],{cwd:path.resolve(import.meta.dirname,'..'),encoding:'utf8'}),/Pi native records verified/);
 });
 
+test('publication rejects local paths in recorded actions without printing them', () => {
+  for (const fragment of ['/home/sample/output','/Users/sample/output','/home/runner/Desktop/group',
+    'directory/.bantam/fight-cards/demo/repeat-1/sample/local-arm/ws']) {
+    const record=fixture();
+    record.actions[0].output='test failed at '+fragment;
+    assert.throws(()=>validateFightWork(record,row,'context-packet'),
+      {message:'Normalize local paths before publishing recorded work'});
+  }
+});
+
+test('export hides repository parents and clipped workspace paths without dropping the recorded result', () => {
+  const script=String.raw`
+import importlib.util,pathlib
+spec=importlib.util.spec_from_file_location('work',pathlib.Path('scripts/fight-work-export.py'))
+m=importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+for root in ['home','Users']:
+ repo=pathlib.Path('/')/root/'sample'/'Desktop'/'projects'/'team'/'factory'
+ e=m.Extractor(repo/'recordings'/'first',{}, {'kitId':'demo'}, b'{}',repo)
+ command=f'cat {repo.parent.parent}/AGENTS.md {repo.parent}/AGENTS.md {repo}/AGENTS.md'
+ assert e.clean(command)=='cat /factory-parent-2/AGENTS.md /factory-parent-1/AGENTS.md /factory/AGENTS.md'
+ assert e.clean(str(repo.parent.parent) + '-other') == '/home/runner/Desktop/projects-other'
+ marker='checking\n... [421 chars clipped] ...\n'
+ fragment='ple/Desktop/projects/team/factory/.bantam/fight-cards/demo/repeat-1/sample/local-arm/ws'
+ rest='/file.js:7\nsandbox: docker\nexit 1\n'
+ assert e.clean(marker+fragment+rest)==marker+'/workspace'+rest
+ digest='\n... (test output digest: preserved tail, clipped 47 chars total)\nexit 1'
+ assert e.clean('at file://'+str(repo.parent)[:25]+digest)=='at file:///host-path'+digest
+ unrelated=marker+'assertion failed in example/repeat-1/sample/local-arm/ws'+rest
+ assert e.clean(unrelated)==unrelated
+`;
+  execFileSync('python3',['-B','-c',script],{cwd:path.resolve(import.meta.dirname,'..')});
+});
+
 test('every published launch and reference contender has its complete reviewed work package', () => {
   const root=path.resolve(import.meta.dirname,'../docs/fights/launch-2026-09-07');
   const prefixes=LAUNCH_CARDS.flatMap(card=>[card,'references/'+card]);

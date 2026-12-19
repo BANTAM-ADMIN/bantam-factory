@@ -59,7 +59,7 @@
     {
       "name": "exec",
       "category": "command",
-      "request": "text(await tools.exec_command({cmd:\"for p in /AGENTS.md /home/runner /home/runner/AGENTS.md /home/runner/Desktop/AGENTS.md /home/runner/Desktop/PROJECTAI/AGENTS.md /home/runner/Desktop/PROJECTAI/FABLESKILLS/AGENTS.md /factory/AGENTS.md /factory/.bantam/AGENTS.md /factory/.bantam/benchmarks/AGENTS.md /factory/.bantam/benchmarks/codex-cloud-efficiency-20260909/AGENTS.md AGENTS.md test/AGENTS.md; do if [ -f \\\"$p\\\" ]; then cat \\\"$p\\\"; fi; done; git status --short\",\"max_output_tokens\":3000}));\n",
+      "request": "text(await tools.exec_command({cmd:\"for p in /AGENTS.md /home/runner /home/runner/AGENTS.md /home/runner/Desktop/AGENTS.md /factory-parent-2/AGENTS.md /factory-parent-1/AGENTS.md /factory/AGENTS.md /factory/.bantam/AGENTS.md /factory/.bantam/benchmarks/AGENTS.md /factory/.bantam/benchmarks/codex-cloud-efficiency-20260909/AGENTS.md AGENTS.md test/AGENTS.md; do if [ -f \\\"$p\\\" ]; then cat \\\"$p\\\"; fi; done; git status --short\",\"max_output_tokens\":3000}));\n",
       "output": [
         {
           "type": "input_text",

@@ -16,15 +16,16 @@
 # for BANTAM's grammar-constrained action loop. See
 # bench/model-serving-bench-2026-09-11.md.
 #
+#   export QWEN_REPO="$HOME/path/to/serving-project"
 #   ./start-vllm-dflash2.sh              # up + wait for health
-#   QWEN_REPO=... PORT=18020 ./start-vllm-dflash2.sh
+#   PORT=18020 ./start-vllm-dflash2.sh
 #   WAIT_SECS=900 ./start-vllm-dflash2.sh
 #
 # Stop it again with the printed command (or `docker compose --profile single stop`).
 
 set -euo pipefail
 
-REPO="${QWEN_REPO:-/home/deveraux/Desktop/nai/novelai-api/models/q38FAST/qwen38-27b-rtx3090}"
+REPO="${QWEN_REPO:?Set QWEN_REPO to the serving project containing docker-compose.yml and .env}"
 PORT="${PORT:-18020}"
 WAIT_SECS="${WAIT_SECS:-900}"
 CONTAINER="qwen38-27b-rtx3090-single-1"

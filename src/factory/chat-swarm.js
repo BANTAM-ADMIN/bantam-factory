@@ -10,6 +10,7 @@ import { splitShellWords } from "../shell-lex.js";
 import { agentAdmission } from "./swarm-schedule.js";
 import { localSwarmStatus } from "./swarm-cell.js";
 import { loopbackEndpoint } from "./worker-onboarding.js";
+import { createSlotSharing } from "./shared-prefix.js";
 
 const operations = new Set(["status", "demo", "start", "plan", "run", "pair", "reconcile", "studio", "watch", "workflow", "floor"]);
 
@@ -44,6 +45,7 @@ export function swarmChatHelp() {
     "  Bantam can split it across local workers and give you one answer.",
     "",
     "  :swarm status   See the worker pool and last round",
+    "  Optional shared reads use BANTAM_SWARM_SHARE_DIR and --slot-save-path.",
     "  :swarm 4        Limit the team to four workers (2–8, or auto)",
     "  :swarm demo     Watch eight files get built and tested",
     "  :swarm workflow Show the last Factory build in this chat",
@@ -60,7 +62,7 @@ export function waveProgress({ workers, phase }) {
     + (failed ? " · " + failed + " failed" : "") + (phase === "stopped" ? " · stopped" : "");
 }
 
-export function waveDetails({ workers, phase, usage, elapsedMs }, columns = 80) {
+export function waveDetails({ workers, phase, usage, elapsedMs, sharing }, columns = 80) {
   const width = Math.max(24, Math.min(120, columns - 1));
   const lines = [];
   // Wrap between assignments. Never print a task or report on the status line.
@@ -81,6 +83,12 @@ export function waveDetails({ workers, phase, usage, elapsedMs }, columns = 80) 
     const measured = usage.inputTokens && usage.cacheHitTokens + usage.cacheMissTokens === usage.inputTokens;
     const rates = [measured && rate(usage.cacheMissTokens) + " fresh t/s", usage.outputTokens && rate(usage.outputTokens) + " out t/s"];
     row([(elapsedMs / 1000).toFixed(1) + "s", ...rates].filter(Boolean));
+  }
+  if (phase === "review" && sharing) {
+    const s = sharing;
+    row([s.groups ? "Shared " + s.prefixTokens + " prefix tokens" : "Ordinary prompt cache",
+      s.copies && s.copies + (s.copies === 1 ? " copy" : " copies"), s.groups && s.confirmed + "/" + (s.groups + s.copies) + " confirmed",
+      s.warm && s.warm + " warm", s.setupMs && s.setupMs + "ms setup", s.disabled].filter(Boolean));
   }
   return lines.join("\n");
 }
@@ -145,6 +153,7 @@ function smallRelatedEdit(request) {
 export function chatSwarmTools({
   info, workspace, request, signal, workerLimit = null, onProgress = () => {}, onUsage = () => {},
   makeModel = workerClient, runWorker = runAgent, onWorker = () => {},
+  shareDirectory = process.env.BANTAM_SWARM_SHARE_DIR, prefixHints = new Map(),
 }) {
   if (workerLimit !== null && (!Number.isSafeInteger(workerLimit) || workerLimit < 2 || workerLimit > 8))
     throw Error("Choose 2–8 workers or auto.");
@@ -157,14 +166,18 @@ export function chatSwarmTools({
   const width = Math.min(8, info.slots, workerLimit ?? 8);
   const menus = new Map();
   let wave = 0;
-  async function parallel(tasks, run) {
+  async function parallel(tasks, run, { shareFiles = false, validate } = {}) {
     wave++;
     const start = performance.now();
+    const session = shareFiles && makeModel === workerClient && shareDirectory && createSlotSharing({
+      endpoint: info.endpoint, directory: shareDirectory, signal, contextTokens: info.minTokens, hints: prefixHints,
+    });
+    const sharing = session && !session.stats.disabled ? session : null;
     const admit = agentAdmission(width, signal);
     const states = tasks.map((t, i) => ({ label: labelFor(t.label, i), state: "queued" }));
     let usage = emptyModelUsage();
     const progress = phase => onProgress({ phase, wave, width: Math.min(tasks.length, width), workers: states.map(s => ({ ...s })),
-      elapsedMs: Math.round(performance.now() - start), usage });
+      elapsedMs: Math.round(performance.now() - start), usage, ...(session && { sharing: { ...session.stats } }) });
     progress("dispatch");
     const replies = await Promise.allSettled(tasks.map((item, i) => admit(async () => {
       const state = states[i];
@@ -172,7 +185,7 @@ export function chatSwarmTools({
       progress("work");
       const worker = makeModel(info, menus);
       try {
-        const value = await run(worker, item, state, progress);
+        const value = await run(worker, item, { state, progress, sharing });
         state.state = "ready";
         progress("work");
         return value;
@@ -185,10 +198,16 @@ export function chatSwarmTools({
       progress("work");
       throw error;
     })));
+    if (sharing) usage = addModelUsage(usage, sharing.usage);
     onUsage(usage);
+    const rows = replies.map((r, i) => ({ ...states[i], ...r.value }));
+    if (sharing && validate && !signal?.aborted) {
+      validate(rows);
+      rows.forEach((row, i) => { states[i].state = row.state; });
+    }
     progress(signal?.aborted ? "stopped" : "review");
     signal?.throwIfAborted();
-    return replies.map((r, i) => ({ ...states[i], ...r.value }));
+    return rows;
   }
   return {
     ...common,
@@ -202,7 +221,7 @@ export function chatSwarmTools({
         return "Duplicate assignments. Give each worker a distinct task.";
       if (workerLimit !== null) tasks = assignWorkers(tasks, width);
       const limit = Math.min(3500, Math.floor(10000 / tasks.length));
-      const reports = await parallel(tasks, async (worker, { task }, state, progress) => {
+      const reports = await parallel(tasks, async (worker, { task }, { state, progress }) => {
         const result = await runWorker({
           workspace, model: worker, modelSlotCapacity: info.slots, pinModelSlot: true,
           task: [

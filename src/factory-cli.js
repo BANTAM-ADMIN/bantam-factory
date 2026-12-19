@@ -440,6 +440,7 @@ export async function runFactoryCommand(argv, {
     try {
       const result = await runWithSwarmScreen(screen, onProgress => runFactorySwarm({
         onProgress,
+        shareDirectory: env.BANTAM_SWARM_SHARE_DIR,
         file: path.resolve(cwd, args._[3]), root, signal,
         agentLoop: args["agent-loop"] === true,
         agentMode, measure: args.measure, reuseCheck: args["reuse-check"], batchPublicChecks: args["batch-public-checks"], compactHistory: args["compact-history"], interleaveChecks: args["interleave-checks"],
@@ -1303,6 +1304,8 @@ Use --no-tui for text. Pipes and --json always keep their plain output.
 Start uses a running local Qwen4 worker and Docker. Generated checks alone give
 a preview. Supply --checks-dir DIR or --acceptance-test FILE for release.
 --endpoint URL defaults to http://127.0.0.1:8080. --slots N caps concurrency.
+For optional shared reading in file chat and structured runs, see
+BANTAM_SWARM_SHARE_DIR in docs/FACTORY-SWARMS.md.
 Use --job-id ID to name a run. Use --factory-home DIR to share its records.
 Run bantamfactory swarm COMMAND --help for that command's options.`;
 }

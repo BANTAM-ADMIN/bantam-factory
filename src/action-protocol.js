@@ -334,12 +334,13 @@ export const ACTION_DEFINITIONS = deepFreeze([
       minItems: 2, maxItems: 16,
       grammarRule: "swarm-files", itemGrammarRule: "swarm-file", inlineGrammar: true,
     }),
+    string("reference", { optional: true }),
     string("focus", { optional: true }),
   ], {
     example: { a: "parallel_files", mode: "draft", files: [
       { p: "src/a.js", reference: "test/a.test.js" }, { p: "src/b.js" },
     ] },
-    help: " Dispatch 2–16 independent paths in one call. mode=draft for bug fixes, edits or new files (proposals only). mode=review for read-only questions. Optional reference is a related file or matching test directory. Each worker sees the user's request.",
+    help: " Dispatch 2–16 independent paths in one call. mode=draft for fixes, edits or new files (proposals only). mode=review for questions. Set reference once for a shared check file or matching test directory, or override per path. Each worker sees the request.",
   }, { feature: SWARM_FILES_FEATURE }),
   define("apply_drafts", [string("ids")], {
     example: { a: "apply_drafts", ids: "1,2" },

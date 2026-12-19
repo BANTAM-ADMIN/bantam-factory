@@ -14,7 +14,9 @@ import { parseTestFailures } from "../logic/test-focus.js";
 import { FactoryStore } from "./store.js";
 import { runFactoryVerifier } from "./coding-cell.js";
 import { runSwarmAgentOwner } from "./swarm-agent-owner.js";
-import { measuredWorkflow, inOwner, stage as timed, saveWorkflow } from "../workflow-profile.js";
+import { measuredWorkflow, inOwner, stage as timed, saveWorkflow, recordNativeRequest } from "../workflow-profile.js";
+import { acquireModelLock } from "../model-lock.js";
+import { createSlotSharing } from "./shared-prefix.js";
 import { WorkspaceStore } from "../workspace-store.js";
 import { attachFollowUps, canGroupPublic } from "./swarm-followups.js";
 import { planGroups } from "./swarm-plan-groups.js";
@@ -322,8 +324,8 @@ export async function localSwarmWorker(endpoint, signal) {
       if (!Array.isArray(result.tokens)) throw Error("Local server returned no token count");
       return result.tokens.length;
     },
-    async generate({ messages, maxTokens, thinking, seed, signal, responseSchema, timeoutMs }) {
-      const response = await withGpuRead(() => requestJson(base + "/v1/chat/completions", signal, {
+    async generate({ messages, maxTokens, thinking, seed, signal, responseSchema, timeoutMs, sharing, sharedText }) {
+      const body = {
         model,
         messages,
         max_tokens: maxTokens,
@@ -348,7 +350,26 @@ export async function localSwarmWorker(endpoint, signal) {
             },
           },
         },
-      }, timeoutMs), signal);
+      };
+      const lease = sharing && await timed("model.leaseWait", () =>
+        acquireModelLock({ endpoint: base, slots, signal, preferHighSlots: true, pollMs: 25 }));
+      let response;
+      try {
+        response = await withGpuRead(async () => {
+          if (lease) Object.assign(body, { id_slot: lease.slot, cache_prompt: true });
+          const ticket = lease && await sharing.before(sharedText, body);
+          if (ticket?.cold) body.cache_prompt = false;
+          const reply = await timed("model.generate", () =>
+            requestJson(base + "/v1/chat/completions", signal, body, timeoutMs));
+          const hit = reply.usage?.prompt_tokens_details?.cached_tokens ?? reply.timings?.cache_n;
+          if (!reply.truncated) ticket?.observe?.(hit);
+          // Measure the same writer request in both arms of a comparison.
+          recordNativeRequest({ result: { usage: { inputTokens: reply.usage?.prompt_tokens },
+            tokens: reply.usage?.completion_tokens, timings: reply.timings, qwen4ReportedCacheHitTokens: hit,
+            stoppedLimit: reply.choices?.[0]?.finish_reason === "length", truncated: reply.truncated } });
+          return reply;
+        }, signal);
+      } finally { lease?.release(); }
       const choice = response.choices?.[0];
       return {
         finish: choice?.finish_reason ?? null,
@@ -734,9 +755,16 @@ function publicAssertionFocus(detail, check, file) {
   return notes.join("\n\n");
 }
 
-function promptFor(m, byId, feedback, peerSummary, responseIssue) {
+function publicContract(m) {
+  return m.requirements ? "Original public requirements (implement the parts owned by this file):\n" + m.requirements : "";
+}
+
+function promptFor(m, byId, feedback, peerSummary, responseIssue, contractFirst = false) {
   const parts = ["Assigned file: " + m.id + ".mjs", m.brief];
-  if (m.requirements) parts.push("Original public requirements (implement the parts owned by this file):\n" + m.requirements);
+  if (m.requirements) {
+    if (contractFirst) parts.unshift(publicContract(m));
+    else parts.push(publicContract(m));
+  }
   if (m.publicReview !== undefined) parts.push("Public product review supplied by the operator:\n" + m.publicReview,
     "Shared product direction from the coordinator:\n" + m.sharedDirection);
   if (m.ownerReview !== undefined) parts.push("Owner feedback for " + m.id + ".mjs:\n" + m.ownerReview);
@@ -933,6 +961,7 @@ async function runSwarm({
   interleaveChecks = false,
   dispatchPolicy = null,
   maxTurns = 18,
+  shareDirectory,
   runAgentOwner = runSwarmAgentOwner,
   onRoute,
   onProgress,
@@ -993,6 +1022,12 @@ async function runSwarm({
   if (reviewEdits && !client.supportsRepairEdits) throw Error("--review-edits requires a worker that supports exact text edits");
   if (agentLoop && !MODEL_PROFILES.qwen4.match(client.model)) throw Error("--agent-loop requires a local Qwen4 worker with native tools");
   const width = Math.min(slots ?? client.slots, client.slots, plan.modules.length);
+  // Never widen an owner's scoped brief to make a group. The planner,
+  // tool-using owners and injected workers retain their own scheduling.
+  const shareSession = !agentLoop && !worker && width > 1 && shareDirectory && createSlotSharing({
+    directory: shareDirectory, endpoint, signal, contextTokens: client.contextTokens,
+  });
+  const sharing = shareSession && !shareSession.stats.disabled ? shareSession : null;
   if (inFlight !== undefined && inFlight < width) throw Error("--in-flight must be at least the active slot count");
   const outstanding = Math.min(inFlight ?? width, plan.modules.length);
   // Short fresh assignments can stage the next workspace during inference.
@@ -1051,6 +1086,7 @@ async function runSwarm({
     ...(inFlight !== undefined && { inFlight: outstanding }),
     status: "running",
     generatedCalls: 0,
+    ...(shareSession && { sharing: shareSession.stats }),
     reused: [],
     owners: {},
     candidate: null,
@@ -1236,7 +1272,12 @@ async function runSwarm({
         } else if (!usedCache) {
           const limit =
             !patchTurn && responseIssue === "output-limit" ? Math.min(65536, Math.max(2200, 2 * maxTokens)) : maxTokens;
-          const messages = promptFor(m, byId, feedback, suppliedPeers, patchTurn ? null : responseIssue);
+          // A labeled owner line and everything after it remain private.
+          // Identical earlier public requirements can be evaluated once.
+          const contract = sharing ? publicContract(m) : "";
+          const label = contract.indexOf("\n" + m.id + ".mjs");
+          const sharedText = label < 0 ? contract : contract.slice(0, label);
+          const messages = promptFor(m, byId, feedback, suppliedPeers, patchTurn ? null : responseIssue, Boolean(sharing));
           const editing = reviewEditTurn || patchTurn;
           if (editing) {
             messages[0] = { role: "system", content: reviewEditTurn
@@ -1255,7 +1296,8 @@ async function runSwarm({
           result.generatedCalls++;
           Object.assign(record, options);
           externalOperation = true;
-          const reply = await timed("model.request", () => client.generate({ ...options, signal }));
+          const reply = await timed("model.request", () => client.generate({ ...options, signal,
+            ...(sharing && { sharing, sharedText }) }));
           externalOperation = false;
           Object.assign(record, reply);
           const decoded = editing ? applyRepairEdits(feedback.source, reply) : decode(reply);

@@ -513,10 +513,25 @@ export class ModelClient {
     // A held-open chat session can vanish server-side (409 session_unavailable);
     // the retry must then carry the full transcript on a new id, not the delta.
     if (this.chatSessions) request.rebuild = () => this.buildRequest(prompt, requestOptions);
+    // File specialists may share a prefill only while holding their own
+    // local turn lease. Never put the hook or its data on the wire.
+    const prepare = this.#turnLeases.getStore() && opts.prepareSlot && (async (request, rendered) => {
+      const body = JSON.parse(request.body);
+      const ticket = await opts.prepareSlot(body, rendered);
+      if (ticket?.cold) {
+        body.cache_prompt = false;
+        request.body = JSON.stringify(body);
+        request.bodySha256 = sha256(request.body);
+        request.cachePrompt = false;
+      }
+      return ticket?.observe;
+    });
     if (!request.qwen4Tools) {
       if (this.#serverSlot.getStore() === undefined || !this.profile.nativeTools || this.apiMode || this.codex)
         return this._executeRequest(request, requestOptions);
+      const observe = prepare && await prepare(request);
       const result = await stage("model.request", () => this._executeRequest(request, requestOptions));
+      if (!result.truncated) observe?.(result.timings?.cache_n);
       recordNativeRequest({ result, kind: "review", tools: 0 });
       return result;
     }
@@ -526,7 +541,8 @@ export class ModelClient {
       // optional historical function menus first. Never truncate input.
       const fitRemaining = options.qwen4Native.fitRemaining === true
         && options.qwen4Native.thinkMode === "off" && !options.qwen4Native.history?.size;
-      const rendered = await stage("prompt.preflight", () => this._checkQwen4Context(candidate, options.signal, fitRemaining));
+      const rendered = await stage("prompt.preflight", () =>
+        this._checkQwen4Context(candidate, options.signal, fitRemaining, Boolean(prepare)));
       if (rendered?.reducedFrom) {
         options = { ...options, nPredict: rendered.outputTokens };
         // max_tokens is not part of the server's template/tokenize input.
@@ -535,7 +551,9 @@ export class ModelClient {
         recordWorkflowEvent({ type: "factory_reply_fit", inputTokens: rendered.inputTokens,
           outputTokens: rendered.outputTokens, originalBudget: rendered.reducedFrom });
       }
+      const observe = prepare && rendered && await prepare(candidate, rendered);
       const result = await stage("model.request", () => this._executeRequest(candidate, options));
+      if (!result.truncated) observe?.(result.qwen4ReportedCacheHitTokens);
       let commonPrefixTokens = null;
       const { prefixState, onPrefix } = options.qwen4Native;
       if (prefixState && onPrefix) {
@@ -639,7 +657,7 @@ export class ModelClient {
     this.lastContextBudget = null;
   }
 
-  async _checkQwen4Context(request, signal, fitRemaining = false) {
+  async _checkQwen4Context(request, signal, fitRemaining = false, includePrompt = false) {
     const window = this.contextWindowTokens;
     if (!window || this._qwen4ContextUnsupported === this.endpoint) return;
     const { messages, tools, tool_choice, parallel_tool_calls, chat_template_kwargs, reasoning_effort, max_tokens: outputTokens } = JSON.parse(request.body);
@@ -664,16 +682,17 @@ export class ModelClient {
     if (tokenized === null) return;
     const inputTokens = tokenized.count ?? tokenized.tokens?.length;
     if (!Number.isSafeInteger(inputTokens) || inputTokens < 0) throw Error("Qwen4 context preflight returned no token count");
+    const input = { inputTokens, tokens: Array.isArray(tokenized.tokens) ? tokenized.tokens : null,
+      ...(includePrompt && { prompt: rendered.prompt }) };
     if (inputTokens + outputTokens + 256 > window) {
       const available = window - inputTokens - 256;
       if (fitRemaining && Number.isSafeInteger(outputTokens) && Number.isSafeInteger(available) && available >= 384)
-        return { inputTokens, outputTokens: available, reducedFrom: outputTokens,
-          tokens: Array.isArray(tokenized.tokens) ? tokenized.tokens : null };
+        return { ...input, outputTokens: available, reducedFrom: outputTokens };
       const error = new Error(`Qwen4 context overflow: ${inputTokens} input + ${outputTokens} reply + 256 margin exceeds ${window}`);
       Object.assign(error, { code: "context_overflow", inputTokens, outputTokens, contextTokens: window });
       throw error;
     }
-    return { inputTokens, outputTokens, tokens: Array.isArray(tokenized.tokens) ? tokenized.tokens : null };
+    return { ...input, outputTokens };
   }
 
   async _inspectDiffusionRequest(request, signal) {

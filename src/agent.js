@@ -809,6 +809,7 @@ async function runAgentCore({
   jevDecide = null,
   swarmDispatch = null,
   swarmFiles = null,
+  swarmQueueFirst = false,
   fastSwarm = false,
   reaMcp = null,
   commonplaceTool = null,
@@ -981,7 +982,8 @@ async function runAgentCore({
   const editConfirmations = process.env.BANTAM_EDIT_CONFIRMATION !== "0";
   const fileTeam = swarmDispatch && swarmFiles && !advisoryMode &&
     !["read_file", "delegate", "parallel_files"].some(a => callerExcludedActions.includes(a)) ? swarmFiles : null;
-  const allowDrafts = Boolean(fileTeam && writeBatch &&
+  const swarmQuestion = interactive && swarmDispatch && currentRequest && classifyTaskIntent(currentRequest) === "advisory";
+  const allowDrafts = Boolean(fileTeam && !swarmQuestion && writeBatch &&
     !["apply_drafts", "write_batch", "write_file", "replace"].some(a => callerExcludedActions.includes(a)));
   const baseActionFeatures = [
     ...(editConfirmations ? [EDIT_CONFIRMATION_FEATURE] : []),
@@ -1010,7 +1012,6 @@ async function runAgentCore({
   // the build-first guard below pushes the model to start writing instead of describing.
   // Chat's task includes old requests and proposed next steps. An old "build"
   // must never force a write when the user just asked a follow-up question.
-  const swarmQuestion = interactive && swarmDispatch && currentRequest && classifyTaskIntent(currentRequest) === "advisory";
   const buildRequest = interactive && !advisoryMode && !swarmQuestion
     && /\b(build|create|implement|rebuild|remake|recreate|scaffold|port|generate|make)\b/i.test(String(currentRequest))
     && !/^\s*(what|why|how|is|are|should|could|can|do|does|where|when|which|who)\b/i.test(String(currentRequest).trim());
@@ -3874,6 +3875,12 @@ async function runAgentCore({
         && !metrics.invalid && !pendingExternalChanges.size && legalTurnVerbs.includes("replace")
         && additions.get(turns.at(-1));
       if (append) onEvent({ type: "factory_append_offered", generation: workspaceEditGeneration });
+      // With several named assignments, start with dispatch, a context
+      // read or an answer. The next turn and any retry have the full menu.
+      const queueFirst = fileTeam && fastSwarm && swarmQueueFirst && !turns.length && !attempt
+        && !pendingWrite && !pendingConfirmation && !currentFailure && !verificationWorkflow
+        && !pendingExternalChanges.size && legalTurnVerbs.includes("parallel_files")
+        && legalTurnVerbs.includes("read_file");
       // Focus only the first decision after a fresh set of proposals. The
       // lead may accept a subset or decline and investigate with all tools.
       // The full legal edit mask still applies to the expanded transaction.
@@ -3899,7 +3906,9 @@ async function runAgentCore({
           ...(nativeActions && !pendingWrite ? { qwen4Native: {
             focusJs,
             ...(append && { append }),
+            ...(queueFirst && { fileMode: allowDrafts && legalTurnVerbs.includes("write_batch") ? "draft" : "review" }),
             verbs: reviewDrafts ? ["apply_drafts"]
+              : queueFirst ? ["parallel_files", "read_file", "respond"].filter(v => legalTurnVerbs.includes(v))
               : focusJs ? ["shell"] : append ? ["replace"] : selectNativeTools(legalTurnVerbs, { mode: factoryAgentMode, freshFile: factoryFreshFile,
               pendingConfirmation, stagedWrite,
               preloadedCheck: Boolean(supportingContext), followUp: isSupervisorFeedback(turns.at(-1)),

@@ -4,9 +4,48 @@
 import test from "node:test";
 import assert from "node:assert";
 import http from "node:http";
+import { once } from "node:events";
 import { ModelClient } from "../src/model.js";
 
 const TEXT = 'thinking…\n{"a":"respond","text":"Line one\\nCafé ✓ done"}';
+
+test("private proposal streams require the server's final event even after a complete JSON action", async () => {
+  const model = new ModelClient({ endpoint: "http://127.0.0.1:12345", profile: "qwen4-native" });
+  const frame = "data: " + JSON.stringify({ content: '{"a":"respond","text":"finished"}' }) + "\n\n";
+  const read = text => model._readStream(new Response(text), () => {}, 0, { requireEnd: true });
+  await assert.rejects(read(frame), /Incomplete model stream/);
+  await assert.rejects(read('{"content":"{}","stop":false}'), /Incomplete model stream/);
+  const fallback = await read('{"content":"{}","stop":true,"truncated":true}');
+  assert.equal(fallback.result.truncated, true);
+  const complete = await read(frame + 'data: {"stop":true,"tokens_predicted":7}\n\n');
+  assert.equal(complete.result.tokens, 7);
+  assert.equal(JSON.parse(complete.result.content).text, "finished");
+});
+
+test("aborting a private worker request closes its HTTP stream before the server finishes", { timeout: 10000 }, async t => {
+  const server = http.createServer();
+  server.listen(0, "127.0.0.1");
+  t.after(() => { server.close(); server.closeAllConnections(); });
+  await once(server, "listening");
+  const model = new ModelClient({ endpoint: "http://127.0.0.1:" + server.address().port, timeoutMs: 8000 });
+  t.after(() => model.close());
+  const controller = new AbortController();
+  const incoming = once(server, "request");
+  const pending = assert.rejects(model.complete("draft", {
+    signal: controller.signal, streamToStop: true,
+  }), { code: "aborted" });
+  const [req, res] = await incoming;
+  let body = "";
+  for await (const chunk of req) body += chunk;
+  assert.equal(req.url, "/completion");
+  assert.equal(JSON.parse(body).stream, true);
+  const closed = once(res, "close");
+  res.writeHead(200, { "Content-Type": "text/event-stream" });
+  res.write('data: {"content":"partial","stop":false}\n\n');
+  controller.abort();
+  await Promise.all([pending, closed]);
+  assert.equal(res.writableEnded, false);
+});
 
 function stubServer() {
   return new Promise((resolve) => {

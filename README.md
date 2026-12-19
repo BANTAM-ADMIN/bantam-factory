@@ -57,6 +57,11 @@ assignments to workers who read files and draft changes. The lead edits your
 workspace, runs checks and gives one answer. Use `:swarm status` to see
 elapsed time, busy slots and tokens per second. `:swarm off` keeps your history.
 
+For independent files, name the targets together and mention their test
+directory. Each worker can read the matching test before proposing a change.
+Use `:swarm 4` to cap the team at four or `:swarm auto` to allow up to eight.
+Short, related edits can stay with the lead.
+
 To watch eight owners build a separate example with Docker, type `:swarm demo`.
 Use `:swarm workflow` to inspect the result. [Chat, speed and release checks](docs/FACTORY-SWARMS.md)
 

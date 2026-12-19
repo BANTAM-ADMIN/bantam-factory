@@ -36,8 +36,14 @@ async function worker(t, complete) {
     if (complete && req.url === "/completion") {
       let body = "";
       for await (const chunk of req) body += chunk;
-      const reply = await complete(JSON.parse(body));
-      res.end(JSON.stringify({ content: reply.content, stopped_eos: true, tokens_evaluated: 120, tokens_predicted: 30 }));
+      const request = JSON.parse(body);
+      const reply = await complete(request);
+      const usage = { stop: true, stopped_eos: true, tokens_evaluated: 120, tokens_predicted: 30 };
+      if (request.stream) {
+        res.setHeader("content-type", "text/event-stream");
+        res.write("data: " + JSON.stringify({ content: reply.content }) + "\n\n");
+        res.end("data: " + JSON.stringify(usage) + "\n\n");
+      } else res.end(JSON.stringify({ ...usage, content: reply.content }));
       return;
     }
     if (complete && req.url === "/v1/chat/completions") {
@@ -267,6 +273,8 @@ test("a chat lead selects exact parallel proposals and makes one checked edit", 
   const { endpoint } = await worker(t, async req => {
     if (req.grammar && !req.tools) {
       workers.push(req);
+      if (req.grammar.includes("replace"))
+        return { content: JSON.stringify({ a: "replace", p: "left.mjs", old: "count = 1", new: "count = 2" }) };
       return { content: JSON.stringify({ a: "write_file", p: "right.mjs", content: "export const count = 3;\n" }) };
     }
     const tools = req.tools.map(tool => tool.function.name);
@@ -279,8 +287,7 @@ test("a chat lead selects exact parallel proposals and makes one checked edit", 
       return call(tools.includes("done") ? "done" : "respond",
         tools.includes("done") ? { summary: "Applied two proposals." } : { text: "Applied two proposals." });
     }
-    workers.push(req);
-    return call("replace", { path: "left.mjs", old: "count = 1", new: "count = 2" });
+    throw Error("unexpected tool request");
   });
   const { stdout, stderr } = await runChat(cwd, endpoint, [
     [/type a request/i, ":swarm"],
@@ -288,6 +295,7 @@ test("a chat lead selects exact parallel proposals and makes one checked edit", 
     [/Applied two proposals/, "exit"],
   ]);
   assert.equal(workers.length, 2);
+  assert.ok(workers.every(r => r.stream && r.grammar));
   assert.equal(lead.length, 3, stdout.slice(-800));
   assert.ok(lead[0].tools.some(t => t.function.name === "write_batch"));
   assert.deepEqual(lead[1].tools.map(t => t.function.name), ["apply_drafts"]);
@@ -301,4 +309,53 @@ test("a chat lead selects exact parallel proposals and makes one checked edit", 
   assert.equal(fs.readFileSync(path.join(cwd, "left.mjs"), "utf8"), "export const count = 2;\n");
   assert.equal(fs.readFileSync(path.join(cwd, "right.mjs"), "utf8"), "export const count = 3;\n");
   assert.doesNotMatch(stdout + stderr, /invalid action|stale edit/i);
+});
+
+test("file routing leaves review read-only and restores the full menu after dispatch", { timeout: 20000 }, async t => {
+  const cwd = temp(t);
+  const files = ["a.js", "b.js", "c.js", "d.js"];
+  fs.mkdirSync(path.join(cwd, "checks"));
+  for (const f of files) {
+    fs.writeFileSync(path.join(cwd, f), "export const n = 2;\n");
+    fs.writeFileSync(path.join(cwd, "checks", f.replace(".js", ".test.js")), "// private example " + f);
+  }
+  const lead = [], workers = [];
+  const { endpoint } = await worker(t, async req => {
+    if (req.grammar) {
+      workers.push(req);
+      return { content: JSON.stringify({ a: "respond", text: "No issue found." }) };
+    }
+    lead.push(req);
+    if (lead.length === 1) return { tool_calls: [{ id: "review", type: "function", function: {
+      name: "parallel_files", arguments: JSON.stringify({ mode: "review", reference: "checks/", files: files.map(path => ({ path })) }),
+    } }] };
+    return { content: "Four reviews returned." };
+  });
+  const { stdout } = await runChat(cwd, endpoint, [
+    [/type a request/i, ":swarm"],
+    [/Swarm on/, "Review each of a.js, b.js, c.js and d.js. Are they consistent?"],
+    [/Four reviews returned/, "exit"],
+  ]);
+  assert.equal(workers.length, 4);
+  assert.ok(workers.every(r => r.stream && r.grammar.includes("respond") && !r.grammar.includes("replace")));
+  for (const f of files) {
+    const matches = workers.filter(r => r.prompt.includes("// private example " + f));
+    assert.equal(matches.length, 1);
+    assert.ok(matches[0].prompt.includes('"assignedPath":"' + f + '"'));
+    assert.equal(matches[0].prompt.split("// private example ").length, 2);
+  }
+  assert.doesNotMatch(stdout, /private example/);
+  const tools = i => lead[i].tools.map(t => t.function.name);
+  assert.equal(tools(0)[0], "parallel_files");
+  assert.ok(!tools(0).includes("shell") && tools(0).includes("read_file"));
+  const readHelp = i => lead[i].tools.find(t => t.function.name === "read_file").function.description;
+  assert.match(readHelp(0), /shared contract/);
+  assert.doesNotMatch(readHelp(1), /shared contract/);
+  assert.ok(tools(1).includes("inspect"));
+  assert.ok(tools(1).includes("delegate"));
+  assert.ok(!tools(1).includes("apply_drafts"));
+  const schema = lead[0].tools.find(t => t.function.name === "parallel_files").function.parameters;
+  assert.deepEqual(schema.properties.mode.enum, ["review"]);
+  assert.match(stdout, /2 workers.*4 assignments/);
+  for (const f of files) assert.equal(fs.readFileSync(path.join(cwd, f), "utf8"), "export const n = 2;\n");
 });

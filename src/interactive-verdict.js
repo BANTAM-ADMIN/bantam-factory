@@ -16,7 +16,11 @@ export function classifyInteractiveResult(result) {
   if (verification?.status === "unverified") {
     return verdict("verification_unverified", res, { externallyVerified: false });
   }
-  if (res.responded) return verdict("response", res, { externallyVerified });
+  if (res.responded) {
+    const warnings = (res.warnings ?? []).filter(w => w?.gate === "followup_check");
+    if (warnings.length) return verdict("warning", res, { externallyVerified, warnings });
+    return verdict("response", res, { externallyVerified });
+  }
   if (res.controllerStop?.kind === 'invalid-output') return verdict('invalid_output', res, { externallyVerified });
   if (!res.reachedDone) return verdict("paused", res, { externallyVerified });
 

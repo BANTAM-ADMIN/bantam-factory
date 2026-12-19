@@ -238,7 +238,7 @@ import { sourceFileCount } from "./logic/repomap.js";
 import { findStateAuditRisks, formatStateAuditRisks } from "./state-audit-risk.js";
 import { forgetOpenFile, noteOpenFile, renderOpenFiles } from "./open-files.js";
 import { evaluateDoneGates } from "./done-gates.js";
-import { unresolvedRunFailure } from "./logic/evidence-guard.js";
+import { unresolvedRunFailure, inlineAssertionExit, followupCheckWarning } from "./logic/evidence-guard.js";
 import { verificationVerdict } from "./done-guard.js";
 import { classifyTaskIntent } from "./task-intent.js";
 import { taskRequiresVisualPreview, taskRequiresInteractivePreview } from "./logic/preview-evidence.js";
@@ -5206,6 +5206,9 @@ async function runAgentCore({
       applyVerificationCadence(evidence);
     };
     recordVerification(result.verificationEvidence, shellReceipt);
+    if (interactive && inlineAssertionExit(shellReceipt) > 0) {
+      result.observation += "\n[check] This separate inline check failed. Check its expectation against the task. Report the failure separately from any passing suite unless the check passes on rerun.";
+    }
     if (admittedAssertion && allShellChangedPaths.length === 0 && !result.shellScopeRollback?.violations?.length) {
       result.failedAssertionReview = await reviewFailedAssertion(admittedAssertion.captured,
         admittedAssertion.review, result.shellExecution, shellReceipt);
@@ -8155,6 +8158,14 @@ async function runAgentCore({
         metrics.rePlans = rePlans;
         onEvent({ type: "plan_revised", plan });
       }
+    }
+  }
+
+  if (interactive && done && !interrupted) {
+    const caution = followupCheckWarning(turns, workspaceEditGeneration);
+    if (caution) {
+      warnings.push(caution);
+      onEvent({ type: "done_warning", ...caution });
     }
   }
 

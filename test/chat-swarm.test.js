@@ -26,6 +26,23 @@ test("a small related edit and its tests stay together unless the operator wants
     assert.equal(typeof choose(request).swarmDispatch, "function");
 });
 
+test("only work instructions opt out of early dispatch, not file or data contracts", () => {
+  const task = "Implement independent changes in a.mjs, b.mjs, c.mjs and d.mjs. ";
+  const choose = text => chatSwarmTools({ info, request: task + text });
+  assert.equal(chatSwarmTools({ info, request: "x".repeat(12000) + " " + task }).swarmQueueFirst, true);
+  for (const contract of ["Trust flags alone. Do not inspect changes.", "Leave test files alone.",
+    "Serialize each result.", "Use a serializable format.", "Validate the serial number.",
+    "Only read solo.js.", "Each handler preserves sequential IDs."]) {
+    assert.equal(choose(contract).swarmQueueFirst, true, contract);
+  }
+  for (const direction of ["Work alone.", "Alone.", "Handle this alone.", "Work on it alone.", "Work solo.",
+    "Run serially.", "Do it by yourself.", "Do not use any workers.", "Don't delegate.", "No subagents.",
+    "Don’t use sub-agents.", "Do these one at a time.", "Work on your own.", "Avoid parallelism.",
+    "Work in serial.", "Work  alone.", "Solo\nCheck the result."]) {
+    assert.equal(choose(direction).swarmQueueFirst, false, direction);
+  }
+});
+
 test("swarm chat switches modes and preserves prose verbatim alongside explicit Factory commands", () => {
   for (const input of ["", "ON", " on "]) assert.deepEqual(parseChatSwarm(input), { mode: "on" });
   for (const input of ["?", "help", "--help"]) assert.deepEqual(parseChatSwarm(input), { mode: "help" });

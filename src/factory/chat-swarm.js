@@ -128,8 +128,21 @@ function assignWorkers(tasks, limit) {
 }
 
 function namedFiles(request) {
-  if (typeof request !== "string" || request.length > 8000) return 0;
-  return new Set(request.match(/[\w./-]*[\w-]\.[a-z][a-z\d]{0,9}\b/gi)).size;
+  if (typeof request !== "string") return 0;
+  // Anchor at a path boundary so long unbroken inputs are scanned once.
+  return new Set(request.match(/(?<![\w./-])[\w./-]*[\w-]\.[a-z][a-z\d]{0,9}\b/gi)).size;
+}
+
+// This controls the first menu only. "Trust flags alone" and "serialize
+// each result" describe data, not how the lead should schedule assignments.
+function requestsSoloWork(request) {
+  const text = request.replace(/[ \t]+/g, " ");
+  const direction = /\b(?:work|run|go|proceed|you) (?:alone|solo|in serial|in sequence)\b/i;
+  const assignment = /\b(?:do|handle|solve|complete|implement|fix|tackle|work on) (?:this|it|that|these|them|the task|this task) (?:alone|solo)\b/i;
+  const singleWord = /(?:^|[.!?\n]) *(?:alone|solo|serial|sequential) *(?:$|[!?,:\r\n]|\.(?:\s|$))/i;
+  const optOut = /\b(?:(?:no|without|avoid|skip) |(?:do not|don['’]t|never) (?:use |run |start |spawn )?)(?:any )?(?:workers?|parallel\w*|delegat\w*|sub-?agents?)\b/i;
+  return direction.test(text) || assignment.test(text) || singleWord.test(text) || optOut.test(text)
+    || /\b(?:one at a time|by yourself|on your own|serially|sequentially)\b/i.test(text);
 }
 
 // A short change and the tests that define its behaviour share a contract.
@@ -196,8 +209,9 @@ export function chatSwarmTools({
   return {
     ...common,
     // A routing hint only. Never infer read or write targets from prose.
-    swarmQueueFirst: namedFiles(request) >= 4 && /\b(?:each|independent\w*|per file|parallel\w*|workers)\b/i.test(request)
-      && !/\b(?:alone|solo|sequential\w*|without workers|no workers)\b/i.test(request),
+    swarmQueueFirst: namedFiles(request) >= 4
+      && /\b(?:each|independent\w*|per file|parallel\w*|workers)\b/i.test(request)
+      && !requestsSoloWork(request),
     swarmFiles: fileTeam({ request, info, signal, parallel }),
     async swarmDispatch(tasks) {
       signal?.throwIfAborted();

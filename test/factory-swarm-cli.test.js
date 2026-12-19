@@ -333,7 +333,7 @@ test("file routing leaves review read-only and restores the full menu after disp
   });
   const { stdout } = await runChat(cwd, endpoint, [
     [/type a request/i, ":swarm"],
-    [/Swarm on/, "Review each of a.js, b.js, c.js and d.js. Are they consistent?"],
+    [/Swarm on/, "Review each of a.js, b.js, c.js and d.js. Trust flags alone. Are they consistent?"],
     [/Four reviews returned/, "exit"],
   ]);
   assert.equal(workers.length, 4);

@@ -51,9 +51,12 @@ export function verificationDetailLines(detail, { maxLines = 8, maxWidth = 160 }
 }
 
 function verdict(kind, res, { externallyVerified, warnings = res.warnings ?? [] }) {
+  // A model can claim that every check passed even after seeing a nonzero
+  // exit. Lead with the execution record and preserve the original answer.
+  const check = kind === "warning" && warnings.find(w => w?.gate === "followup_check");
   return {
     kind,
-    summary: res.summary ?? null,
+    summary: check?.message ?? res.summary ?? null,
     warnings,
     verification: res.verification ?? null,
     blocked: res.blocked ?? null,

@@ -61,6 +61,10 @@ for (const finish of ['done', 'respond']) {
     assert.match(result.turns[1].observation, /separate inline check failed/);
     const verdict = classifyInteractiveResult(result);
     assert.equal(verdict.kind, 'warning');
-    assert.ok(verdict.warnings.some(w => w.gate === 'followup_check'));
+    const check = verdict.warnings.find(w => w.gate === 'followup_check');
+    assert.equal(verdict.summary, check.message);
+    assert.match(verdict.summary, /turn 1.*turn 2.*code 1/);
+    assert.doesNotMatch(verdict.summary, /All passed/);
+    assert.equal(result.summary, 'All passed.');
   });
 }

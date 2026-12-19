@@ -359,3 +359,35 @@ test("file routing leaves review read-only and restores the full menu after disp
   assert.match(stdout, /2 workers.*4 assignments/);
   for (const f of files) assert.equal(fs.readFileSync(path.join(cwd, f), "utf8"), "export const n = 2;\n");
 });
+
+test("chat shows the recorded check before a conflicting answer and carries it into the next request",
+  { timeout: 22000 }, async t => {
+    const cwd = temp(t);
+    fs.writeFileSync(path.join(cwd, "gate.test.mjs"), "import assert from 'node:assert/strict'; assert.equal(2+2,4);\n");
+    const prompts = [];
+    const { endpoint } = await worker(t, async req => {
+      prompts.push(JSON.stringify(req.messages));
+      const call = (name, args) => ({ tool_calls: [{ id: "step" + prompts.length, type: "function",
+        function: { name, arguments: JSON.stringify(args) } }] });
+      if (prompts.length === 1) return call("shell", { command: "node --test gate.test.mjs" });
+      if (prompts.length === 2) return call("shell", { command: "node -e \"require('node:assert/strict').equal(5,0)\"" });
+      if (prompts.length === 3) return req.tools.some(t => t.function.name === "done")
+        ? call("done", { summary: "Both checks succeeded." }) : call("respond", { text: "Both checks succeeded." });
+      return call("respond", { text: "Follow-up received." });
+    });
+    // Only fixed, local Node commands in this fixture's temporary workspace.
+    const { stdout } = await runChat(cwd, endpoint, [
+      [/type a request/i, ":sandbox off"],
+      [/sandbox: OFF/i, ":swarm"],
+      [/Swarm on/, "Run the tests and a separate inline assertion, then summarize."],
+      [/Both checks succeeded/, "Which checks passed?"],
+      [/Follow-up received/, "exit"],
+    ]);
+    assert.equal(prompts.length, 4);
+    assert.match(stdout, /done with caveats A check passed on turn 1.*turn 2 exited with code 1/);
+    assert.match(stdout, /The agent reported “Both checks succeeded\.”/);
+    assert.doesNotMatch(stdout, /done with caveats Both checks succeeded/);
+    const context = prompts[3];
+    assert.match(context, /turn 2 exited with code 1.*\(done with caveats\)/);
+    assert.ok(context.indexOf("turn 2 exited with code 1") < context.indexOf("Both checks succeeded."));
+  });

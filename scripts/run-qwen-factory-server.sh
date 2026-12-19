@@ -31,6 +31,19 @@ case "$SPEC_MODE" in
   *) echo "SPEC_MODE must be mtp or none" >&2; exit 2 ;;
 esac
 
+# Optional, dedicated local server. Use the same private directory in
+# the Factory process. Never create or change permissions on a user path.
+SHARE_ARGS=()
+if [[ -n "${BANTAM_SWARM_SHARE_DIR:-}" ]]; then
+  dir="$BANTAM_SWARM_SHARE_DIR"
+  if [[ "$dir" != /* || ! -d "$dir" || ! -O "$dir" || "$(realpath -- "$dir")" != "$dir" ||
+        "$(stat -c %a -- "$dir")" != 700 ]]; then
+    echo "BANTAM_SWARM_SHARE_DIR must be a private, absolute, owner-only directory (0700)." >&2
+    exit 2
+  fi
+  SHARE_ARGS=(--slot-save-path "$dir")
+fi
+
 exec "$SERVER_BIN" \
   -m "$MODEL" \
   --no-mmproj \
@@ -39,6 +52,7 @@ exec "$SERVER_BIN" \
   --ctx-size "$CTX" \
   --n-gpu-layers 99 \
   --parallel "$SLOTS" \
+  "${SHARE_ARGS[@]}" \
   "${KV_ARGS[@]}" \
   --ctx-checkpoints "$CTX_CHECKPOINTS" \
   --cache-ram "$CACHE_RAM" \

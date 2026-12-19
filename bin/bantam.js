@@ -4386,6 +4386,9 @@ async function repl() {
   const tty = Boolean(process.stdin.isTTY && process.stdout.isTTY);
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
   let swarmInfo = null;
+  // Session-local digests can skip unnecessary file-worker copies. The
+  // server still receives every complete prompt and validates its own KV.
+  const swarmPrefixHints = new Map();
   let swarmLimit = null;
   let swarmWave = null;
   let lastSwarmWave = null;
@@ -5300,6 +5303,7 @@ async function repl() {
       const { mode, words, request: goal, limit } = parseChatSwarm(request.slice(6));
       if (mode === "help") { console.log(swarmChatHelp()); continue; }
       if (mode === "off") {
+        swarmPrefixHints.clear();
         swarmInfo = lastSwarmWave = lastSwarmProfile = null;
         swarmLimit = null;
         rl.setPrompt(idlePrompt());
@@ -6168,6 +6172,7 @@ async function repl() {
         }
         if (swarmInfo) activeSwarmProfile = startChatProfile({ info: swarmInfo, model, before: usageBeforeRun, start: t0 });
         const swarmTools = swarmInfo && chatSwarmTools({
+          prefixHints: swarmPrefixHints,
           info: swarmInfo, workspace, request, workerLimit: swarmLimit, signal: activeRunController.signal,
           onWorker: worker => activeSwarmProfile?.worker(worker),
           onProgress(state) {

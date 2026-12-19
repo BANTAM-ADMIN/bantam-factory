@@ -11,6 +11,7 @@ import { TIMEOUT_LOCALIZATION } from "./stream-contract-guidance.js";
 import path from "node:path";
 import os from "node:os";
 import crypto from "node:crypto";
+import { assertCurrentReferences } from "./factory/file-references.js";
 import { runProcess } from "./process-runner.js";
 import { startLocalLlmBridge } from "./local-llm-bridge.js";
 import { clipText, OBS_MAX } from "./clip.js";
@@ -337,9 +338,11 @@ export class Executor {
         // route remains available for larger writes and other edit verbs.
         if (Buffer.byteLength(encoded) <= 256 * 1024) {
           const targets = this.reviewedWriteTargets(action);
-          const id = crypto.createHash("sha256").update(JSON.stringify([targets, encoded])).digest("hex");
+          const references = this._confirmedWrites.get(action)?.references ?? [];
+          const identity = references.length ? [targets, encoded, references] : [targets, encoded];
+          const id = crypto.createHash("sha256").update(JSON.stringify(identity)).digest("hex");
           if (this._reviewedWrites.size >= 8) this._reviewedWrites.delete(this._reviewedWrites.keys().next().value);
-          this._reviewedWrites.set(id, { targets, action: JSON.parse(encoded) });
+          this._reviewedWrites.set(id, { targets, references, action: JSON.parse(encoded) });
           // Once exact bytes are retained, do not simultaneously instruct the
           // model to regenerate the whole edit. Changed proposals restart review.
           observation = observation.replace(
@@ -397,7 +400,8 @@ export class Executor {
     if (!this.swarmFiles || !this.allowDrafts) throw Error("Worker drafts are disabled.");
     const drafts = this.swarmFiles.take(ids);
     const action = { a: "write_batch", files: drafts.map(d => d.file) };
-    this._confirmedWrites.set(action, { action: structuredClone(action), targets: drafts.map(d => d.target) });
+    this._confirmedWrites.set(action, { action: structuredClone(action), targets: drafts.map(d => d.target),
+      references: drafts.flatMap(d => d.references ?? []) });
     this.assertConfirmedWrite(action);
     return action;
   }
@@ -422,6 +426,7 @@ export class Executor {
     if (JSON.stringify(this.reviewedWriteTargets(action)) !== JSON.stringify(pending.targets)) {
       throw new Error("Stale edit confirmation: a target changed; read current source and submit a fresh edit");
     }
+    assertCurrentReferences(this, pending.references ?? [], pending.targets);
   }
 
   validateEditTransition(input) {
@@ -512,7 +517,7 @@ export class Executor {
     }
   }
 
-  readFile({ p, start, limit }) {
+  readFile({ p, start, limit }, capture) {
     const full = this.resolveExisting(p);
     // A read of a DIRECTORY is a listing request in disguise. Rejecting it
     // costs a turn per attempt (v11 burned four on `test/`); perform the
@@ -530,6 +535,7 @@ export class Executor {
       return `ERROR: ${p} is too large to read whole (${size} bytes; ${MAX_READ_BYTES}-byte cap). Read it in chunks with shell (e.g. sed -n) instead.`;
     }
     const bytes = fs.readFileSync(full);
+    if (typeof capture === "function") capture(full, bytes);
     const sample = bytes.subarray(0, 8192);
     if (sample.includes(0) || sample.filter(byte => byte < 32 && ![9, 10, 13].includes(byte)).length > sample.length / 10) {
       const offending = [...sample.entries()].filter(([, byte]) => byte < 32 && ![9, 10, 13].includes(byte))

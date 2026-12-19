@@ -62,6 +62,79 @@ small task. With the default thinking setting, routine dispatch and
 selection use direct responses. Recovery can use reasoning. An explicit
 `--think` setting takes precedence for the lead.
 
+### Share a long reference on a local llama.cpp server
+
+This is optional and off by default. Use it when several file workers need
+the same specification, source or test. It also works for structured
+`swarm run PLAN.json` jobs with common public requirements. It leaves
+the regular chat lead, investigations, planning, `swarm start`, agent loops,
+Codex and remote models on their existing paths.
+
+Use a **dedicated loopback server for one trusted user**. Slot save and
+restore expose model state to clients with access to the server. Keep the
+directory outside the project. Other clients must not use the slots.
+The example below uses a private RAM-backed directory on Linux. Choose
+a time when the GPU is free and use one server for the whole session.
+
+In the server terminal, add the following setting to your normal launch.
+The included launcher passes it to stock llama-server as `--slot-save-path`.
+For a manual launch, add `--slot-save-path "$BANTAM_SWARM_SHARE_DIR"`
+to your usual command and enable the slots API.
+
+```sh
+export BANTAM_SWARM_SHARE_DIR="$(mktemp -d /dev/shm/bantam-slots.XXXXXXXX)"
+printf '%s\n' "$BANTAM_SWARM_SHARE_DIR"
+# With MODEL and SERVER_BIN already set for your local Qwen4 worker
+PORT=8085 SLOTS=8 ./scripts/run-qwen-factory-server.sh
+```
+
+In the Factory terminal, set the same absolute path printed above.
+
+```sh
+export BANTAM_SWARM_SHARE_DIR=/dev/shm/bantam-slots.REPLACE_ME
+./bin/bantamfactory chat --profile qwen4-native --endpoint http://127.0.0.1:8085
+```
+
+Type `:swarm` and ask the lead to use parallel workers with a common
+reference. For example, ask it to review eight callers against one API
+specification and cite the exact lines that need changing. Use
+`:swarm status` after the round. For a structured job, use the same
+environment with `swarm run PLAN.json --endpoint http://127.0.0.1:8085 --measure --json`.
+Unset `BANTAM_SWARM_SHARE_DIR` for ordinary operation. After both processes
+exit, remove the empty temporary directory. If a process crashed, inspect
+that directory for leftover state before reusing it.
+
+Factory matches **rendered tokens**. It needs at least two concurrently
+leased slots and 512 common tokens. It checks the save directory with a
+short, harmless prompt before saving a real prefix. If the paths disagree,
+the server may leave a probe containing only “Bantam” in its actual slot
+directory. Check that directory before retrying. Each worker still
+sends the complete prompt, including its own assignment. No generated
+answer is reused. Private file overrides stay within their own group.
+Temporary copies are removed after restoration. Keep enough free RAM for
+one model-dependent slot snapshot. A missing API or failed copy falls
+back to full prompts. Short jobs and likely warm slots skip the copy.
+
+The chat report shows the number of workers whose server-reported cache
+hits covered the prefix. `warm` means a prior input digest suggested that
+ordinary caching would suffice. It does not guarantee a hit. Setup counts
+include the directory check and discarded samples. In a structured job,
+`result.json` contains `sharing` with token counts, bytes written and
+timings in milliseconds. The `setupMs` time covers group preparation.
+Use the full job clock for end-to-end comparisons, including scheduling,
+rendering, checks and retries. A measured workflow lists prefill requests
+separately from writers. For structured jobs, compare the same plan with
+and without sharing. Use the workflow's wall time and total fresh tokens,
+including prefill. The `model.generate` stage measures just the writer HTTP
+requests. Its duration overlaps the enclosing `model.request` stage.
+
+The lead sees a shared reference once when it fits the review budget.
+If it does not fit, the lead can read it before selecting drafts.
+Changed references or targets invalidate the affected edits. Keep the
+usual approval and test process. Changing prompt order or batching can
+change the model's answers. Compare time per passing job with the same
+server and checks. Long answers or warm prompts may leave little to save.
+
 ### Read the timings
 
 Use `:swarm status` after a request.

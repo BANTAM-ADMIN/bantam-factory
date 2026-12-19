@@ -150,7 +150,8 @@ export function summarizeWorkflow({ spans, requests, events = [], dropped, wallM
   }
   const stages = Object.fromEntries([...groups].map(([name, values]) => [name, stageReport(values)]));
   const initial = new Map();
-  for (const r of requests) if (r.kind !== "review" && !initial.has(r.owner)) initial.set(r.owner, r);
+  const writers = requests.filter(r => r.kind !== "review" && r.kind !== "prefill");
+  for (const r of writers) if (!initial.has(r.owner)) initial.set(r.owner, r);
   const comparable = requests.filter(r => r.commonPrefix != null && r.hit != null);
   return {
     wallMs, slots, dropped, coverage:coverage(spans,wallMs),
@@ -161,7 +162,8 @@ export function summarizeWorkflow({ spans, requests, events = [], dropped, wallM
     requestSlotFraction: wallMs && slots && stages["model.request"]
       ? stages["model.request"].sumMs / (wallMs * slots) : null,
     stages, requests: totals(requests), first: totals([...initial.values()]),
-    writers: totals(requests.filter(r => r.kind !== "review")), reviews: totals(requests.filter(r => r.kind === "review")),
+    writers: totals(writers), reviews: totals(requests.filter(r => r.kind === "review")),
+    ...(requests.some(r => r.kind === "prefill") && { prefill: totals(requests.filter(r => r.kind === "prefill")) }),
     inputs: distribution(requests.map(r => r.input)),
     remainingAfterReserve: distribution(requests.map(r => r.headroom)),
     prefixShortfall: comparable.reduce((n, r) => n + Math.max(0, r.commonPrefix - r.hit), 0),

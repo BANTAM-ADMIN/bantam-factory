@@ -3879,7 +3879,10 @@ async function runAgentCore({
       // The full legal edit mask still applies to the expanded transaction.
       const reviewDrafts = allowDrafts && !attempt && !pendingWrite && !pendingConfirmation
         && !pendingExternalChanges.size && turns.at(-1)?.action?.a === "parallel_files"
-        && fileTeam.hasDrafts() && legalTurnVerbs.includes("apply_drafts") && legalTurnVerbs.includes("write_batch");
+        // Keep the ordinary tool menu when the proposals left no room for
+        // a reference. The lead can inspect it before choosing drafts.
+        && fileTeam.hasDrafts() && !fileTeam.needsReference?.()
+        && legalTurnVerbs.includes("apply_drafts") && legalTurnVerbs.includes("write_batch");
       const actionConstraints = pendingWrite ? { grammar: pendingWrite.grammar }
         : { grammar: recipientGrammar ?? turnActionGrammar, jsonSchema: turnActionJsonSchema };
       onEvent({ type: "activity", label: "generating" });

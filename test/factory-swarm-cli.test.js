@@ -10,6 +10,8 @@ import { fileURLToPath } from "node:url";
 import { runFactoryCommand } from "../src/factory-cli.js";
 import { localSwarmStatus, localSwarmWorker } from "../src/factory/swarm-cell.js";
 import { connectChatSwarm } from "../src/factory/chat-swarm.js";
+import { qwen4ToolConversation } from "../src/qwen4-tools.js";
+import { fakeSlots } from "./fixtures/fake-slot-sharing.js";
 
 const factory = fileURLToPath(new URL("../bin/bantamfactory", import.meta.url));
 const invoke = promisify(execFile);
@@ -161,8 +163,9 @@ test("swarm aliases preserve input validation and never reinterpret an unknown c
   assert.deepEqual(calls, []);
 });
 
-function runChat(cwd, endpoint, lines) {
+function runChat(cwd, endpoint, lines, shareDirectory) {
   const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("BANTAM_")));
+  if (shareDirectory) env.BANTAM_SWARM_SHARE_DIR = shareDirectory;
   const chat = invoke(factory, ["chat", "--workspace", cwd, "--endpoint", endpoint, "--profile", "qwen4-native",
     "--no-ground", "--no-pregate", "--no-rooster", "--max-turns", "6"], {
     cwd, timeout: 15000, env: { ...env, HOME: cwd, BANTAM_HOME: cwd, BANTAM_GPU_HANDOFF: "off",
@@ -182,6 +185,50 @@ function runChat(cwd, endpoint, lines) {
   chat.child.stderr.on("data", feed);
   return chat;
 }
+
+test("a chat lead can read a long shared specification before accepting both drafts", { timeout: 20000 }, async t => {
+  const cwd = temp(t), directory = temp(t);
+  const spec = "Preserve zero.\n" + "Return null for missing observations.\n".repeat(125);
+  fs.writeFileSync(path.join(cwd, "common.md"), spec);
+  const lead = [], files = ["low.mjs", "high.mjs"];
+  const call = (name, args) => ({ tool_calls: [{ id: "call" + lead.length, type: "function",
+    function: { name, arguments: JSON.stringify(args) } }] });
+  const source = p => "export const " + path.parse(p).name + " = row => row?." + path.parse(p).name + " ?? null;\n";
+  const server = await fakeSlots(directory, body => {
+    if (body.grammar) {
+      const { messages } = qwen4ToolConversation(body.prompt, ["write_file"]);
+      const item = JSON.parse(messages.find(m => m.role === "user").content);
+      assert.match(item.reference, /Preserve zero/);
+      return { content: JSON.stringify({ a: "write_file", p: item.assignedPath, content: source(item.assignedPath) }) };
+    }
+    lead.push(body);
+    if (lead.length === 1) return call("parallel_files", {
+      mode: "draft", reference: "common.md", files: files.map(path => ({ path })),
+    });
+    if (lead.length === 2) return call("read_file", { path: "common.md" });
+    if (lead.length === 3) return call("apply_drafts", { ids: "1,2" });
+    return body.tools.some(t => t.function.name === "done")
+      ? call("done", { summary: "Reader edit complete." }) : call("respond", { text: "Reader edit complete." });
+  });
+  t.after(() => server.close());
+  const { stdout } = await runChat(cwd, server.endpoint, [
+    [/type a request/i, ":swarm"],
+    [/Swarm on/, "Use parallel workers to create low.mjs and high.mjs from common.md."],
+    [/Reader edit complete/i, ":swarm status"],
+    [/Last round/, "exit"],
+  ], directory);
+  assert.deepEqual(server.errors, []);
+  assert.equal(lead.length, 4);
+  assert.ok(lead[1].tools.some(t => t.function.name === "read_file"));
+  assert.match(JSON.stringify(lead[1].messages), /referencePath/);
+  assert.doesNotMatch(JSON.stringify(lead[1].messages), /Preserve zero/);
+  assert.match(JSON.stringify(lead[2].messages), /Preserve zero/);
+  assert.match(JSON.stringify(lead[3].messages), /wrote batch of 2/);
+  assert.match(stdout, /2\/2 confirmed/);
+  assert.doesNotMatch(server.seeds.join(""), /"assignedPath":|"source":/);
+  for (const p of files) assert.equal(fs.readFileSync(path.join(cwd, p), "utf8"), source(p));
+  assert.deepEqual(fs.readdirSync(directory), []);
+});
 
 test("chat routes :swarm to the selected local worker without sending chat prompts", { timeout: 20000 }, async t => {
   const cwd = temp(t);

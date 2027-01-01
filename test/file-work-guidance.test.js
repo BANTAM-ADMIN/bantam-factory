@@ -18,3 +18,12 @@ test("an aggregate across actual data files gets one pass and an independent che
     "Export cities.csv to rows.tsv.", "Write averages.py and test.py.",
   ]) assert.equal(fileWorkGuidance(request), "");
 });
+
+test("give batch and line hints only for matching requests", () => {
+  const batch = fileWorkGuidance("Repair the files listed here. Their docstrings contain worked examples.");
+  assert.match(batch, /parameterized/);
+  assert.equal(fileWorkGuidance("Read the files and explain the docstring examples."), "");
+  const fixed = fileWorkGuidance("Read totals from jobs.csv and write status.txt with exactly five lines.");
+  assert.match(fixed, /splitlines/);
+  assert.doesNotMatch(fileWorkGuidance("Write counts from jobs.csv to status.txt."), /splitlines/);
+});

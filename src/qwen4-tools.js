@@ -1,5 +1,6 @@
 // Translate the existing, turn-specific Bantam protocol at the llama.cpp boundary.
 // Execution, validation, edit scope and verification remain owned by the agent.
+import { examplesTool, pythonExampleCommand } from './logic/python-examples.js';
 import { createHash } from 'node:crypto';
 import { actionDefinition, actionDefinitionsInGroup, INSPECT_MAX_OPS } from './action-protocol.js';
 import { decomposeRenderedPrompt } from './chat-transport.js';
@@ -163,6 +164,8 @@ function qwen4SelectionRule(allowed, fileMode) {
     instructions.push("For independent reads, call inspect once with ops drawn from: " + reads.join(", ") + ".");
   if (allowed.includes('patch') && allowed.includes('replace') && !fileMode)
     instructions.push("Batch independent replacements in one patch of up to 16 edits. Use short, unique original text in each file. Verify the combined result with the suite or a short loop over cases.");
+  if (allowed.includes('check_python_examples') && allowed.includes('shell'))
+    instructions.push("After all edits, call check_python_examples once for the documented cases. Summarize the outcome briefly.");
   if (allowed.includes('query')) instructions.push("Call query on its own turn.");
   if (allowed.includes('parallel_files') && allowed.includes('shell'))
     instructions.push("Run the requested check directly in the workspace. Omit cd.");
@@ -224,7 +227,9 @@ export function qwen4Tools(allowed, lean = false, focusJs = false, append = fals
       required: ['code'], additionalProperties: false },
   }}] : [];
   const canInspect = actionDefinitionsInGroup('readOnly').some(definition => allowed.includes(definition.verb));
-  return allowed.filter(verb => verb !== 'inspect' || canInspect).map(verb => {
+  return allowed.filter(verb => (verb !== 'inspect' || canInspect)
+    && (verb !== 'check_python_examples' || allowed.includes('shell'))).map(verb => {
+    if (verb === 'check_python_examples') return examplesTool;
     const definition = actionDefinition(verb);
     // A correction bundle is optional and only useful during repair. Keep
     // the original schema for recovery, including nested assertion evidence.
@@ -238,7 +243,7 @@ export function qwen4Tools(allowed, lean = false, focusJs = false, append = fals
   });
 }
 
-export function qwen4ToolAction(data, allowed, focusJs = false, append = null) {
+export function qwen4ToolAction(data, allowed, focusJs = false, append = null, examples = null) {
   const message = data.choices?.[0]?.message;
   if (data.choices?.[0]?.finish_reason === 'length') return '';
   const calls = message?.tool_calls ?? [];
@@ -281,6 +286,11 @@ export function qwen4ToolAction(data, allowed, focusJs = false, append = null) {
     let args = call.function.arguments;
     try { if (typeof args === 'string') args = JSON.parse(args); } catch { return ''; }
     if (!args || typeof args !== 'object' || Array.isArray(args)) return '';
+    if (verb === 'check_python_examples') {
+      if (!allowed.includes('shell') || calls.length !== 1 || Object.keys(args).length) return '';
+      const command = pythonExampleCommand(examples);
+      return command ? JSON.stringify({ a: 'shell', c: command }) : '';
+    }
     try { actions.push({ a: verb, ...translateFields(actionDefinition(verb).fields, args, verb, false) }); } catch { return ''; }
   }
   const readOnly = actionDefinitionsInGroup('readOnly').map(d => d.verb);

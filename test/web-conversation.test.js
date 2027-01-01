@@ -48,3 +48,25 @@ test("the fallback presentation removes terminal escapes and prompts", () => {
     "Readable result",
   );
 });
+
+test("an interrupted chat retains its status even without a summary, exposing counts only", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "bantam-web-stop-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const runs = path.join(root, ".bantam", "runs");
+  fs.mkdirSync(runs, { recursive: true });
+  const now = Date.now();
+  const file = path.join(runs, "2026-02-chat-r0.json");
+  const record = {
+    request: "review", startedAt: new Date(now).toISOString(), partial: false,
+    disposition: "interrupted", summary: null, durationMs: 710, turnCount: 2,
+    verification: { status: "unverified", detail: "private test output" },
+    modelCalls: [{ request: { prompt: "private input" } }, { response: "private draft" }],
+  };
+  fs.writeFileSync(file, JSON.stringify(record));
+  assert.deepEqual(await canonicalWebAnswer(root, "review", now), {
+    text: "", status: "interrupted",
+    metrics: { durationMs: 710, turns: 2, calls: 2, verification: "unverified" },
+  });
+  fs.writeFileSync(file, JSON.stringify({ ...record, startedAt: "unknown" }));
+  assert.equal(await canonicalWebAnswer(root, "review", now), null);
+});

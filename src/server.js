@@ -29,12 +29,16 @@ const WEB_ASSETS = new Map([
   ["xterm.js", [new URL("./web-assets/xterm.js", import.meta.url), "text/javascript"]],
   ["addon-fit.js", [new URL("./web-assets/addon-fit.js", import.meta.url), "text/javascript"]],
   ["webui.css", ["./webui.css", "text/css"]],
+  ...["manrope-400.woff2", "manrope-700.woff2"].map((name) => [
+    name, [`../site/fonts/${name}`, "font/woff2"],
+  ]),
   ...[
     "xterm.css",
     "manrope-400.ttf",
     "manrope-700.ttf",
     "barlow-condensed-800.ttf",
     "bantam-mark.svg",
+    "bantam-mark-original.svg",
   ].map((name) => [
     name,
     [

@@ -43,6 +43,9 @@ const FORWARD = new Set([
   "commonplace-url",
   "commonplace-token-file",
   "context-mode",
+  "context-window",
+  "max-output-tokens",
+  "no-pregate",
   "models",
   "factory-home",
   "skills",
@@ -185,7 +188,7 @@ export function createWebSession({
   let startedAt = null,
     exitCode = null,
     mode = "chat",
-    model = null,
+    model = typeof launch.model === "string" ? launch.model : null,
     closing = false,
     ready = false,
     prompt = null,
@@ -245,6 +248,7 @@ export function createWebSession({
       cleanWebOutput(current.output, current.request) ||
       (status === "stopped" ? "The session ended." : "Done.");
     current.message.status = answer?.status || status;
+    if (answer?.metrics) current.message.metrics = answer.metrics;
     if (answer?.memory) current.message.memory = answer.memory;
     current.message.activity = cleanWebOutput(
       current.output,
@@ -305,7 +309,7 @@ export function createWebSession({
           (message) => message.role === "assistant" && message.memory,
         )?.memory;
       const workerRequest =
-        text.trim() +
+        text.trim().replace(/\r\n?/g, "\n") +
         restoreContext +
         (precedingMemory && !restoreContext
           ? "\n\n[Verified web adapter receipt for the preceding answer: " +
@@ -425,7 +429,9 @@ export function createWebSession({
       startedAt = Date.now();
       stoppedAt = null;
       exitCode = null;
-      model = null;
+      model = mode === "chat" && typeof options.model === "string" && /^codex-[\w.-]+$/.test(options.model)
+        ? options.model
+        : typeof launch.model === "string" ? launch.model : null;
       closing = false;
       ready = false;
       prompt = null;
@@ -462,7 +468,7 @@ export function createWebSession({
         if (exchange) exchange.output = (exchange.output + data).slice(-256000);
         tail = (tail + data).slice(-8000);
         const clean = stripVTControlCharacters(tail).replace(/\r/g, "");
-        const nextReady = /bantam\s+❯\s*$/.test(clean);
+        const nextReady = /bantam(?: swarm)?\s+❯\s*$/.test(clean);
         const nextPrompt = /Choose a run \[0\]:\s*$/.test(clean)
           ? "resume"
           : /(?:allow network for this\?[^\n]*:|(?:^|\n)(?:model|reasoning|jev|image)\s+❯|(?:^|\n)Select(?: \[\d+\])?:)\s*$/i.test(
@@ -473,6 +479,7 @@ export function createWebSession({
         const picked =
           [...clean.matchAll(/Now using ([^\r\n]+)/g)].at(-1)?.[1] ||
           [...clean.matchAll(/^model: (.+?)(?: @ .+)?$/gm)].at(-1)?.[1];
+        const modelChanged = picked && model !== picked;
         if (picked) model = picked;
         const priorIntegrations = JSON.stringify(integrations);
         const common = [
@@ -493,7 +500,7 @@ export function createWebSession({
           integrations.rea = (rea[1] || rea[2] || rea[3]).startsWith("on");
         publish({ type: "output", data });
         if (
-          ready !== nextReady ||
+          modelChanged || ready !== nextReady ||
           prompt !== nextPrompt ||
           JSON.stringify(integrations) !== priorIntegrations
         ) {

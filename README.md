@@ -13,6 +13,31 @@ files, renders, and checks it delivers.
 [Get started](#-getting-started) · [Factory Studio](docs/FACTORY-STUDIO.md) ·
 [Swarm guide](docs/FACTORY-SWARMS.md) · [GitHub releases](https://github.com/BANTAM-ADMIN/bantam-factory/releases)
 
+## Chat in the terminal or browser
+
+Open a terminal in your project after [setup](#-getting-started).
+
+```sh
+bantamfactory             # Terminal chat
+bantamfactory web         # Print a private browser link on this computer
+```
+
+- **Terminal** · Check your workspace, model, sandbox and test command at a glance.
+  Type `/help` or `:help` for commands. Tab completes shortcuts such as `/model`,
+  `/usage`, `/context` and `/swarm`. Ctrl-C interrupts a task. To bring back the
+  end-of-reply crow, use `:rooster on` or start with `--rooster`.
+- **Browser** · Open the printed URL and keep it private. Pick the project folder,
+  edit a suggested request, or use Ctrl-K (⌘K on macOS) to search commands.
+  Expand **Activity** for details. **Terminal** opens the same browser chat's
+  CLI session, including approval prompts. It loads its terminal assets on demand.
+  If you open it before sending a message, choose **Connect** to start the CLI.
+
+The browser command binds to `127.0.0.1` on port 4173 and requires Python 3
+with a Unix PTY. Use `--port` to change the port and `--workspace` to select a
+folder. Press Ctrl-C in the launching terminal to stop the server. Anyone
+with the URL and access to the listener can run commands. The separate
+`serve` command supports explicit LAN hosting on a trusted network.
+
 ## From a brief to a Blender scene
 
 <p align="center">

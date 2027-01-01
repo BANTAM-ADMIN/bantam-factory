@@ -9,7 +9,7 @@ export function cleanWebOutput(value, request = "") {
     .split("\n")
     .filter(
       (line) =>
-        !/^bantam(?:\s+[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏].*?)?\s+❯/.test(line.trim()) &&
+        !/^bantam(?: swarm)?(?:\s+[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏].*?)?\s+❯/.test(line.trim()) &&
         line.trim() !== request.trim(),
     )
     .join("\n")
@@ -36,13 +36,28 @@ export async function canonicalWebAnswer(workspace, request, since) {
       if (
         value.request !== request ||
         value.partial ||
+        !Number.isFinite(Date.parse(value.startedAt)) ||
         Date.parse(value.startedAt) < since - 2000
       )
         continue;
-      if (value.summary || value.error)
+      // A stopped run may have no final model summary. Keep its real
+      // disposition, leaving prose to the terminal fallback in that case.
+      if (value.summary || value.error ||
+          ["interrupted", "blocked", "stopped", "error"].includes(value.disposition))
         return {
-          text: value.summary || value.error,
+          text: value.summary || value.error || "",
           status: value.error ? "error" : value.disposition || "done",
+          // Reuse existing telemetry. Never forward prompts, commands or raw
+          // model responses from a run artifact to the conversation.
+          ...(Number.isFinite(value.durationMs) && value.durationMs >= 0
+            ? { metrics: {
+              durationMs: value.durationMs,
+              ...(Number.isSafeInteger(value.turnCount) ? { turns: value.turnCount } : {}),
+              ...(Array.isArray(value.modelCalls) && value.modelCalls.length
+                ? { calls: value.modelCalls.length } : {}),
+              ...(["pass", "fail", "unverified"].includes(value.verification?.status)
+                ? { verification: value.verification.status } : {}),
+            } } : {}),
           ...((value.events || []).some(
             (event) => event.type === "commonplace_auto_recall",
           )

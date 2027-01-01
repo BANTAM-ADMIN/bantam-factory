@@ -113,7 +113,10 @@ function outputScopes(sentence) {
   for (const clause of sentence.split(NEXT_OUTPUT)) {
     const before = clause.split(/\bcontaining\b/i, 1)[0];
     if (!OUTPUT_VERB.test(before) || PROVIDED.test(before)) continue;
-    if (before === clause || /\.[a-z0-9]{1,8}[`"')]*\s*$/i.test(before)) scopes.push(before);
+    // A location qualifier belongs to the output, even when its
+    // description starts with "containing" and mentions other files.
+    const target = before.replace(/\s+in (?:the )?(?:(?:project|repository|repo|workspace) )?root\s*$/i, "");
+    if (before === clause || /\.[a-z0-9]{1,8}[`"')]*\s*$/i.test(target)) scopes.push(target);
   }
   return scopes;
 }
@@ -278,6 +281,47 @@ function problem(p, workspace, runStartedAt, turns) {
   }
 }
 
+// Validate only a literal count attached to a named output. A list of
+// values in prose can be comma-separated even when the file must be lines.
+const LINE_WORDS = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"];
+function requestedLines(task, file) {
+  if (!/\bexactly\s+\w+\s+lines?\b/i.test(task)) return null;
+  const counts = new Set();
+  for (const hit of task.matchAll(new RegExp(PATH_RE.source, "g"))) {
+    if (hit[1] !== file) continue;
+    const tail = task.slice(hit.index + hit[0].length, hit.index + hit[0].length + 148);
+    const count = /^[`"')]*(?:\s+in (?:the )?(?:(?:project|repository|repo|workspace) )?root)?\s+(?:with|containing|must contain)\s+exactly\s+(\w+)\s+lines?\b(?!\s+(?:per|each|of code|starting|beginning|matching|for each)\b)/i.exec(tail)?.[1];
+    if (!count) continue;
+    const n = /^[1-9]\d{0,4}$/.test(count) ? Number(count) : LINE_WORDS.indexOf(count.toLowerCase());
+    if (n > 0) counts.add(n);
+  }
+  return counts.size === 1 ? [...counts][0] : null;
+}
+
+// Text-only and bounded. Never follow a link or read outside this workspace
+// to decide whether a closing summary needs a correction.
+function observedLines(workspace, file) {
+  if (path.isAbsolute(file) || file.split("/").includes("..")) return null;
+  let fd;
+  try {
+    const root = fs.realpathSync(workspace);
+    const full = path.resolve(root, file);
+    const rel = path.relative(root, full);
+    if (rel.startsWith("..") || path.isAbsolute(rel) || fs.realpathSync(full) !== full) return null;
+    const max = 128 * 1024;
+    if (!fs.lstatSync(full).isFile()) return null;
+    fd = fs.openSync(full, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK | fs.constants.O_NOFOLLOW);
+    const st = fs.fstatSync(fd);
+    if (!st.isFile() || st.size > max || st.size === 0) return null;
+    const data = Buffer.alloc(st.size + 1);
+    if (fs.readSync(fd, data, 0, data.length, 0) !== st.size) return null;
+    const text = data.subarray(0, st.size);
+    if (text.includes(0)) return null;
+    return text.toString("utf8").replace(/\r\n?/g, "\n").replace(/\n$/, "").split("\n").length;
+  } catch { return null; }
+  finally { if (fd !== undefined) fs.closeSync(fd); }
+}
+
 /**
  * Refuse a done while a file the task named as output is absent or empty.
  * Bounded like every gate; a task that names no output path never evaluates.
@@ -295,7 +339,18 @@ export function missingOutputsObjection(turns, alreadyRejected = 0, opts = {}) {
     const why = problem(p, workspace, runStartedAt, turns);
     if (why) bad.push(`${p} (${why})`);
   }
-  if (!bad.length) return null;
+  if (!bad.length) {
+    for (const file of required) {
+      const n = requestedLines(String(task), file);
+      if (n === null) continue;
+      const actual = observedLines(workspace, file);
+      if (actual !== null && actual !== n) {
+        return `${file} contains ${actual} line${actual === 1 ? "" : "s"}. The request requires exactly ${n}. `
+          + "Correct the line breaks in the saved file. Verify its contents and count the lines before finishing.";
+      }
+    }
+    return null;
+  }
   // If EVERY named path is missing the task may simply not be output-shaped and
   // the extraction may have misread it; still worth saying, but say it softly.
   const all = bad.length === required.length;

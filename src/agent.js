@@ -246,6 +246,7 @@ import { deliveryFor, BLOCK, WARN } from "./gate-policy.js";
 import { detectSpecGap, formatSpecGap } from "./logic/spec-gap-detector.js";
 import { workspaceExports } from "./logic/workspace-exports.js";
 import { promptVersion } from "./prompt-rules.js";
+import { collectionEditHint } from "./collection-contract-guidance.js";
 import { asyncAssertionGuard } from "./async-test-guard.js";
 import { immutableViolations } from "./logic/self-check.js";
 import { buildGrounding, codeMap, groundAction, refreshGrounding } from "./logic/grounding.js";
@@ -5775,6 +5776,8 @@ async function runAgentCore({
           break;
         }
       }
+      const countHint = collectionEditHint(task, action);
+      if (countHint) result.observation += countHint;
       const asyncTestHint = asyncAssertionGuard(action, result.observation);
       if (asyncTestHint) {
         result.observation += asyncTestHint;

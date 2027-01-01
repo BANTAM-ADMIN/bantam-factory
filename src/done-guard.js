@@ -350,7 +350,7 @@ function prematureDoneCore(turns, opts = {}) {
   if (!verificationIsCurrent(all[lastTestIdx], opts.workspaceGeneration)) {
     return "You called done, but the latest verification belongs to an earlier workspace state. "
       + "The workspace changed or was restored after that check. Re-run the verification on the "
-      + "current files before finishing"
+      + "current files before finishing. Run the check by itself, without regenerating output files"
       + (lastTestCommand ? ` — \`${lastTestCommand}\` is the one you used` : "") + ".";
   }
 

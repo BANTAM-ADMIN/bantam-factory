@@ -67,3 +67,24 @@ export function shellWritesSourceFile(command) {
   const cmd = String(command ?? "");
   return SHELL_WRITE_RES.some((re) => re.test(cmd));
 }
+
+// New text only, for bounded diagnostics on accepted edits.
+export function actionEdits(action = {}) {
+  if (action.a === "write_file") return [{ path: String(action.p ?? ""), text: String(action.content ?? "") }];
+  if (action.a === "write_batch" && Array.isArray(action.files)) {
+    return action.files.map((file) => ({
+      path: String(file?.p ?? ""),
+      text: String(file?.content ?? ""),
+    }));
+  }
+  if (action.a === "replace" || action.a === "edit_lines") {
+    return [{ path: String(action.p ?? ""), text: String(action.new ?? "") }];
+  }
+  if (action.a === "patch" && Array.isArray(action.edits)) {
+    return action.edits.map((edit) => ({
+      path: String(edit?.p ?? ""),
+      text: String(edit?.new ?? ""),
+    }));
+  }
+  return [];
+}

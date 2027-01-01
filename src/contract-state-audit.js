@@ -1,6 +1,7 @@
 // A bounded, independent view of the supplied contract and current source.
 // This produces hypotheses, never verification evidence or executable actions.
 import crypto from "node:crypto";
+import { collectionContractGuidance } from "./collection-contract-guidance.js";
 import { streamContractGuidance } from "./stream-contract-guidance.js";
 import { parse } from "acorn";
 import { CHATML_TEMPLATE, directAnswerPrefill } from "./profiles.js";
@@ -321,6 +322,7 @@ export function buildContractStateAuditPrompt({ task, documents, sources, omitte
     : "READ-ONLY CONTRACT STATE AUDIT. Derive the public boundaries from the supplied contract (including termination, reset, and chunk boundaries when applicable). First construct a compact table for reachable states at those boundaries: distinguish input histories that share the same state but leave different pending data; compare actual code behavior with what the contract requires. Then give at most two concrete counterexamples, stepping through the actual code. Check combinations of requirements, not just each requirement in isolation. Do not invent requirements or assume a failing test is correct. If you find no supported counterexample, say so without certifying correctness. Stay concise enough to include both the table and findings.";
   const taskText = String(task);
   const streamGuide = streamContractGuidance(task);
+  const guidance = [streamGuide, collectionContractGuidance(task)].filter(Boolean).join("\n");
   const selectedInstruction = collection && streamGuide
     ? 'READ-ONLY STATEFUL STREAM CONTRACT AUDIT. Keep the constrained findings/note JSON format. Prioritize source-traced protocol defects, not speculative CLI wrapper claims: (1) strict byte decoding and arbitrary partitions; (2) terminal-state guards before all input categories; (3) EVERY rejection entry path and subsequent calls; (4) pending line/field state at finalization and BOM handling. Trace one concrete valid history and one prohibited transition against actual branches. A green public suite is not proof of these dimensions. Derive expected behavior ONLY from the public contract. Return at most two concrete counterexamples; each finding has exactly entrypoint, requirement, location, fixture, expected, predicted, contrast:{observable,expectedJson,predictedJson}. Quote the requirement and use an executable assertion through the actual API. Zero findings is allowed, not certification. Do not assert that file-reading APIs parse their path argument as file contents. No execution claims or hidden-test assumptions.'
     : instruction;
@@ -336,7 +338,7 @@ export function buildContractStateAuditPrompt({ task, documents, sources, omitte
   }).join("\n\n");
   const omissions = omitted.length ? `\nOmitted source files (audit is partial): ${omitted.join(", ")}` : "";
   return `${template.open("system")}${system}\n${template.close}`
-    + `${template.open("user")}${selectedInstruction}${counterexampleDiscipline}\nException contrasts must also be JSON data strings: for example encode an outcome object with kind=throw versus kind=return; never use bare throws or throws Error as JSON. These are predicted outcomes, not executed results.\n${streamGuide}\n\n${contract}\n\n${code}${measurements}${omissions}\n${template.close}`
+    + `${template.open("user")}${selectedInstruction}${counterexampleDiscipline}\nException contrasts must also be JSON data strings: for example encode an outcome object with kind=throw versus kind=return; never use bare throws or throws Error as JSON. These are predicted outcomes, not executed results.\n${guidance}\n\n${contract}\n\n${code}${measurements}${omissions}\n${template.close}`
     + directAnswerPrefill(template, collection ? thinkMarkers : null);
 }
 

@@ -129,7 +129,7 @@ export function requiredOutputPaths(task) {
         : sentences.filter((sentence) => OUTPUT_VERB.test(sentence) && !PROVIDED.test(sentence));
       for (const scope of scopes) {
         PATH_RE.lastIndex = 0;
-        let m;
+        let m, previousPathEnd = null;
         while ((m = PATH_RE.exec(scope)) !== null) {
           const p = m[1];
           if (runtimeOutputClaim(scope, paragraph, m.index)) continue;
@@ -143,6 +143,13 @@ export function requiredOutputPaths(task) {
           if (!p.includes("/")
             && !/\.(?:csv|tsv|txt|json|jsonl|xml|md|html|png|jpe?g|svg|yaml|yml|toml|ini|cfg|conf|log|out|bin|pdf|zip|gz|tar|parquet|sqlite|db|wav|mp4|fasta|fa|fastq|sql|tex|gcode|stl|obj|c|h|py|js|sh)$/i.test(p)
             && !usedAsFile(text, p)) continue;
+          // "Write X for Y" names the artifact first and the source
+          // second. Requiring a rewrite of Y can corrupt the input. Match
+          // only the link between two literal paths, not a later command.
+          const start = PATH_RE.lastIndex - p.length;
+          const link = previousPathEnd === null ? "" : scope.slice(previousPathEnd, start);
+          previousPathEnd = PATH_RE.lastIndex;
+          if (/^[`"')]*\s+(?:for|from|using)\s+(?:(?:the|input|source|file)\s+)*[`"'(]*$/i.test(link)) continue;
           if (!out.includes(p)) out.push(p);
         }
       }

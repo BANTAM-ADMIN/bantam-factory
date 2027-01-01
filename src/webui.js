@@ -32,7 +32,6 @@ let state = { running: false, ready: false, generation: 0, integrations: {} },
   online = false,
   view = "chat",
   events = null,
-  log = "",
   terminal = null,
   fit = null,
   connecting = null,
@@ -54,6 +53,23 @@ let toastTimer,
   factoryRequest = 0;
 let localMessageSequence = 0;
 const pendingMessages = new Map();
+// Retain a bounded number of chunks. Once the session fills up we discard
+// one block at a time instead of copying 2 MB on every terminal update.
+const log = {
+  blocks: [],
+  clear() { this.blocks.length = 0; },
+  push(data) {
+    const chunks = this.blocks;
+    const last = chunks.length - 1;
+    if (last >= 0 && chunks[last].length + data.length <= 64000)
+      chunks[last] += data;
+    else chunks.push(data);
+    if (chunks.length > 32) chunks.shift();
+  },
+  text() { return this.blocks.join("").slice(-2000000); },
+  tail() { return this.blocks.slice(-2).join("").slice(-48000); },
+};
+const stateWaiters = new Set();
 let chatId = decodeURIComponent(
   location.hash.match(/^#chat\/([^/]+)$/)?.[1] || "",
 );
@@ -77,6 +93,9 @@ function clearPendingSend(pending) {
   } catch {}
 }
 const COMMANDS = [
+  ["Swarm", "Worker status", ":swarm status"],
+  ["Swarm", "Use parallel workers", ":swarm"],
+  ["Swarm", "Stop using workers", ":swarm off"],
   ["Models", "Choose model", ":model"],
   ["Team", "Status", ":team status"],
   ["Team", "Enable", ":team on"],
@@ -171,6 +190,8 @@ async function api(route, body) {
 }
 function connection(value) {
   online = value;
+  updateStatus();
+  updateWelcome();
   $("connectionDot").className =
     "connection-dot " + (value ? "online" : "offline");
   $("connectionDot").title = value
@@ -226,7 +247,9 @@ function showView(next, { navigate = true } = {}) {
 }
 function renderHistory() {
   $("history").replaceChildren();
+  const query = $("chatFilter").value.trim().toLowerCase();
   for (const chat of chats) {
+    if (query && !chat.title.toLowerCase().includes(query)) continue;
     const link = document.createElement("a");
     link.className = "chat-link" + (chat.id === chatId ? " active" : "");
     link.href = "#chat/" + encodeURIComponent(chat.id);
@@ -241,6 +264,7 @@ function renderHistory() {
     };
     $("history").append(link);
   }
+  $("emptyHistory").hidden = !query || !!$("history").childElementCount;
 }
 async function refreshChats() {
   const result = await api("chats");
@@ -272,7 +296,7 @@ function hydrateChat(result, { navigate = true } = {}) {
   messages.clear();
   pendingMessages.clear();
   $("messages").replaceChildren();
-  log = "";
+  log.clear();
   terminal?.reset();
   chatId = result.chat.id;
   updateState(result.session);
@@ -332,6 +356,16 @@ function humanModel(value) {
     .replace(/\s*@\s*.*$/, "")
     .replace(/^codex\//, "");
 }
+let detectedModel = "";
+function updateStatus() {
+  const el = $("runStatus");
+  const waiting = !!state.prompt;
+  const busy = state.running && !state.ready;
+  el.dataset.mode = !online ? "offline" : waiting ? "input" : busy ? "busy" : "ready";
+  el.textContent = !online ? "Disconnected" : waiting ? "Input needed" :
+    busy ? "Working" : state.running ? "Ready" : "Connected";
+  el.title = online ? "Connected to the Bantam console" : "Waiting for the console";
+}
 function updateState(next) {
   if (!next) return;
   if (
@@ -343,28 +377,39 @@ function updateState(next) {
         (next.chatId && next.chatId === state.chatId) || message.optimistic,
     );
     currentGeneration = next.generation;
+    clearTimeout(inputTimer);
+    inputBuffer = "";
     messages.clear();
     $("messages").replaceChildren();
     for (const pending of pendingMessages.values()) pending.afterId = 0;
     for (const message of optimistic) messageView(message);
-    log = "";
+    log.clear();
     terminal?.reset();
   }
   state = next;
+  for (const wake of stateWaiters) wake(true);
   if (next.chatId) chatId = next.chatId;
   if (next.chat) {
     const existing = chats.findIndex((item) => item.id === next.chat.id);
+    const changed = existing < 0 || chats[existing].title !== next.chat.title;
     if (existing >= 0) chats[existing] = next.chat;
     else chats.unshift(next.chat);
-    renderHistory();
+    if (changed) renderHistory();
   }
-  if (state.model) $("modelName").textContent = humanModel(state.model);
+  updateStatus();
+  syncTerminalHint();
+  $("modelName").textContent = humanModel(state.model || selectedModel || detectedModel);
+  $("modelBtn").title = "Choose model · " + $("modelName").textContent;
+  if (state.workspace) setWorkspaceLabel(state.workspace);
+  $("terminalWorkspace").textContent = $("workspaceName").textContent;
   $("stopBtn").hidden = !state.running || state.ready || !!state.prompt;
   $("sendBtn").hidden = !$("stopBtn").hidden;
   const needsInput = !!state.prompt;
   $("sessionNotice").hidden =
     !needsInput && (!state.running || state.mode === "chat");
   if (needsInput) {
+    const working = document.querySelector(".work-label");
+    if (working) working.textContent = "Waiting for input";
     $("sessionNoticeText").textContent =
       state.prompt === "resume"
         ? "Choose a previous run, or start a new chat."
@@ -379,7 +424,10 @@ function updateState(next) {
   updateWelcome();
 }
 function updateWelcome() {
-  $("welcome").hidden = messages.size > 0;
+  const empty = messages.size === 0;
+  $("welcome").hidden = !empty;
+  $("view-chat").classList.toggle("fresh", empty);
+  $("starters").hidden = !empty || !!$("task").value.trim() || !!attachments.length;
   $("sendBtn").disabled =
     sending || !online || (!$("task").value.trim() && !attachments.length);
 }
@@ -447,6 +495,46 @@ function markdown(value) {
     })
     .join("");
 }
+function decorateAnswer(el, message) {
+  const head = document.createElement("div");
+  head.className = "answer-heading";
+  head.innerHTML = '<img alt="" width="21" height="21" src="/assets/bantam-mark-original.svg"/>Bantam';
+  el.prepend(head);
+  if (message.status === "working") return;
+  const info = document.createElement("span");
+  const metrics = message.metrics;
+  const parts = [];
+  const stop = { stopped:"Stopped", interrupted:"Interrupted", blocked:"Blocked", error:"Error" }[message.status];
+  if (stop) parts.push(stop);
+  if (metrics) {
+    if (metrics.verification && (!stop || metrics.verification !== "pass")) parts.push({pass:"Checks passed", fail:"Check failed", unverified:"Unverified"}[metrics.verification]);
+    if (Number.isFinite(metrics.durationMs)) parts.push((metrics.durationMs / 1000).toFixed(1) + " s");
+    if (metrics.turns) parts.push(metrics.turns + (metrics.turns === 1 ? " turn" : " turns"));
+    if (metrics.calls) parts.push(metrics.calls + (metrics.calls === 1 ? " call" : " calls"));
+  }
+  info.textContent = parts.filter(Boolean).join("  ·  ");
+  if (stop || ["fail","unverified"].includes(metrics?.verification)) info.className = "attention";
+  head.append(info);
+  const copy = document.createElement("button");
+  copy.className = "icon-button answer-copy";
+  copy.type = "button";
+  copy.title = "Copy response";
+  copy.setAttribute("aria-label",copy.title);
+  copy.innerHTML = icon("copy");
+  copy.onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(message.text);
+      toast("Response copied");
+    } catch {
+      const selection = window.getSelection(), range = document.createRange();
+      range.selectNodeContents(el.querySelector(".message-body"));
+      selection.removeAllRanges();
+      selection.addRange(range);
+      toast("Response selected. Use your copy shortcut.");
+    }
+  };
+  if (message.text) head.append(copy);
+}
 function messageView(message) {
   // Adopt the server's message IDs without inserting a second copy of the
   // message already painted locally. Older replay events cannot acknowledge it.
@@ -502,8 +590,8 @@ function messageView(message) {
   else if (message.status === "working")
     el.innerHTML =
       '<div class="working"><span class="working-dot"></span>' +
-      (message.optimistic ? "Sending…" : "Working…") +
-      "</div><details" +
+      '<span class="work-label">' + (message.optimistic ? "Sending…" : "Working…") +
+      '</span><span class="work-step"></span></div><details' +
       (open ? " open" : "") +
       '><summary>Activity</summary><pre class="activity-output"></pre></details>';
   else
@@ -518,6 +606,12 @@ function messageView(message) {
           esc(message.activity) +
           "</pre></details>"
         : "");
+  if (message.role === "assistant") decorateAnswer(el, message);
+  if (message.status === "working") {
+    const detail = el.querySelector("details");
+    detail.ontoggle = () => { if (detail.open) refreshActivity(); };
+    if (detail.open) refreshActivity();
+  }
   if (message.role === "assistant" && message.memory) {
     const receipt = document.createElement("div");
     receipt.className =
@@ -537,12 +631,15 @@ function messageView(message) {
   }
   updateWelcome();
   if (nearBottom || message.role === "user")
-    requestAnimationFrame(() =>
+    requestAnimationFrame(() => {
+      // A send already positioned the request above its reserved answer
+      // space. Later acknowledgements must not scroll that request away.
+      if ($("messages").querySelector("[data-response-space]")) return;
       $("conversation").scrollTo({
         top: $("conversation").scrollHeight,
         behavior: "instant",
-      }),
-    );
+      });
+    });
 }
 function cleanOutput(value) {
   return String(value)
@@ -551,17 +648,35 @@ function cleanOutput(value) {
     .replace(/\r/g, "");
 }
 let activityFrame = false;
-function output(data) {
-  log = (log + data).slice(-2000000);
-  terminal?.write(data);
-  if (!activityFrame) {
-    activityFrame = true;
-    requestAnimationFrame(() => {
-      activityFrame = false;
-      for (const el of document.querySelectorAll(".activity-output"))
-        el.textContent = cleanOutput(log).slice(-16000);
-    });
+// Mirror the last tool line the CLI already printed. The live display
+// never reads a model prompt or writes anything back to the session.
+function updateProgress(data) {
+  const progress = document.querySelector(".working");
+  if (!progress) return;
+  const line = cleanOutput(data);
+  const action = [...line.matchAll(/^  [·◆›] ([^\n]{1,160})/gm)].at(-1)?.[1];
+  if (action) progress.querySelector(".work-step").textContent = action;
+  const phase = [...line.matchAll(/bantam(?: swarm)? [⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] (thinking|writing|running|verifying|working)(?:[ ·]+(\d+s))?/g)].at(-1);
+  if (phase) {
+    const label = phase[1][0].toUpperCase() + phase[1].slice(1) + (phase[2] ? " · " + phase[2] : "");
+    const el = progress.querySelector(".work-label");
+    if (el.textContent !== label) el.textContent = label;
   }
+}
+function refreshActivity() {
+  if (activityFrame || !document.querySelector("details[open] .activity-output")) return;
+  activityFrame = true;
+  requestAnimationFrame(() => {
+    activityFrame = false;
+    for (const el of document.querySelectorAll("details[open] .activity-output"))
+      el.textContent = cleanOutput(log.tail()).slice(-16000);
+  });
+}
+function output(data) {
+  log.push(data);
+  terminal?.write(data);
+  updateProgress(data);
+  refreshActivity();
 }
 function attachEvents() {
   if (events) return;
@@ -609,6 +724,7 @@ async function load() {
     const data = await api("status");
     if (!data.webTerminal)
       throw Error("Restart bantamfactory serve to use the updated console.");
+    detectedModel = data.model || "";
     connection(true);
     updateState(data.session);
     const ws = state.workspace || data.workspace || "";
@@ -670,6 +786,7 @@ async function connect(options = {}) {
   }
 }
 async function waitReady(newRun = false) {
+  const sessionId = chatId;
   const deadline = Date.now() + 30000;
   while (Date.now() < deadline) {
     if (state.ready) return;
@@ -679,8 +796,23 @@ async function waitReady(newRun = false) {
       const result = await api("session/input", { data: "0\r" });
       updateState(result.session);
     }
-    await new Promise((resolve) => setTimeout(resolve, 250));
-    updateState(await api("session"));
+    // The server already announces state changes. Poll only if a stream
+    // event goes missing, and never send a pending message to another chat.
+    const notified = await new Promise((resolve) => {
+      const wake = (changed) => {
+        clearTimeout(timer);
+        stateWaiters.delete(wake);
+        resolve(changed);
+      };
+      const timer = setTimeout(() => wake(false), 1000);
+      stateWaiters.add(wake);
+    });
+    if (sessionId !== chatId) throw Error("The active chat changed.");
+    if (!notified) {
+      const check = await api("session");
+      if (sessionId !== chatId) throw Error("The active chat changed.");
+      updateState(check);
+    }
   }
   openTerminal();
   throw Error(
@@ -694,6 +826,13 @@ async function rawCommand(text) {
 async function submit(event) {
   event?.preventDefault();
   const draft = $("task").value.trim();
+  if (!attachments.length && ["/", "/commands", "/model", ":model"].includes(draft)) {
+    $("task").value = "";
+    $("task").dispatchEvent(new Event("input"));
+    if (draft.endsWith("model")) $("modelBtn").click();
+    else openCommands();
+    return;
+  }
   if ((!draft && !attachments.length) || sending) return;
   const text = [
     draft,
@@ -914,19 +1053,68 @@ async function selectModel(name) {
     toast(error.message, true);
   }
 }
-function openTerminal() {
-  closeDialogs();
-  $("terminalDialog").showModal();
+// The session belongs to the server, not to a terminal widget. Keep the
+// bounded transcript until the first open. Reuse pending downloads on a
+// double click and allow an offline load failure to be retried.
+const terminalAssets = new Map();
+function terminalAsset(file) {
+  if (terminalAssets.has(file)) return terminalAssets.get(file);
+  const loading = new Promise((resolve, reject) => {
+    const css = file.endsWith(".css");
+    const el = document.createElement(css ? "link" : "script");
+    if (css) el.rel = "stylesheet";
+    else el.async = false;
+    el.onload = () => resolve();
+    el.onerror = () => {
+      terminalAssets.delete(file);
+      el.remove();
+      reject(Error("Terminal resources could not load. Open the terminal again to retry."));
+    };
+    el[css ? "href" : "src"] = "/assets/" + file;
+    document.head.append(el);
+  });
+  terminalAssets.set(file, loading);
+  return loading;
+}
+function syncTerminalHint() {
+  const first = !state.running && !log.blocks.length;
+  $("startHint").hidden = !first;
+  $("terminalWorkspace").textContent = $("workspaceName").textContent;
+  $("connectTerminal").hidden = state.running || first;
+}
+async function openTerminal() {
+  syncTerminalHint();
+  const dialog = $("terminalDialog");
+  if (!dialog.open) {
+    closeDialogs();
+    dialog.showModal();
+  }
+  if (!terminal) {
+    $("terminal").textContent = "Opening terminal…";
+    try {
+      await Promise.all([
+        terminalAsset("xterm.css"),
+        terminalAsset("xterm.js"),
+        terminalAsset("addon-fit.js"),
+      ]);
+    } catch (error) {
+      $("startHint").hidden = true;
+      $("terminal").textContent = error.message;
+      return;
+    }
+    if (!dialog.open || terminal) return;
+    $("terminal").replaceChildren();
+  }
   if (!terminal) {
     terminal = new Terminal({
       fontFamily: "ui-monospace,Consolas,monospace",
-      fontSize: innerWidth < 700 ? 11 : 12,
+      fontSize: innerWidth < 700 ? 11 : 14,
       lineHeight: 1.35,
       scrollback: 8000,
       cursorBlink: true,
       theme: {
-        background: "#191919",
-        foreground: "#d1d1d1",
+        background: "#101217",
+        foreground: "#edeef4",
         cursor: "#e9b56a",
         selectionBackground: "#ffffff25",
       },
@@ -934,14 +1122,27 @@ function openTerminal() {
     fit = new FitAddon.FitAddon();
     terminal.loadAddon(fit);
     terminal.open($("terminal"));
-    if (log) terminal.write(log);
+    // Escape belongs to the dialog, even when xterm's textarea has focus.
+    // Send a literal Escape to the CLI with Shift-Escape.
+    terminal.attachCustomKeyEventHandler((event) => {
+      if (event.key !== "Escape" || event.shiftKey) return true;
+      if (event.type === "keydown") {
+        event.preventDefault();
+        dialog.close();
+      }
+      return false;
+    });
+    fitTerminal();
+    if (log.blocks.length) terminal.write(log.text());
     terminal.onData((data) => {
-      if (!state.running) return;
+      if (!state.running || !dialog.open) return;
+      const recipient = chatId, generation = currentGeneration;
       inputBuffer += data;
       clearTimeout(inputTimer);
       inputTimer = setTimeout(async () => {
         const data = inputBuffer;
         inputBuffer = "";
+        if (recipient !== chatId || generation !== currentGeneration) return;
         try {
           await api("session/input", { data });
         } catch (error) {
@@ -949,22 +1150,26 @@ function openTerminal() {
         }
       }, 15);
     });
-    terminal.onResize(({ cols, rows }) => {
-      if (state.running) api("session/resize", { cols, rows }).catch(() => {});
-    });
     new ResizeObserver(fitTerminal).observe($("terminal"));
   }
-  requestAnimationFrame(fitTerminal);
+  requestAnimationFrame(() => {
+    fitTerminal();
+    if (dialog.open && state.running && innerWidth > 700) terminal.focus();
+  });
 }
+let terminalSize = "";
 function fitTerminal() {
   if (!$("terminalDialog").open || !terminal) return;
   try {
     fit.fit();
   } catch {}
-  if (state.running)
-    api("session/resize", { cols: terminal.cols, rows: terminal.rows }).catch(
-      () => {},
-    );
+  if (!state.running || terminal.cols < 20 || terminal.rows < 5) return;
+  const key = [chatId, currentGeneration, terminal.cols, terminal.rows].join("/");
+  if (key === terminalSize) return;
+  terminalSize = key;
+  api("session/resize", { cols: terminal.cols, rows: terminal.rows }).catch(() => {
+    if (terminalSize === key) terminalSize = "";
+  });
 }
 async function runCommand(command) {
   closeDialogs();
@@ -1008,7 +1213,7 @@ function openCommands() {
   $("commandSearch").focus();
 }
 function renderCommands() {
-  const query = $("commandSearch").value.toLowerCase();
+  const query = $("commandSearch").value.toLowerCase().replace(/^\//, ":");
   commandItems = COMMANDS.filter((item) =>
     item.join(" ").toLowerCase().includes(query),
   );
@@ -1257,6 +1462,8 @@ function setWorkspaceLabel(path) {
   $("workspaceName").textContent =
     path.replace(/\/$/, "").split("/").at(-1) || path || "Workspace";
   $("workspaceName").title = path;
+  $("welcomeProject").textContent = $("workspaceName").textContent;
+  $("welcomeFolder").title = path;
 }
 let pickDir = null,
   pickerRequest = 0;
@@ -1483,6 +1690,39 @@ document.addEventListener("click", (event) => {
     })[target.dataset.option]?.();
   }
 });
+function panel(collapsed) {
+  document.body.classList.toggle("panel-collapsed", collapsed);
+  $("collapsePanel").setAttribute("aria-expanded", String(!collapsed));
+  $("collapsePanel").setAttribute("aria-label", collapsed ? "Show sidebar" : "Collapse sidebar");
+}
+panel(storage.get("collapsed") === "yes");
+$("collapsePanel").onclick = () => {
+  const collapsed = !document.body.classList.contains("panel-collapsed");
+  storage.set("collapsed", collapsed ? "yes" : "no");
+  panel(collapsed);
+};
+$("filesShortcut").onclick = () => { sidebar(false); openFiles(); };
+$("terminalShortcut").onclick = openTerminal;
+$("welcomeFolder").onclick = openWorkspace;
+$("starters").onclick = (event) => {
+  const draft = event.target.closest("button")?.dataset.draft;
+  const input = $("task");
+  if (!draft || input.value.trim()) return;
+  input.value = draft;
+  input.dispatchEvent(new Event("input"));
+  input.focus();
+};
+$("searchChats").onclick = () => {
+  const input = $("chatFilter");
+  input.hidden = !input.hidden;
+  $("searchChats").setAttribute("aria-expanded", String(!input.hidden));
+  if (!input.hidden) input.focus();
+  else { input.value = ""; renderHistory(); $("searchChats").focus(); }
+};
+$("chatFilter").oninput = renderHistory;
+$("chatFilter").onkeydown = (e) => {
+  if (e.key === "Escape") { e.stopPropagation(); $("searchChats").click(); }
+};
 $("menuBtn").onclick = () => sidebar(!$("sidebar").classList.contains("open"));
 $("sidebarScrim").onclick = () => sidebar(false);
 $("newChat").onclick = newChat;
@@ -1577,7 +1817,7 @@ $("applyCustomModel").onclick = () => {
   selectModel(model);
 };
 $("liveModels").onclick = () => runCommand(":model");
-$("connectTerminal").onclick = async () => {
+$("startTerminal").onclick = $("connectTerminal").onclick = async () => {
   try {
     await connect();
     fitTerminal();
@@ -1589,7 +1829,9 @@ $("connectTerminal").onclick = async () => {
 $("terminalForm").onsubmit = async (event) => {
   event.preventDefault();
   try {
+    const existed = state.running;
     await connect();
+    if (!existed) await waitReady(true);
     const result = await api("session/input", {
       data: $("terminalMessage").value + "\r",
     });
@@ -1610,7 +1852,7 @@ $("commandForm").onsubmit = async (event) => {
 };
 $("downloadLog").onclick = () =>
   download(
-    new Blob([cleanOutput(log)], { type: "text/plain" }),
+    new Blob([cleanOutput(log.text())], { type: "text/plain" }),
     "bantam-session.txt",
   );
 $("refreshIntegrations").onclick = loadIntegrations;

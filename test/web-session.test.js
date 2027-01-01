@@ -10,8 +10,8 @@ const fixture = fileURLToPath(
   new URL("./fixtures/web-cli.mjs", import.meta.url),
 );
 const ttyOptions = { skip: process.platform === "win32", timeout: 10000 };
-async function until(predicate) {
-  const deadline = Date.now() + 5000;
+async function until(predicate, timeout = 5000) {
+  const deadline = Date.now() + timeout;
   while (!predicate()) {
     if (Date.now() > deadline)
       throw new Error("Timed out waiting for the web terminal");
@@ -200,5 +200,75 @@ test(
     session.input("n\r");
     await until(() => session.snapshot().ready);
     assert.equal(session.snapshot().prompt, null);
+  },
+);
+
+test(
+  "browser chat waits for the real CLI answer after tool output and preserves multiline requests",
+  { ...ttyOptions, timeout: 25000 },
+  async (t) => {
+    const { createServer } = await import("node:http");
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "bantam-chat-turn-"));
+    const dir = path.join(root, "demo");
+    fs.mkdirSync(dir);
+    fs.writeFileSync(path.join(dir, "notes.txt"), "Reviewed in blue.");
+    const requests = [];
+    const server = createServer(async (req, res) => {
+      let input = "";
+      for await (const data of req) input += data;
+      res.setHeader("Content-Type", "application/json");
+      if (req.url.endsWith("/tokenize")) return res.end('{"tokens":[0]}');
+      if (!req.url.endsWith("/chat/completions"))
+        return res.end('{"status":"ok","data":[{"id":"fixture"}]}');
+      requests.push(JSON.parse(input));
+      const action = requests.length === 1
+        ? { a: "read_file", p: "notes.txt" }
+        : { a: "respond", text: "**Blue.** The notes were reviewed." };
+      res.end(JSON.stringify({
+        choices: [{
+          index: 0, finish_reason: "stop",
+          message: { role: "assistant", content: JSON.stringify(action) },
+        }],
+        usage: { prompt_tokens: 128, completion_tokens: 14 },
+      }));
+    });
+    await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+    const endpoint = "http://127.0.0.1:" + server.address().port;
+    const session = createWebSession({
+      argv: ["web", "--workspace", dir, "--model", "fixture",
+        "--api-url", endpoint + "/v1", "--api-dialect", "chat",
+        "--no-ground", "--no-pregate", "--no-factory"],
+      environment: {
+        PATH: process.env.PATH, LANG: "C.UTF-8", HOME: root,
+        BANTAM_HOME: path.join(root, ".bantam"),
+        BANTAM_GPU_HANDOFF: "off", BANTAM_ENDPOINT: endpoint,
+        BANTAM_STREAM: "0", BANTAM_SKIP_GRAMMAR_CHECK: "1",
+      },
+    });
+    t.after(async () => {
+      session.close();
+      await until(() => !session.snapshot().running);
+      server.closeAllConnections();
+      server.close();
+      fs.rmSync(root, { recursive: true, force: true });
+    });
+    const completed = [];
+    session.subscribe(event => {
+      if (event.type === "message" && event.message.role === "assistant"
+          && event.message.status !== "working") completed.push(event.message);
+    });
+    session.start({ maxTurns: 4 });
+    await until(() => session.snapshot().ready, 12000);
+    assert.equal(session.snapshot().model, "fixture");
+    session.message("Read notes.txt.\n\n    What color?");
+    await until(() => !!completed.length, 10000);
+    assert.equal(completed.length, 1);
+    assert.equal(completed[0].text, "**Blue.** The notes were reviewed.");
+    assert.equal(completed[0].metrics.calls, 2);
+    assert.equal(completed[0].metrics.turns, 2);
+    assert.ok(completed[0].metrics.durationMs >= 0);
+    assert.equal(requests.length, 2);
+    assert.match(JSON.stringify(requests[1].messages), /Reviewed in blue/);
+    assert.equal(session.messages().length, 2);
   },
 );

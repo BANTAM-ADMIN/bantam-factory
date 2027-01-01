@@ -27,3 +27,32 @@ export function parseNetworkApproval(answer) {
   if (["y", "yes", "once"].includes(t)) return "allow-once";
   return "deny";
 }
+
+/**
+ * Group a rapid paste before interpreting any commands. Trim once at the
+ * outer boundary so examples and browser messages keep their blank lines
+ * and indentation. Approvals bypass the buffer and cancel queued input.
+ */
+export function createPasteBuffer(onRequest, delayMs = 150) {
+  let lines = [];
+  let timer;
+  function clear() {
+    clearTimeout(timer);
+    timer = undefined;
+    lines = [];
+  }
+  function flush() {
+    const request = lines.join("\n").trim();
+    clear();
+    if (request) onRequest(request);
+  }
+  return {
+    push(line) {
+      if (!lines.length && !line.trim()) return;
+      lines.push(line);
+      clearTimeout(timer);
+      timer = setTimeout(flush, delayMs);
+    },
+    clear,
+  };
+}

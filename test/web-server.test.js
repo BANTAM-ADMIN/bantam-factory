@@ -64,7 +64,11 @@ async function fixture(t) {
 
 test("the web frontend serves local assets and gates every session and factory endpoint", async (t) => {
   const { base, api } = await fixture(t);
-  assert.equal((await fetch(base)).status, 200);
+  const page = await fetch(base);
+  assert.equal(page.status, 200);
+  const html = await page.text();
+  assert.match(html, /id="terminalShortcut"/);
+  assert.doesNotMatch(html, /xterm\.js|xterm\.css|addon-fit\.js/);
   for (const route of [
     "session",
     "session/events",
@@ -98,6 +102,10 @@ test("the web frontend serves local assets and gates every session and factory e
     "xterm.js",
     "addon-fit.js",
     "manrope-400.ttf",
+    "manrope-400.woff2",
+    "manrope-700.woff2",
+    "bantam-mark-original.svg",
+    "xterm.css",
     "bantam-mark.svg",
   ])
     assert.equal((await fetch(base + "/assets/" + asset)).status, 200);

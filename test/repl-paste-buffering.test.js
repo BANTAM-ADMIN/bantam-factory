@@ -3,40 +3,16 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-// We test the paste-buffering logic in isolation by simulating the timing.
-// The actual implementation lives in bin/bantam.js's repl() function.
+import { createPasteBuffer } from "../src/repl-input.js";
 
-function createPasteBuffer() {
-  let buffer = [];
-  let timer = null;
-  const WINDOW_MS = 150;
+function recordingBuffer() {
   const processed = [];
-
-  function flush() {
-    timer = null;
-    if (buffer.length === 0) return;
-    const combined = buffer.join("\n").trim();
-    buffer = [];
-    if (combined) processed.push(combined);
-  }
-
-  function scheduleFlush() {
-    if (timer) clearTimeout(timer);
-    timer = setTimeout(flush, WINDOW_MS);
-  }
-
-  function handleLine(line) {
-    const s = line.trim();
-    if (!s) { scheduleFlush(); return; }
-    buffer.push(s);
-    scheduleFlush();
-  }
-
-  return { handleLine, flush, processed, get buffer() { return buffer; } };
+  const { push: handleLine, clear } = createPasteBuffer(line => processed.push(line));
+  return { handleLine, clear, processed };
 }
 
 test("single line is processed after window", async () => {
-  const pb = createPasteBuffer();
+  const pb = recordingBuffer();
   pb.handleLine("hello world");
   await new Promise(r => setTimeout(r, 200));
   assert.equal(pb.processed.length, 1);
@@ -44,7 +20,7 @@ test("single line is processed after window", async () => {
 });
 
 test("rapid multi-line paste is combined into one request", async () => {
-  const pb = createPasteBuffer();
+  const pb = recordingBuffer();
   pb.handleLine("line one");
   pb.handleLine("line two");
   pb.handleLine("line three");
@@ -54,7 +30,7 @@ test("rapid multi-line paste is combined into one request", async () => {
 });
 
 test("slow typing produces separate requests", async () => {
-  const pb = createPasteBuffer();
+  const pb = recordingBuffer();
   pb.handleLine("first");
   await new Promise(r => setTimeout(r, 200));
   assert.equal(pb.processed.length, 1);
@@ -67,10 +43,25 @@ test("slow typing produces separate requests", async () => {
 });
 
 test("empty line flushes the buffer", async () => {
-  const pb = createPasteBuffer();
+  const pb = recordingBuffer();
   pb.handleLine("some text");
   pb.handleLine("");  // empty line triggers flush
   await new Promise(r => setTimeout(r, 200));
   assert.equal(pb.processed.length, 1);
   assert.equal(pb.processed[0], "some text");
+});
+
+test("a paste preserves indentation and blank lines inside the request", async () => {
+  const pb = recordingBuffer();
+  for (const line of ["  explain this", "", "def f():", "    return 7", ""]) pb.handleLine(line);
+  await new Promise(r => setTimeout(r, 200));
+  assert.deepEqual(pb.processed, ["explain this\n\ndef f():\n    return 7"]);
+});
+
+test("an approval or interrupt discards previously queued paste input", async () => {
+  const pb = recordingBuffer();
+  pb.handleLine("yes");
+  pb.clear();
+  await new Promise(r => setTimeout(r, 200));
+  assert.deepEqual(pb.processed, []);
 });

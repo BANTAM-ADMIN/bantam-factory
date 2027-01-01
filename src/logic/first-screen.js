@@ -14,9 +14,80 @@
 const ANSI_RE = /\x1b\[[0-9;]*m/g;
 const RESET = "\x1b[0m";
 
+// Common terminal cells. Keep the hot ASCII path (and the progress
+// indicator's line art) cheap. Segment non-Latin paths and joined emoji
+// only on demand so neither wrapping nor elision splits a grapheme.
+let segmenter;
+const singleCells = /^[\x20-\x7e\xa0-\u02ff\u2000-\u200a\u2010-\u2027\u2500-\u28ff]*$/;
+function clusters(text) {
+  segmenter ??= new Intl.Segmenter(undefined, { granularity: "grapheme" });
+  return segmenter.segment(text);
+}
+
+function cells(cluster) {
+  if (/^[\p{Mark}\p{Cf}\p{Cc}]+$/u.test(cluster)) return 0;
+  if (/[\p{Emoji_Presentation}\ufe0f\u20e3]/u.test(cluster)) return 2;
+  const cp = cluster.codePointAt(0);
+  return (cp >= 0x1100 && cp <= 0x115f) ||
+    (cp >= 0x2e80 && cp <= 0xa4cf && cp !== 0x303f) ||
+    (cp >= 0xac00 && cp <= 0xd7a3) || (cp >= 0xf900 && cp <= 0xfaff) ||
+    (cp >= 0xfe10 && cp <= 0xfe19) || (cp >= 0xfe30 && cp <= 0xfe6f) ||
+    (cp >= 0xff01 && cp <= 0xff60) || (cp >= 0xffe0 && cp <= 0xffe6) ||
+    (cp >= 0x20000 && cp <= 0x3fffd) ? 2 : 1;
+}
+
 /** Printable width of a string that may carry SGR colour sequences. */
 export function visibleWidth(s) {
-  return String(s).replace(ANSI_RE, "").length;
+  const text = String(s).replace(ANSI_RE, "");
+  if (singleCells.test(text)) return text.length;
+  let w = 0;
+  for (const { segment } of clusters(text)) w += cells(segment);
+  return w;
+}
+
+/** Wrap plain text at spaces, preserving indentation and long identifiers. */
+export function wrapPlain(value, max) {
+  const width = Math.max(2, max);
+  const lines = [];
+  for (const raw of String(value).split("\n")) {
+    if (visibleWidth(raw) <= width) {
+      lines.push(raw);
+      continue;
+    }
+    let line = "", n = 0;
+    for (const word of raw.match(/\S+|\s+/g) || []) {
+      const w = visibleWidth(word);
+      if (n && n + w > width && line.trim()) {
+        lines.push(line.trimEnd());
+        line = "";
+        n = 0;
+        if (!word.trim()) continue;
+      }
+      if (n + w <= width) {
+        line += word;
+        n += w;
+      } else if (singleCells.test(word)) {
+        const chunk = line + word;
+        let i = 0;
+        for (; i + width < chunk.length; i += width) lines.push(chunk.slice(i, i + width));
+        line = chunk.slice(i);
+        n = line.length;
+      } else {
+        for (const { segment } of clusters(word)) {
+          const size = cells(segment);
+          if (n + size > width) {
+            lines.push(line);
+            line = "";
+            n = 0;
+          }
+          line += segment;
+          n += size;
+        }
+      }
+    }
+    if (line) lines.push(line);
+  }
+  return lines;
 }
 
 /** Pad to a visible width WITHOUT slicing — cutting a raw string can split an
@@ -53,12 +124,17 @@ export function columnBudget(cols, birdW = 22, gap = GAP) {
 export function elideMiddle(s, max) {
   const str = String(s);
   if (max <= 0) return "";
-  if (str.length <= max) return str;
+  if (visibleWidth(str) <= max) return str;
   if (max <= 1) return "…";
   const keep = max - 1;
   const head = Math.ceil(keep / 2);
   const tail = keep - head;
-  return str.slice(0, head) + "…" + (tail ? str.slice(-tail) : "");
+  if (singleCells.test(str)) return str.slice(0, head) + "…" + (tail ? str.slice(-tail) : "");
+  const glyphs = Array.from(clusters(str), item => item.segment);
+  let left = 0, right = glyphs.length, before = head, after = tail;
+  while (left < right && (before -= cells(glyphs[left])) >= 0) left++;
+  while (right > left && (after -= cells(glyphs[right - 1])) >= 0) right--;
+  return glyphs.slice(0, left).join("") + "…" + glyphs.slice(right).join("");
 }
 
 /**

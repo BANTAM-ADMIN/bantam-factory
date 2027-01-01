@@ -21,7 +21,8 @@ import { parseRunTurnLimit } from "../src/run-turn-limit.js";
 import { openWorkerControl } from "../src/foreman-worker-control.js";
 import { ModelClient, detectEndpoint } from "../src/model.js";
 import { DEFAULT_SANDBOX_IMAGE } from "../src/executor.js";
-import { renderFirstScreen, columnBudget, elideMiddle, visibleWidth } from "../src/logic/first-screen.js";
+import { elideMiddle, visibleWidth, wrapPlain } from "../src/logic/first-screen.js";
+import { palette, sessionBanner, answerHeading, answerLine, completeCommand, commandAlias } from "../src/logic/chat-display.js";
 import { detectCodex } from "../src/logic/codex-detect.js";
 import { loadConnection, saveConnection, clearConnection, confirmCodexConsent, discoverOpenAiServers } from '../src/first-run.js';
 import { setupWizard, startManagedStock } from '../src/setup-wizard.js';
@@ -169,7 +170,7 @@ import {
 import { readPinnedExperimentBinding } from "../src/pinned-experiment-binding.js";
 import { classifyInteractiveResult, verificationDetailLines, demonstrationOf, editedPathsOf } from "../src/interactive-verdict.js";
 import { emitAboveInput, redrawInput } from "../src/interactive-display.js";
-import { routeInputLine, parseNetworkApproval } from "../src/repl-input.js";
+import { routeInputLine, parseNetworkApproval, createPasteBuffer } from "../src/repl-input.js";
 import { bufferingFilterIn, liveStatusSuffix, stallExplanation } from "../src/repl-progress.js";
 import { isStateCommand, resolveStateHome, runStateCommand } from "../src/state-cli.js";
 import { LaneRunBridge } from "../src/lane-run.js";
@@ -222,7 +223,9 @@ const savedApi = loadApiConfig();
 if (savedApi?.presets) {
   cliModelOptions.__presets = savedApi.presets;
 }
-const cmd = args._[0];
+// "web" is the loopback-only shortcut. Keep "serve" for explicit LAN use.
+const browserChat = args._[0] === "web";
+const cmd = browserChat ? "serve" : args._[0];
 if (args.commonplace && args['no-commonplace']) { console.error('Choose --commonplace or --no-commonplace'); process.exit(2); }
 if (args.commonplace) process.env.BANTAM_COMMONPLACE = '1';
 if (args['no-commonplace']) delete process.env.BANTAM_COMMONPLACE;
@@ -389,11 +392,8 @@ if (args["no-rooster"]) roosterOn = false;
 if (args.rooster) roosterOn = true;
 
 // Palette — a bantam is a small, scrappy rooster: coral comb, golden plume, teal beak.
-const C = {
-  comb: "38;2;232;85;63", plume: "38;2;224;168;60", beak: "38;2;90;200;210",
-  paper: "38;2;225;223;216", dim: "38;2;120;122;132", rule: "38;2;70;72;82",
-  good: "38;2;90;200;120", bad: "38;2;229;86;75",
-};
+const C = palette;
+let animateAfterReply = Boolean(args.rooster);
 const stripAnsi = (s) => String(s).replace(/\x1b\[[0-9;]*m/g, "");
 const TERMINAL_ESCAPE_RE = /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1b\\))/g;
 const safeShellOutput = (s) => String(s)
@@ -422,9 +422,9 @@ function ansiBannerArt() {
   } catch { return null; }
 }
 
-function renderBanner({ profileName, workspace, verify, tty, servedModel = null, servedAt = null }) {
+function renderBanner({ profileName, workspace, verify, tty, auto = false, servedModel = null, servedAt = null }) {
   const home = process.env.HOME || "";
-  const dir = home && workspace.startsWith(home) ? "~" + workspace.slice(home.length) : workspace;
+  const dir = home && (workspace === home || workspace.startsWith(home + path.sep)) ? "~" + workspace.slice(home.length) : workspace;
   const verifyBit = verify ? paint(C.dim, "verify ") + paint(C.beak, verify) : paint(C.dim, "no verifier");
   // The trajectory trade is real (quality vs prefix-cache speed) and the mode
   // was invisible — an env var nobody could see chose how every prompt was
@@ -441,42 +441,19 @@ function renderBanner({ profileName, workspace, verify, tty, servedModel = null,
     ? "type a request · :swarm for parallel help · :help · Ctrl-C to stop · exit"
     : 'type a request, or "exit"');
 
-  // The first screen is a compact card: the idle sprite, the wordmark, and one
-  // `key   value` column, aligned near the prompt (src/logic/first-screen.js).
-  // The 29-row pixel banner it replaces printed from column 0 with no width
-  // awareness and was preceded by two grey metadata lines — the model was named
-  // before the logo was. The full art still plays in `bantam strut`. Opt out
-  // with BANTAM_ASCII_BANNER=1 for the lean text banner below.
   if (tty && USE_COLOR && !process.env.BANTAM_ASCII_BANNER) {
-    const frame = loadAnimations("full")?.idle?.frames?.[0];
-    const bird = typeof frame === "string" ? frame.replace(/\n$/, "").split("\n") : null;
-    const K = (k) => paint(C.dim, k.padEnd(9));
-    const sandboxMode = process.env.BANTAM_SHELL_SANDBOX ?? "docker";
-    const netOn = process.env.BANTAM_SHELL_NETWORK === "1" || Boolean(args["dangerously-allow-net"]);
-    const sandbox = sandboxMode === "docker"
-      ? paint(C.paper, "docker") + paint(C.dim, ` · ${process.env.BANTAM_DOCKER_IMAGE ?? DEFAULT_SANDBOX_IMAGE} · `) + (netOn ? paint(C.comb, "network on") : paint(C.dim, "offline"))
-      : paint(C.comb, sandboxMode) + paint(C.dim, " — no container isolation");
-    // Fit an 80-column terminal: the model id and the path are the two values
-    // with no upper bound, so they are elided to what the column can hold.
-    const budget = columnBudget(process.stdout.columns, bird ? Math.max(...bird.map(visibleWidth)) : 22) - 9; // minus the key
-    const host = servedAt ? String(servedAt).replace(/^https?:\/\//, "") : "";
-    const modelName = elideMiddle(servedModel || profileName, Math.max(12, budget - (host ? host.length + 2 : 0)));
-    const modelCell = paint(C.paper, modelName) + (host ? paint(C.dim, `  ${host}`) : "");
-    const lines = [
-      paint(`1;${C.plume}`, "BANTAM") + (PKG_VERSION ? paint(C.dim, `  v${PKG_VERSION}`) : ""),
-      paint(C.dim, "a scrappy little terminal agent"),
-      "",
-      K("model") + modelCell,
-      K("dir") + paint(C.paper, elideMiddle(dir, Math.max(12, budget))),
-      K("verify") + (verify ? paint(C.beak, elideMiddle(verify, 24)) : paint(C.dim, "none")) + "   " + K("context") + (live === "rebuild" ? paint(C.dim, live) : paint(C.beak, `${live} (cache-fast)`)),
-      K("sandbox") + sandbox,
-      "",
-      paint(C.dim, "type a request · :help · Ctrl-C stops · exit"),
-      paint(C.beak, ":swarm") + paint(C.dim, "  one chat with parallel workers"),
-      "",
-    ];
-    const card = renderFirstScreen({ cols: process.stdout.columns, bird, lines, paint: (t) => paint(C.rule, t) });
-    if (card) return ["", card, ""].join("\n");
+    const cols = process.stdout.columns || 80, rows = process.stdout.rows;
+    const frame = cols >= 69 && (!rows || rows >= 18) ? loadAnimations("micro")?.idle?.frames?.[0] : null;
+    const mode = process.env.BANTAM_SHELL_SANDBOX ?? "docker";
+    const network = envTruthy("BANTAM_SHELL_NETWORK") || Boolean(args["dangerously-allow-net"]);
+    const host = servedAt ? String(servedAt).replace(/^https?:\/\//, "").replace(/^[^/]*@/, "").split(/[?#]/)[0] : "";
+    return sessionBanner({
+      cols, rows, bird: frame?.trimEnd().split("\n"), version: PKG_VERSION,
+      model: servedModel || profileName, host, dir, verify, auto,
+      context: live === "rebuild" ? live : `${live}  ·  cache reuse`,
+      sandbox: mode === "docker" ? `Docker  ·  ${process.env.BANTAM_DOCKER_IMAGE ?? DEFAULT_SANDBOX_IMAGE}` : mode,
+      isolated: mode === "docker", network, installs: envTruthy("BANTAM_ALLOW_INSTALLS"), paint,
+    });
   }
 
   // Fallback text rooster.
@@ -1232,6 +1209,13 @@ if (cmd === "doctor" || cmd === "setup") {
   process.exit(0);
 }
 
+// The web server owns no interactive model. Its child CLI chooses a
+// backend when a session starts. Do not initialize a second client here.
+if (cmd === "serve") {
+  await serveCommand();
+  process.exit(0);
+}
+
 const explicitCodexRequested = args.codex === true;
 const explicitApiRequested = args.deepseek === true
   || typeof args["api-url"] === "string"
@@ -1487,7 +1471,7 @@ const activeModelLocation = usingCodex
 // this line would only put grey metadata above the logo. Every other command
 // (run/exec/eval, a pipe, --ascii) still gets it — that is where the
 // "what is actually serving" question matters for comparable eval numbers.
-const interactiveCard = (cmd === undefined || cmd === "chat") && Boolean(process.stdout.isTTY) && USE_COLOR && !process.env.BANTAM_ASCII_BANNER;
+const interactiveCard = (cmd === undefined || cmd === "chat") && Boolean(process.stdin.isTTY && process.stdout.isTTY) && USE_COLOR && !process.env.BANTAM_ASCII_BANNER;
 if (!interactiveCard) process.stderr.write(`model: ${activeModelId || "unknown"} @ ${activeModelLocation}\n`);
 // Context mode, resolved once and pushed back into the environment that
 // src/agent.js reads per turn — so `:context` mid-session takes effect on the
@@ -2129,9 +2113,6 @@ if (cmd === undefined || cmd === "chat") {
   const ok = await model.health();
   console.log(ok ? "ok" : "unreachable");
   process.exit(ok ? 0 : 1);
-} else if (cmd === "serve") {
-  await serveCommand();
-  process.exit(0);
 } else if (cmd === "fight") {
   // Fight Night for anyone: fan the current workspace + a task across chosen
   // corners, judge, and emit the postmortem card + replayable page.
@@ -3705,13 +3686,16 @@ function cliModelOptions(overrides = {}) {
 
 async function serveCommand() {
   if (args.help) {
-    console.log(`Usage: bantam serve [--port 4173] [--host 0.0.0.0] [--workspace .] [--verify "..."] [--token X]
+    console.log(`Usage: bantam web [--port 4173] [--workspace .]  (this computer only)\n       bantam serve [--port 4173] [--host 0.0.0.0] [--workspace .] [--verify "..."] [--token X]
 
 Host a phone-friendly web UI that drives BANTAM. Type a task, watch it work turn by turn.
 The API is gated by a token (printed on start). Runs execute shell in BANTAM's sandbox — use on a trusted network only.`);
     return;
   }
-  const host = typeof args.host === "string" ? args.host : "0.0.0.0";
+  if (browserChat && args.host && !["127.0.0.1", "localhost"].includes(args.host)) {
+    fail("bantam web is local only. Use bantam serve --host ADDRESS for a shared console.");
+  }
+  const host = browserChat ? "127.0.0.1" : typeof args.host === "string" ? args.host : "0.0.0.0";
   const port = Number(args.port) || 4173;
   let workspace = path.resolve(args.workspace || ".");
   try { if (!fs.statSync(workspace).isDirectory()) { console.error(`workspace is not a directory: ${workspace}`); process.exit(2); } }
@@ -3721,7 +3705,8 @@ The API is gated by a token (printed on start). Runs execute shell in BANTAM's s
   const shortDir = (d) => { const h = os.homedir(); return h && d.startsWith(h) ? "~" + d.slice(h.length) : d; };
 
   let ep = typeof args.endpoint === "string" ? args.endpoint : null;
-  if (!ep) { try { ep = await detectEndpoint(); } catch { ep = null; } }
+  const external = args.codex || args["api-url"] || args.deepseek || process.env.BANTAM_API_URL;
+  if (!ep && !external) { try { ep = await detectEndpoint(); } catch { ep = null; } }
 
   // KB stats for the header, recomputed on every workspace change. buildGrounding walks the whole
   // tree synchronously and is NOT cycle-safe, so a huge folder or a symlink loop would peg the single
@@ -3747,6 +3732,9 @@ The API is gated by a token (printed on start). Runs execute shell in BANTAM's s
     return true;
   };
   const computeKb = (ws) => {
+    // The chat workspace never renders the legacy API's index totals.
+    // Grounding still runs inside the CLI when the user sends a request.
+    if (browserChat || args["no-ground"]) return null;
     try {
       if (!treeIsSmallEnough(ws)) return null;   // too big / cyclic — skip KB, keep the server alive
       const g = buildGrounding(ws);
@@ -3783,7 +3771,7 @@ The API is gated by a token (printed on start). Runs execute shell in BANTAM's s
   };
 
   const verifyDefault = typeof args.verify === "string" ? args.verify : "";
-  let modelId = null;
+  let modelId = typeof args.model === "string" ? args.model : external ? (args.codex ? "Codex" : "API model") : null;
   const getStatus = async () => {
     if (!modelId && ep) modelId = await fetchModelId(ep, 2500).catch(() => null);
     return { model: modelId || (ep ? "local model" : "no model server"), workspace: shortDir(workspace), endpoint: ep, kb, verify: verifyDefault };
@@ -3818,13 +3806,15 @@ The API is gated by a token (printed on start). Runs execute shell in BANTAM's s
   try { server = await startBantamServer({ host, port, token, getStatus, runTask, listDir, setWorkspace }); }
   catch (e) { console.error(`could not start server on ${host}:${port} — ${e.message}`); process.exit(1); }
 
-  const url = (h) => `http://${h}:${port}/?t=${token}`;
+  const url = (h) => `http://${h}:${port}/?t=${encodeURIComponent(token)}`;
   console.log(`\n  \x1b[1;38;2;224;168;60mBANTAM\x1b[0m web UI — serving ${shortDir(workspace)}`);
-  console.log(`  model: ${ep ? (modelId || ep) : "\x1b[38;2;229;86;75mno model server reachable\x1b[0m (runs will retry detection)"}`);
-  console.log(`\n  local:  ${url("localhost")}`);
-  for (const a of lanAddresses()) console.log(`  phone:  ${url(a)}`);
-  console.log(`\n  token ${token} — the API is unreachable without it.`);
-  console.log(`  runs execute shell in the sandbox; keep this on a trusted network. Ctrl-C to stop.\n`);
+  console.log(`  model: ${modelId || ep || "Automatic selection on connect"}`);
+  console.log(`\n  local:  ${url(browserChat ? "127.0.0.1" : "localhost")}`);
+  if (!browserChat && !["127.0.0.1", "localhost", "::1"].includes(host)) for (const a of lanAddresses()) console.log(`  phone:  ${url(a)}`);
+  if (!browserChat) console.log(`\n  token ${token} — the API is unreachable without it.`);
+  console.log(browserChat
+    ? "  Open the local link in a browser. Keep it private. Ctrl-C stops the server.\n"
+    : "  Runs execute shell in the sandbox. Use a trusted network. Ctrl-C to stop.\n");
 
   await new Promise((resolve) => {
     const stop = () => { try { server.close(); } catch { /* */ } resolve(); };
@@ -4132,19 +4122,8 @@ function describeAction(a) {
 // Word-wrap text to the terminal width instead of hard-slicing it, so a long line
 // (a harness note, a reasoning glimpse, command output) is never cut mid-sentence.
 function wrapForTerminal(s, pad = 6, maxWidth = Infinity) {
-  const width = Math.max(50, Math.min(maxWidth, (process.stdout.columns || 100) - pad));
-  const lines = [];
-  for (const raw of String(s).split("\n")) {
-    if (raw.length <= width) { lines.push(raw); continue; }
-    let cur = "";
-    for (const w of raw.split(" ")) {
-      if (cur && cur.length + 1 + w.length > width) { lines.push(cur); cur = w; }
-      else cur = cur ? cur + " " + w : w;
-      while (cur.length > width) { lines.push(cur.slice(0, width)); cur = cur.slice(width); }
-    }
-    if (cur) lines.push(cur);
-  }
-  return lines;
+  const width = Math.max(12, Math.min(maxWidth, (process.stdout.columns || 100) - pad));
+  return wrapPlain(s, width);
 }
 
 // Turn the current activity phase (set by the agent's "activity" events) into a heartbeat
@@ -4274,7 +4253,16 @@ function makeInteractiveLogger(emit, activity = {}) {
       // Quiet by default; edits get plume, shell/query get beak — so changes and commands scan.
       if (line) {
         const col = EDIT_VERBS.has(a.a) ? C.plume : (a.a === "shell" || a.a === "query") ? C.beak : C.dim;
-        out(`  ${paint(col, line)}`);
+        if (interactiveCard) {
+          const tag = EDIT_VERBS.has(a.a) ? "◆" : a.a === "shell" ? "›" : "·";
+          const safe = safeShellOutput(line).replace(/[\r\n]/g, " ");
+          // Show the full shell command, including flags in the middle.
+          // File paths can keep both ends without flooding the conversation.
+          const lines = a.a === "shell" ? wrapForTerminal(safe)
+            : [elideMiddle(safe, Math.max(12, (process.stdout.columns || 100) - 6))];
+          for (const [i, text] of lines.entries())
+            out(`  ${paint(col, i ? " " : tag)} ${paint(col, text)}`);
+        } else out(`  ${paint(col, line)}`);
       }
     } else if (e.type === "shell_output" && lastAction === "shell") {
       if (liveShellTruncated) return;
@@ -4341,6 +4329,10 @@ function makeInteractiveLogger(emit, activity = {}) {
     process.stderr.write(`\r  \u{1F9ED} indexing code KB  [${"#".repeat(filled)}${"-".repeat(width - filled)}] ${e.done.toLocaleString()}/${e.total.toLocaleString()} files`);
     if (e.done >= e.total) process.stderr.write("\r\u001b[2K");
   } else if (e.type === "grounding_state") {
+    if (interactiveCard && !e.tooLarge) {
+      if (e.enabled) out(`  ${dim("· Index ready  " + e.files.toLocaleString() + " files")}`);
+      return;
+    }
     process.stderr.write(e.enabled
       ? `  🧭 code KB: ${e.files.toLocaleString()} files${e.buildMs >= 50 ? ` indexed in ${(e.buildMs / 1000).toFixed(1)}s` : " ready"} — \`query\` answers defines/symbols/deps/flow\n`
       : e.tooLarge
@@ -4384,15 +4376,15 @@ async function repl() {
     process.exit(1);
   }
   const tty = Boolean(process.stdin.isTTY && process.stdout.isTTY);
-  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+  const rl = readline.createInterface({ input: process.stdin, output: process.stdout, ...(tty ? { completer: completeCommand } : {}) });
   let swarmInfo = null;
   let swarmLimit = null;
   let swarmWave = null;
   let lastSwarmWave = null;
   let activeSwarmProfile = null, lastSwarmProfile = null;
   let lastSwarmJob = null;
-  const chatName = () => paint(`1;${C.comb}`, "bantam") + (swarmInfo ? paint(C.beak, " swarm") : "");
-  const idlePrompt = () => `${chatName()} ${paint(C.plume, "❯")} `;
+  const chatName = () => paint(`1;${C.plume}`, "bantam") + (swarmInfo ? paint(C.beak, " swarm") : "");
+  const idlePrompt = () => `${chatName()} ${paint(C.beak, "❯")} `;
   rl.setPrompt(idlePrompt());
 
   // No verifier set? A change graded by the project's own tests is what makes a
@@ -4403,8 +4395,7 @@ async function repl() {
   // was friction charging the operator a keystroke for the only sensible
   // choice. Adopt it, say so in one line, and name both escapes. The correct
   // move should be the lit button, not a quiz.
-  // Printed AFTER the first-screen card (which already shows the verifier),
-  // so the adoption note and its two escapes sit under the logo, not above it.
+  // A colored session shows the detected command and its auto label once.\n  // Keep the detailed adoption note in plain mode.
   let autoVerifyNote = null;
   if (!verificationScript && tty && !args["no-autoverify"] && !envTruthy("BANTAM_NO_AUTOVERIFY")) {
     const detected = detectVerifier(workspace);
@@ -4425,7 +4416,7 @@ async function repl() {
   })[activity.label] ?? "working";
   const runningPrompt = () => {
     const spinner = SPIN_FRAMES[spinFrame++ % SPIN_FRAMES.length];
-    const word = spinFrame % 8 < 4 ? paint("1", workingWord()) : paint("2", workingWord()); // pulse bold/dim
+    const word = paint(C.paper, workingWord());
     // The live line carries what the heartbeat cannot: how long, and whether the
     // command is producing output at all. It repaints in place, so it costs no
     // scrollback. (A `| tail` command is silent by construction — say so.)
@@ -4442,7 +4433,11 @@ async function repl() {
     const busy = activeSwarmProfile?.busy();
     const occupancy = busy != null && process.stdout.columns >= 76 ? " · " + busy + "/" + swarmInfo.slots + " busy" : "";
     const phase = (swarmInfo && swarmWave?.phase === "work" ? waveProgress(swarmWave) : word) + occupancy;
-    return `${chatName()} ${paint(C.beak, spinner)} ${phase}${paint("2", suffix)} ${paint(C.plume, "❯")} `;
+    const label = `${chatName()} ${paint(C.beak, spinner)} ${phase}${paint(C.dim, suffix)}`;
+    const cols = process.stdout.columns || 80;
+    const compact = `${chatName()} ${paint(C.beak, spinner)} ${workingWord()} ${Math.floor(elapsedMs / 1000)}s`;
+    const text = visibleWidth(label) + 10 < cols ? label : visibleWidth(compact) + 6 < cols ? compact : paint(C.beak, spinner);
+    return `${text} ${paint(C.plume, "❯")} `;
   };
 
   let running = false;       // a request is currently executing
@@ -4563,23 +4558,7 @@ async function repl() {
   const imageInput = new ImageSleepInput(imageJobs, { emit,
     queue: text => { if (running) injections.push(text); else pending.push(text); } });
 
-  // Paste detection: buffer lines that arrive in rapid succession (within 150ms)
-  // so a multi-line paste is treated as one request, not many separate ones.
-  let pasteBuffer = [];
-  let pasteTimer = null;
-  const PASTE_WINDOW_MS = 500;
-  function flushPasteBuffer() {
-    pasteTimer = null;
-    if (pasteBuffer.length === 0) return;
-    const combined = pasteBuffer.join("\n").trim();
-    pasteBuffer = [];
-    if (!combined) return;
-    handleInputLine(combined);
-  }
-  function schedulePasteFlush() {
-    if (pasteTimer) clearTimeout(pasteTimer);
-    pasteTimer = setTimeout(flushPasteBuffer, PASTE_WINDOW_MS);
-  }
+  const paste = createPasteBuffer(handleInputLine);
   // A prompt that owns the next entered line. `rl.question` cannot be used while
   // a run is in flight: the REPL's own "line" handler turns input into a mid-run
   // steer, and the 250 ms working-prompt repaint paints over readline's query —
@@ -4590,8 +4569,7 @@ async function repl() {
     // A second prompt while one is still pending would orphan the first promise
     // and leave that run waiting forever. Decline the older one explicitly.
     if (operatorQuestion) { const older = operatorQuestion; operatorQuestion = null; older.resolve("deny"); }
-    if (pasteTimer) { clearTimeout(pasteTimer); pasteTimer = null; }
-    pasteBuffer = [];
+    paste.clear();
     // Whatever was half-typed as a mid-run steer is NOT this prompt's answer:
     // answering "y" onto it ("also check Xy") would parse as a decline. Discard
     // the line buffer with Ctrl-U so the answer starts clean. Ctrl-U runs before
@@ -4712,19 +4690,10 @@ async function repl() {
       q.resolve(routed.value);
       return;
     }
-    const s = routed.value;
-    if (routed.kind === "empty") { schedulePasteFlush(); return; }
-    // Detect paste: if we're already in a paste window, buffer this line
-    if (pasteTimer || pasteBuffer.length > 0) {
-      pasteBuffer.push(s);
-      schedulePasteFlush();
-      return;
-    }
-    // First line — start a paste window in case more lines follow
-    pasteBuffer.push(s);
-    schedulePasteFlush();
+    paste.push(line);
   });
   rl.on("SIGINT", () => {
+    paste.clear();
     if (imageJobs.interrupt()) {
       imageInput.finished();
       return;
@@ -4746,6 +4715,7 @@ async function repl() {
   });
 
   console.log(renderBanner({
+    auto: Boolean(autoVerifyNote),
     profileName: model.codex ? `codex/${model.modelName}` : (model.apiMode ? model.modelName : model.profileName),
     workspace,
     verify: verificationScript,
@@ -4753,7 +4723,7 @@ async function repl() {
     servedModel: activeModelId,
     servedAt: activeModelLocation,
   }));
-  if (autoVerifyNote) console.log(autoVerifyNote);
+  if (autoVerifyNote && !interactiveCard) console.log(autoVerifyNote);
   // Under the card: only the modes that are OFF their default, in `:modes`
   // vocabulary, fitted to the terminal. The full seven-entry line wrapped into
   // three grey rows at 80 columns; `:modes` still has the whole table. Context
@@ -5291,7 +5261,7 @@ async function repl() {
   for (;;) {
     const raw = await nextRequest();
     if (raw === null) break;                    // EOF / Ctrl-C at the prompt
-    let request = String(raw).trim();
+    let request = tty ? commandAlias(String(raw).trim()) : String(raw).trim();
     if (!request) continue;
     if (["exit", "quit", ":q"].includes(request.toLowerCase())) break;
 
@@ -5921,6 +5891,7 @@ async function repl() {
     if (/^:rooster\b/i.test(request)) {
       const arg = request.replace(/^:rooster\b\s*/i, "").trim().toLowerCase();
       roosterOn = arg === "on" ? true : arg === "off" ? false : !roosterOn;
+      animateAfterReply = roosterOn;
       console.log(paint("2", `  rooster ${roosterOn ? "on — he'll crow when work lands" : "off — plain status, no crow"}`));
       if (roosterOn && tty && USE_COLOR) await roosterCrow();
       continue;
@@ -5959,6 +5930,11 @@ async function repl() {
 
     running = true; aborted = false; injections = [];
     lastRunStartedAt = Date.now();
+    // A tool can finish before the first timer tick. emitAboveInput restores
+    // readline's current prompt. Never publish an idle prompt mid-request.
+    activity.label = "thinking";
+    activity.detail = null;
+    if (tty) rl.setPrompt(runningPrompt());
     activeRunController = new AbortController();
     let usageBeforeRun = null;
     let workerCalls = 0;
@@ -6008,6 +5984,20 @@ async function repl() {
       redrawInput(rl, runningPrompt());
     }, 250) : null;
     let res = null, trioOutcome = null, teamOutcome = null, selfImproveResult = null, err = null;
+    let answerStarted = false, inCodeFence = false;
+    const startAnswer = () => {
+      if (!interactiveCard || answerStarted) return;
+      answerStarted = true;
+      emit("\n" + answerHeading(process.stdout.columns, paint));
+    };
+    const displayLine = line => {
+      if (!interactiveCard) return line;
+      if (/^\s*(?:```|~~~)/.test(line)) {
+        inCodeFence = !inCodeFence;
+        return paint(C.dim, safeShellOutput(line));
+      }
+      return inCodeFence ? safeShellOutput(line) : answerLine(line, paint);
+    };
     let streamedAnswerShown = false; // set when :stream fully rendered the answer on a tty
     // Every chat request leaves the same evidence a headless --save-run does
     // (.bantam/runs/<stamp>-chat-rN.json, prompt bytes included) — the operator's
@@ -6130,12 +6120,12 @@ async function repl() {
         // silhouette; thinking renders dim ┆, the answer renders plain.
         attendantRun = makeAttendantState();
         const streamRenderer = streamMode
-          ? makeStreamRenderer({ wrap: Math.max(50, Math.min(100, (process.stdout.columns || 100) - 4)) })
+          ? makeStreamRenderer({ wrap: Math.max(12, Math.min(100, (process.stdout.columns || 100) - 4)) })
           : null;
         let streamPhase = "thinking";
         const renderStreamChunk = (text, phase) => {
           for (const line of text.split("\n").slice(0, -1)) {
-            if (phase === "action") emit(line ? "  " + line : line);
+            if (phase === "action") { startAnswer(); emit(line ? "  " + displayLine(line) : line); }
             else if (line) emit(paint("2", `  ┆ ${line}`));
           }
         };
@@ -6401,7 +6391,7 @@ async function repl() {
     }
 
     // Result prints via the plain path now that the run is over.
-    const secs = res ? ((Date.now() - t0) / 1000).toFixed(0) : "0";
+    const secs = res ? ((Date.now() - t0) / 1000).toFixed(tty ? 1 : 0) : "0";
     const count = (n, noun) => n + " " + noun + (n === 1 ? "" : "s");
     const modelCalls = Number.isInteger(res?.metrics?.modelRequests)
       ? ", " + count(res.metrics.modelRequests, workerCalls ? "lead call" : "model call") +
@@ -6420,7 +6410,7 @@ async function repl() {
       : "";
     const meta = res ? paint("2", `(${count(res.metrics.turns, "turn")}${modelCalls}, ${secs}s${reuse ? `, ${reuse}` : ""}${modeNote}${sessionNote})`) : "";
     const verdict = res ? classifyInteractiveResult(res) : null;
-    if (verdict && (verdict.kind === "success" || verdict.kind === "response")) await roosterCrow();
+    if (animateAfterReply && verdict && (verdict.kind === "success" || verdict.kind === "response")) await roosterCrow();
     if (err) {
       console.log(`\n${paint("31", "✗")} ${err.message}\n`);
     } else if (verdict.kind === "interrupted") {
@@ -6448,8 +6438,12 @@ async function repl() {
       console.log("");
       sessionLog.push({ request, summary: `${String(res.summary || "work completed").replace(/\s+/g, " ").slice(0, 180)} (configured verifier was inconclusive)` });
     } else if (verdict.kind === "response" && res.summary) {
-      if (streamedAnswerShown) console.log(`${meta}\n`);
-      else console.log(`\n${wrapForTerminal(res.summary, 4, 100).map((l) => (l ? "  " + l : l)).join("\n")}\n  ${meta}\n`);
+      if (streamedAnswerShown) console.log(`  ${meta}\n`);
+      else {
+        startAnswer();
+        const lines = wrapForTerminal(res.summary, 4, 100).map(l => l ? "  " + displayLine(l) : l);
+        console.log(`${interactiveCard ? "" : "\n"}${lines.join("\n")}\n  ${meta}\n`);
+      }
       sessionLog.push({ request, summary: String(res.summary).replace(/\s+/g, " ").slice(0, 220) });
     } else if (verdict.kind === "invalid_output") {
       console.log(`\n${paint("33", "✗ invalid model output")} ${res.summary} ${meta}`);
@@ -7080,6 +7074,7 @@ bantam runs [workspace]           list the evidence shelf (.bantam/runs): every 
 bantam runlens <artifact.json> [--json]
                                   digest one run artifact: header, cache reuse, action histogram, timeline, gate rejections
 bantam skills                     list the learned-skills library
+bantam web [--workspace .] [--port 4173]    Serve chat on this computer
 bantam health [--endpoint http://localhost:8085]
 bantam models                     list registered local models (● running, ○ stopped, ✖ launch script missing)
 bantam models add <name> --script /path/to/launch.sh [--endpoint URL] [--vision] [--slots N] [--ctx N] [--vram-mb N]
@@ -7153,7 +7148,8 @@ operator before an install runs, and a headless run blocks it. System packages (
 discarded container image either way; to give the sandbox a host tool the image cannot provide, point
 BANTAM_SHELL_MOUNT_RO at its host directory (e.g. /opt/google/chrome).
 
-The rooster (mood labels + a crow when work lands) is on by default. Turn it off with --no-rooster
+The rooster labels are on by default. Opt in to the end animation with --rooster or :rooster on.
+Disable both with --no-rooster
 or BANTAM_NO_ROOSTER=1, toggle it live with :rooster in the REPL, and run \`bantam strut\` to play the
 animations any time.`;
 }

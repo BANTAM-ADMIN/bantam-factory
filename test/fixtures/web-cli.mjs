@@ -19,7 +19,7 @@ const rl = readline.createInterface({
   input: process.stdin,
   output: process.stdout,
 });
-let remembered = "";
+let remembered = "", preview = false;
 let awaitingResume = process.argv.includes("--plan");
 const prompt = () => {
   rl.setPrompt(
@@ -55,6 +55,16 @@ rl.on("line", (line) => {
   if (line === ":rea off") console.log("REA off.");
   if (line.startsWith("ask: remember "))
     remembered = line.slice("ask: remember ".length);
+  if (line === "ask: preview") {
+    preview = true;
+    fs.writeSync(3, 'invalid\n[0,"Dr"]\n[9,"stale"]\n[2,"a');
+    fs.writeSync(3, 'ft Ω"]\n');
+    return;
+  }
+  if (preview && line === "continue") {
+    preview = false;
+    line = "ask: preview";
+  }
   if (line.startsWith("ask:")) {
     const root = path.join(process.cwd(), ".bantam", "runs");
     fs.mkdirSync(root, { recursive: true });

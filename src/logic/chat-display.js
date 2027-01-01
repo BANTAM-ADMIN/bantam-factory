@@ -10,7 +10,7 @@ export const palette = {
 
 const clean = (s) => stripVTControlCharacters(String(s ?? ""))
   .replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, " ");
-const shortcuts = [":help", ":model", ":swarm", ":usage", ":context", ":compact", ":modes", ":max-turns"];
+const shortcuts = [":help", ":model", ":swarm", ":stream", ":usage", ":context", ":compact", ":modes", ":max-turns"];
 export function completeCommand(text) {
   if (!/^[:/][\w-]*$/.test(text)) return [[], text];
   const results = shortcuts.map(cmd => text[0] + cmd.slice(1)).filter(cmd => cmd.startsWith(text));

@@ -16,10 +16,17 @@ import termios
 
 
 def main():
+    # The node parent reserves fd 3 for answer drafts. Keep it separate
+    # from the PTY so a printed line can never act as a chat event.
+    drafts = os.environ.get("BANTAM_WEB_DRAFTS") == "1"
     pid, master = pty.fork()
     if pid == 0:
         os.environ.update(TERM="xterm-256color", COLORTERM="truecolor")
+        if drafts:
+            os.set_inheritable(3, True)
         os.execv(sys.argv[1], sys.argv[1:])
+    if drafts:
+        os.close(3)
 
     def terminate(*_):
         try:

@@ -32,6 +32,14 @@ bantamfactory web         # Print a private browser link on this computer
   CLI session, including approval prompts. It loads its terminal assets on demand.
   If you open it before sending a message, choose **Connect** to start the CLI.
 
+Replies stream by default in both views. On a native Qwen4 chat, you can
+read the draft as the answer arrives. The terminal shows the latest lines
+above your input. The browser displays the growing answer in the current
+message. The final result and checks replace the draft. Tool arguments
+stay out of the draft. A server that returns one JSON reply shows it at
+completion. Use `/stream off` or `/stream on` to change the saved preference.
+`BANTAM_STREAM=0` or `1` overrides that preference at startup.
+
 The browser command binds to `127.0.0.1` on port 4173 and requires Python 3
 with a Unix PTY. Use `--port` to change the port and `--workspace` to select a
 folder. Press Ctrl-C in the launching terminal to stop the server. Anyone

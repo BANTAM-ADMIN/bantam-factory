@@ -341,6 +341,7 @@ export function createWebSession({
           since: Date.now(),
           workspace,
           output: "",
+          draftLength: 0,
           generation,
         };
       }
@@ -457,11 +458,40 @@ export function createWebSession({
             ...childEnvironment,
             TERM: "xterm-256color",
             COLORTERM: "truecolor",
+            BANTAM_WEB_DRAFTS: mode === "chat" ? "1" : "0",
           },
-          stdio: ["pipe", "pipe", "pipe"],
+          stdio: ["pipe", "pipe", "pipe", mode === "chat" ? "pipe" : "ignore"],
         },
       );
       child = next;
+      // The child sends [UTF-16 offset, answer suffix] on its own pipe.
+      // Never parse terminal output to determine an answer. Deltas share the
+      // ordinary event replay buffer, but never touch saved chat or history.
+      const drafts = next.stdio?.[3];
+      if (mode === "chat" && drafts) {
+        let pending = "";
+        drafts.setEncoding("utf8");
+        drafts.on("error", () => {}); // Final answers still use run evidence.
+        drafts.on("data", (data) => {
+          if (next !== child) return;
+          pending += data;
+          let end;
+          while ((end = pending.indexOf("\n")) !== -1) {
+            const line = pending.slice(0, end);
+            pending = pending.slice(end + 1);
+            if (!exchange || closing || line.length > 65536) continue;
+            let value;
+            try { value = JSON.parse(line); } catch { continue; }
+            if (!Array.isArray(value) || value.length !== 2) continue;
+            const [offset, delta] = value;
+            if (typeof delta !== "string" || (offset !== 0 && offset !== exchange.draftLength)) continue;
+            if (!Number.isSafeInteger(offset) || offset < 0 || offset + delta.length > 256000) continue;
+            exchange.draftLength = offset + delta.length;
+            publish({ type: "answer_delta", messageId: exchange.message.id, offset, delta });
+          }
+          if (pending.length > 65536) pending = "";
+        });
+      }
       next.stdout.setEncoding("utf8");
       next.stderr.setEncoding("utf8");
       const output = (data) => {

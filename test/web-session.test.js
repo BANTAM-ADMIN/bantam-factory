@@ -272,3 +272,30 @@ test(
     assert.equal(session.messages().length, 2);
   },
 );
+
+test("live answer deltas replay without replacing or saving the working message", ttyOptions, async (t) => {
+  const { session, output } = sessionFor(t);
+  const frames = [];
+  session.subscribe(event => { if (event.type === "answer_delta") frames.push(event); });
+  session.start();
+  await until(() => session.snapshot().ready);
+  session.message("ask: preview");
+  await until(() => frames.length >= 2);
+  const pending = session.messages().at(-1);
+  assert.equal(pending.status, "working");
+  assert.equal(pending.text, "");
+  assert.equal(session.snapshot().ready, false);
+  assert.deepEqual(frames.map(e => [e.messageId, e.offset, e.delta]),
+    [[pending.id, 0, "Dr"], [pending.id, 2, "aft Ω"]]);
+  assert.doesNotMatch(output(), /aft Ω/);
+  const replay = [];
+  const off = session.subscribe(e => replay.push(e), frames[0].id);
+  off();
+  assert.equal(replay.filter(e => e.type === "answer_delta").length, 1);
+  session.input("continue\r");
+  await until(() => session.messages().at(-1).status === "responded");
+  const done = session.messages().at(-1);
+  assert.equal(done.id, pending.id);
+  assert.equal(done.text, "A clean canonical response.");
+  assert.doesNotMatch(JSON.stringify(session.messages()), /aft Ω/);
+});

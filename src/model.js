@@ -24,6 +24,7 @@ import { formatLunaReserveNotice, lunaReserveModel, shouldOfferLunaReserve } fro
 import { buildChatBody, chatTransportFidelity, decomposeRenderedPrompt } from "./chat-transport.js";
 import { diffusionGemmaBudget, diffusionGemmaOutputTokens } from './diffusiongemma-budget.js';
 import { diffusionGemmaFinalText, diffusionGemmaActionSystem, completedDiffusionGemmaAction, completedDiffusionGemmaValue } from './diffusiongemma-output.js';
+import { readNativeAnswerStream } from "./native-answer-stream.js";
 import { qwen4ToolAction, qwen4ToolIssue, qwen4ToolConversation, qwen4Tools, qwen4TurnMenu } from "./qwen4-tools.js";
 import { diffusionGemmaToolTurn } from './diffusiongemma-tools.js';
 
@@ -966,6 +967,8 @@ export class ModelClient {
       body = { messages: conversation.messages, tools: qwen4Tools(verbs, opts.qwen4Native.leanSchema,
         opts.qwen4Native.focusJs, Boolean(opts.qwen4Native.append), opts.qwen4Native.fileMode),
         // Free text can only become an action when the adapter can end the turn with it.
+        ...(typeof opts.qwen4Native.onAnswer === "function"
+          ? { stream: true, stream_options: { include_usage: true } } : {}),
         tool_choice: verbs.length && !verbs.includes('done') && !verbs.includes('respond') ? 'required' : 'auto',
         parallel_tool_calls: false, temperature, top_p: this.topP, top_k: this.topK,
         max_tokens: nPredict, reasoning_effort: thinking ? 'high' : 'none', cache_prompt: this.cachePrompt,
@@ -1217,7 +1220,9 @@ export class ModelClient {
         exchange.response = responseRecord(res, streamed.rawBody, streamed.result);
         return streamed.result;
       }
-      const { data, rawBody } = await readJsonResponse(res);
+      const { data, rawBody } = request.qwen4Tools && request.stream
+        ? await readNativeAnswerStream(res, request.qwen4Tools, opts.qwen4Native?.onAnswer)
+        : await readJsonResponse(res);
       const responseFinishedAt = nowMs();
       const result = {
         // The chat endpoint continues a trailing assistant message and echoes it
@@ -1283,7 +1288,7 @@ export class ModelClient {
   }
 
   // Accumulate a llama.cpp SSE stream ("data: {json}\n\n" events; the final event carries
-  // stop=true with tokens_predicted/timings). onProgress is throttled to ~2 calls/sec with the
+  // stop=true with tokens_predicted/timings). Progress uses the
   // content accumulated SO FAR, so the caller can show what is being generated as it grows.
   async _readStream(res, onProgress, startedAt = nowMs(), { finishContent = null, signal, requireEnd = false } = {}) {
     const decoder = new TextDecoder();
@@ -1343,7 +1348,10 @@ export class ModelClient {
           }
         }
         const now = Date.now();
-        if (now - lastReport > 300) {
+        // Keep the existing checkpoint cadence for edits and tools. Deliver
+        // short answers quickly, without waiting for a paragraph or newline.
+        const reply = /^\s*\{\s*"a"\s*:\s*"(?:respond|done)"/.test(content.slice(0, 96));
+        if (now - lastReport >= (reply ? 50 : 300)) {
           lastReport = now;
           try { onProgress({ tokens: streamedTokenCount(), content }); } catch { /* progress is advisory */ }
         }

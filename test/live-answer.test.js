@@ -110,8 +110,10 @@ test("the terminal repaints the draft without committing it or changing buffered
     _refreshLine() { seen.push(this.prompt); } };
   const draft = liveAnswer({ rl, output: { columns: 33, rows: 8 }, prompt: () => "busy ",
     paint: (_, s) => s, web: false, now: () => clock });
-  draft.show("Hello");
-  draft.show("Hello!");
+  draft.show("**");
+  assert.equal(seen.length, 0);
+  draft.show("**Hello");
+  draft.show("**Hello!");
   assert.deepEqual(seen, ["  Hello\nbusy "]);
   clock = 55;
   draft.show("Hello!\x1b\u0007\nYes\nNo\nOne more");

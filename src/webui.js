@@ -461,7 +461,7 @@ function markdown(value) {
               lines
                 .map(
                   (line) =>
-                    "<li>" +
+                    (/^(?: {2}|\t)/.test(line) ? '<li class="indented">' : "<li>") +
                     inlineMarkdown(line.replace(/^\s*[-*]\s/, "")) +
                     "</li>",
                 )
@@ -670,7 +670,15 @@ function showDraft({ messageId, offset, delta }) {
     } else {
       body.style.whiteSpace = "";
       const open = (text.match(/^\s*```/gm) || []).length % 2;
-      body.innerHTML = markdown(open ? text + "\n```" : text);
+      // Suppress a dangling bullet or unmatched emphasis while its
+      // first words are arriving. Leave code samples literal.
+      let view = text;
+      if (!open) {
+        view = view.replace(/(^|\n)[ \t]*[-*]([ \t]+\*{0,2})?$/, "");
+        if ((view.match(/\*\*/g) || []).length % 2)
+          view = view.slice(0, view.lastIndexOf("**")) + view.slice(view.lastIndexOf("**") + 2);
+      }
+      body.innerHTML = markdown(open ? view + "\n```" : view);
     }
     const label = el.querySelector(".work-label");
     if (label) label.textContent = text ? "Streaming…" : "Working…";

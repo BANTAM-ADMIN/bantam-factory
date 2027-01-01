@@ -33,6 +33,7 @@ export function liveAnswer({ rl, output, prompt, paint, now = Date.now, web = pr
   };
   const show = (text) => {
     if (!text) { clear(); return; }
+    if (!prefix && /^[ \t*#-]{1,4}$/.test(text)) return;
     const at = now();
     // Show the first words immediately. Bound the repaint cost after that.
     if (prefix && at - lastAt < 50) return;
@@ -42,7 +43,10 @@ export function liveAnswer({ rl, output, prompt, paint, now = Date.now, web = pr
     const rows = Math.max(1, Math.min(8, (output.rows || 24) - 6));
     const safe = text.slice(-width * (rows + 1))
       .replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, "").replace(/\t/g, "  ");
-    const lines = wrapPlain(safe, width).slice(-rows);
+    let view = safe.replace(/(^|\n)[ \t]*[-*]([ \t]+\*{0,2})?$/, "");
+    if ((view.match(/\*\*/g) || []).length % 2)
+      view = view.slice(0, view.lastIndexOf("**")) + view.slice(view.lastIndexOf("**") + 2);
+    const lines = wrapPlain(view, width).slice(-rows);
     prefix = lines.map((line) => "  " + answerLine(line, paint)).join("\n") + "\n";
     redrawInput(rl, prefix + prompt());
   };

@@ -475,6 +475,7 @@ button svg {
 .message-body li {
   margin: 4px 0;
 }
+.message-body li.indented { margin-left: 20px; list-style-type: circle; }
 .message-body a {
   color: var(--accent);
   text-decoration: underline;

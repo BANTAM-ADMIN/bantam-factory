@@ -66,7 +66,13 @@ function isIndependentMultiFileTask(text) {
   const independentChanges = /\b(?:two|2|multiple|several)\s+(?:separate|independent|unrelated)\s+(?:bugs?|defects?|issues?|changes?|edits?|fixes?)\b/i.test(text);
   const multipleFiles = /\b(?:different|separate|multiple)\s+(?:source\s+)?files\b/i.test(text)
     || /\bacross\s+(?:different\s+)?(?:source\s+)?files\b/i.test(text);
-  return independentChanges && multipleFiles;
+  // A task can assign local fixes per file without saying "independent".
+  // A shared failure across files is still a single diagnosis.
+  if (independentChanges && multipleFiles) return true;
+  if (!/\b(?:fix|correct|repair|resolve|update)\b/i.test(text)
+      || /\b(?:shared|same|common|coupled|underlying)\s+(?:cause|issue|root|failure|bug|defect)\b/i.test(text)) return false;
+  return /\b(?:each|every)(?:\s+(?:one\s+)?of)?(?:\s+the)?(?:\s+\d+)?\s+(?:source\s+)?(?:files?|modules?)\b[^.!?\n]{0,140}\b(?:its own|one|a separate|an independent)\s+(?:\w+\s+){0,2}(?:bug|issue|defect|error|typo)\b/i.test(text)
+    || /\b(?:one|a separate|an independent)\s+(?:bug|issue|defect|error|typo)\s+(?:in each|per)\s+(?:source\s+)?(?:file|module)\b/i.test(text);
 }
 
 function isBoundedMultiFileRepair(text) {

@@ -100,6 +100,38 @@ function runtimeOutputClaim(scope, paragraph, pathIndex = scope.length) {
     && /\b(?:successful|failed)\s+`[^`\n]+`[^.\n]{0,200}\b(?:stdout|stderr|exits?\s+\d+)\b/i.test(paragraph);
 }
 
+// "Write X containing ..." describes X, even if the description mentions
+// other files. Resume at a separate output request, never at a reference.
+const NEXT_OUTPUT = new RegExp(
+  "(?:[,;]\\s*|\\band\\s+)(?:(?:also|then)\\s+)?(?=(?:" + OUTPUT_VERB.source + ")\\s)", "i",
+);
+
+function outputScopes(sentence) {
+  if (!OUTPUT_VERB.test(sentence)) return [];
+  if (!/\bcontaining\b/i.test(sentence)) return PROVIDED.test(sentence) ? [] : [sentence];
+  const scopes = [];
+  for (const clause of sentence.split(NEXT_OUTPUT)) {
+    const before = clause.split(/\bcontaining\b/i, 1)[0];
+    if (!OUTPUT_VERB.test(before) || PROVIDED.test(before)) continue;
+    if (before === clause || /\.[a-z0-9]{1,8}[`"')]*\s*$/i.test(before)) scopes.push(before);
+  }
+  return scopes;
+}
+
+// Only the operand of an explicit instruction is a source. Preserve passive
+// output requests such as "labels.csv should be written" and output lists.
+function inputOperand(scope, start, link) {
+  const lead = scope.slice(0, start).slice(-240);
+  // Run a supplied program, then save its output. An output verb later
+  // in this instruction cannot make the executable another deliverable.
+  if (/\b(?:run|execute|invoke)\s+[`"']?(?:(?:python(?:[23](?:\.\d+)?)?|node|ruby|bash|sh|deno(?:\s+run)?)\s+(?:-[a-zA-Z]+\s+)*)?[`"']?$/i.test(lead)) return true;
+  // A qualifier can intervene between the artifact and the input
+  // ("write X for <target> using Y"). Do not swallow a new output clause.
+  if (link && /^[`"')]*\s+for\s+[^,;.!?\n]{1,90}?\s+(?:using|from)\s+(?:(?:the|input|source|file|supplied|provided)\s+)*[`"'(]*$/i.test(link)
+      && !OUTPUT_VERB.test(link)) return true;
+  return /^[`"')]*\s+(?:for|from|using)\s+(?:(?:the|input|source|file|supplied|provided)\s+)*[`"'(]*$/i.test(link);
+}
+
 export function requiredOutputPaths(task) {
   const text = String(task ?? "");
   if (!text) return [];
@@ -126,7 +158,7 @@ export function requiredOutputPaths(task) {
       const sentences = line.split(/(?<=\.)\s+(?=[A-Z])/);
       const scopes = (isBullet && inOutputList && !hasVerb)
         ? [line]
-        : sentences.filter((sentence) => OUTPUT_VERB.test(sentence) && !PROVIDED.test(sentence));
+        : sentences.flatMap(outputScopes);
       for (const scope of scopes) {
         PATH_RE.lastIndex = 0;
         let m, previousPathEnd = null;
@@ -143,13 +175,10 @@ export function requiredOutputPaths(task) {
           if (!p.includes("/")
             && !/\.(?:csv|tsv|txt|json|jsonl|xml|md|html|png|jpe?g|svg|yaml|yml|toml|ini|cfg|conf|log|out|bin|pdf|zip|gz|tar|parquet|sqlite|db|wav|mp4|fasta|fa|fastq|sql|tex|gcode|stl|obj|c|h|py|js|sh)$/i.test(p)
             && !usedAsFile(text, p)) continue;
-          // "Write X for Y" names the artifact first and the source
-          // second. Requiring a rewrite of Y can corrupt the input. Match
-          // only the link between two literal paths, not a later command.
           const start = PATH_RE.lastIndex - p.length;
           const link = previousPathEnd === null ? "" : scope.slice(previousPathEnd, start);
           previousPathEnd = PATH_RE.lastIndex;
-          if (/^[`"')]*\s+(?:for|from|using)\s+(?:(?:the|input|source|file)\s+)*[`"'(]*$/i.test(link)) continue;
+          if (inputOperand(scope, start, link)) continue;
           if (!out.includes(p)) out.push(p);
         }
       }

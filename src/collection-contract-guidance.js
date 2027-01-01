@@ -1,3 +1,4 @@
+import { dependentAggregates, aggregateEditHint } from "./dependent-aggregates.js";
 import { actionEdits } from "./edit-actions.js";
 
 // Preserve distinctions the caller explicitly requires. This is advisory:
@@ -15,6 +16,13 @@ export function collectionContractGuidance(task) {
       && /\b(?:missing|absent|delet\w*)\b/i.test(text) && /\b(?:keys?|dict\w*|maps?|merge\w*|fields?|propert\w*)\b/i.test(text)) {
     notes.push('Keep a missing key distinct from a stored null value. Use membership or a private sentinel to track absence. Test deletion and explicit null separately.');
   }
+  if (dependentAggregates(text)) {
+    notes.push('Aggregate each source once per key. Build totals FROM qualifying keys q LEFT JOIN secondary amounts s ON s.key = q.key. Join that result back to the requested groups to retain empty groups. Count q.key. A secondary row without q must contribute nothing.');
+  }
+  if (/\b(?:trim|strip|remove)\w*\b/i.test(text) && /\bquot(?:es?|ed|ing)\b/i.test(text)
+      && /\b(?:preserve|retain|keep)\b[^.!?\n]{0,90}\bescaped\s+(?:white\s*space|spaces?)\b/i.test(text)) {
+    notes.push('Track protection per character while parsing. Every escaped character is protected even outside quotes. Trim only unprotected edge whitespace before joining the field. Test an escaped space alone and next to ordinary padding.');
+  }
   return notes.length ? '[Collection checks · advisory]\n' + notes.join('\n') : '';
 }
 
@@ -26,7 +34,16 @@ function comparesMultisets(text) {
 // Only inspect the submitted text. This is a lint hint, never a passing
 // receipt or an automatic rewrite. Counter iteration yields distinct keys.
 export function collectionEditHint(task, action) {
-  if (typeof task !== 'string' || !comparesMultisets(task.slice(0, 12000))) return '';
+  if (typeof task !== 'string') return '';
+  const request = task.slice(0, 12000);
+  if (dependentAggregates(request)) {
+    for (const { path, text } of actionEdits(action)) {
+      if (!/\.sql$/i.test(path)) continue;
+      const hint = aggregateEditHint(text, request);
+      if (hint) return hint;
+    }
+  }
+  if (!comparesMultisets(request)) return '';
   for (const { path, text } of actionEdits(action)) {
     if (!path.endsWith('.py')) continue;
     const code = text.slice(0, 64000).replace(/#[^\n]*/g, '');

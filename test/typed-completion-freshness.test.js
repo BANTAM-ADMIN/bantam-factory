@@ -124,3 +124,12 @@ test("known-failure escape uses complete typed failure names, not rendered names
     assert.match(prematureDoneObjection([edit(), run], 0, opts), /failing tests/);
   }
 });
+
+test("stale output guidance requests a fresh check and avoids replaying the producer", () => {
+  const producer = shell(receipt("pass", { command: "node export.js > result.csv", configuredCommand: null }));
+  const stale = prematureDoneObjection([producer], 0, { workspaceGeneration: 2 });
+  assert.match(stale, /read-only assertion/);
+  assert.doesNotMatch(stale, /export\.js/);
+  const suite = prematureDoneObjection([shell(receipt())], 0, { workspaceGeneration: 2 });
+  assert.match(suite, /npm test/);
+});

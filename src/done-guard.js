@@ -348,6 +348,13 @@ function prematureDoneCore(turns, opts = {}) {
   // check. Turn ordering alone would otherwise certify the restored tree using
   // a receipt captured before that tree existed.
   if (!verificationIsCurrent(all[lastTestIdx], opts.workspaceGeneration)) {
+    if (!hasRealTests) {
+      // A previous deliverable command may be a producer. Repeating it would
+      // advance the workspace generation again and stale the next receipt.
+      return "The latest verification belongs to an earlier workspace state. Check the current files "
+        + "with a separate read-only assertion against the inputs or requirements. "
+        + "Do not regenerate the outputs in the check. Run the project suite if available.";
+    }
     return "You called done, but the latest verification belongs to an earlier workspace state. "
       + "The workspace changed or was restored after that check. Re-run the verification on the "
       + "current files before finishing. Run the check by itself, without regenerating output files"

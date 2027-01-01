@@ -27,6 +27,7 @@ import { composeRulesBlock } from "./prompt-rules.js";
 import { formatContractStateAudit, parseCollectionContractAudit } from "./contract-state-audit.js";
 import { formatContractAssertionStation } from "./contract-assertion-station.js";
 import { verificationWorkflowPromptText } from "./contract-audit-phase.js";
+import { fileWorkGuidance } from "./logic/file-work-guidance.js";
 import { collectionContractGuidance } from "./collection-contract-guidance.js";
 import { streamContractGuidance } from "./stream-contract-guidance.js";
 import { RAW_SOURCE_OBSERVATION, compactSourceRanges, recordDeliveredSourceLines, sourcePointerOrigins, latestRepeatedReadIndex, sourceReadKey } from "./history-budget.js";
@@ -579,7 +580,9 @@ export function buildPrompt({
   // cached prefix rather than re-injecting it as volatile per-turn guidance.
   const streamGuide = !interactive ? streamContractGuidance(task) : '';
   const collectionGuide = !interactive ? collectionContractGuidance(task) : '';
+  const fileGuide = !interactive ? fileWorkGuidance(task) : "";
   const contractBlock = (contractText ? `\n\n${scrub(contractText)}` : "")
+    + (fileGuide ? `\n\n${scrub(fileGuide)}` : "")
     + (collectionGuide ? `\n\n${scrub(collectionGuide)}` : '')
     + (streamGuide ? `\n\n${scrub(streamGuide)}` : '');
   // Under the extension invariant the tail may not exist, so the run-start

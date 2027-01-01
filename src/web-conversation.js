@@ -4,7 +4,18 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { stripVTControlCharacters } from "node:util";
 export function cleanWebOutput(value, request = "") {
-  const clean = stripVTControlCharacters(String(value)).replace(/\r/g, "");
+  // Readline paints a temporary answer above the prompt, then moves
+  // back up to replace it. Exclude those repaints from saved Activity,
+  // while preserving actual tool lines and the final answer.
+  const repaint = "\x1b[1G\x1b[0J";
+  const transcript = String(value).split(repaint).map((part, i) => {
+    if (!i || !part.startsWith("  ")) return part;
+    const cursor = part.indexOf("❯");
+    if (cursor === -1) return part;
+    const end = /\x1b\[\d+G/.exec(part.slice(cursor));
+    return end ? part.slice(cursor + end.index + end[0].length) : part;
+  }).join("");
+  const clean = stripVTControlCharacters(transcript).replace(/\r/g, "");
   return clean
     .split("\n")
     .filter(

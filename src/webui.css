@@ -480,6 +480,9 @@ button svg {
   text-decoration: underline;
   text-underline-offset: 3px;
 }
+.answer-draft:not([hidden]) + .working { color: var(--accent); }
+.answer-draft:not([hidden]) + .working .work-label { color: inherit; }
+.answer-draft { overflow-wrap: anywhere; }
 .working {
   display: flex;
   align-items: center;

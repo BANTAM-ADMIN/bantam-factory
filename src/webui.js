@@ -589,6 +589,7 @@ function messageView(message) {
         : "");
   else if (message.status === "working")
     el.innerHTML =
+      '<div class="message-body answer-draft" hidden></div>' +
       '<div class="working"><span class="working-dot"></span>' +
       '<span class="work-label">' + (message.optimistic ? "Sending…" : "Working…") +
       '</span><span class="work-step"></span></div><details' +
@@ -641,6 +642,42 @@ function messageView(message) {
       });
     });
 }
+// Paint at most one draft per animation frame. Keep the message element,
+// open Activity pane and scroll position intact. Only the final message has
+// a copy button, completion badge, or a place in conversation history.
+function showDraft({ messageId, offset, delta }) {
+  const message = messages.get(messageId);
+  if (!message || message.status !== "working" || typeof delta !== "string") return;
+  if (offset !== 0 && offset !== message.draft?.length) return;
+  message.draft = offset ? message.draft + delta : delta;
+  if (message.painting) return;
+  message.painting = true;
+  requestAnimationFrame(() => {
+    message.painting = false;
+    if (messages.get(messageId) !== message || message.status !== "working") return;
+    const el = $("message-" + messageId);
+    const body = el?.querySelector(".answer-draft");
+    if (!body) return;
+    const scroller = $("conversation");
+    const follow = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 96;
+    const text = message.draft;
+    body.hidden = !text;
+    // Complete an open code fence for display only. Avoid re-parsing very
+    // large replies on each frame. The final Markdown uses the saved answer.
+    if (text.length > 12000) {
+      body.style.whiteSpace = "pre-wrap";
+      body.textContent = text;
+    } else {
+      body.style.whiteSpace = "";
+      const open = (text.match(/^\s*```/gm) || []).length % 2;
+      body.innerHTML = markdown(open ? text + "\n```" : text);
+    }
+    const label = el.querySelector(".work-label");
+    if (label) label.textContent = text ? "Streaming…" : "Working…";
+    el.querySelector(".work-step").textContent = "";
+    if (follow) scroller.scrollTop = scroller.scrollHeight;
+  });
+}
 function cleanOutput(value) {
   return String(value)
     .replace(/\x1b\][\s\S]*?(?:\x07|\x1b\\)/g, "")
@@ -652,7 +689,7 @@ let activityFrame = false;
 // never reads a model prompt or writes anything back to the session.
 function updateProgress(data) {
   const progress = document.querySelector(".working");
-  if (!progress) return;
+  if (!progress || progress.previousElementSibling?.matches(".answer-draft:not([hidden])")) return;
   const line = cleanOutput(data);
   const action = [...line.matchAll(/^  [·◆›] ([^\n]{1,160})/gm)].at(-1)?.[1];
   if (action) progress.querySelector(".work-step").textContent = action;
@@ -716,6 +753,7 @@ function attachEvents() {
           chats.find((item) => item.id === (value.chatId || chatId)),
       });
     if (value.type === "output") output(value.data);
+    if (value.type === "answer_delta") showDraft(value);
     if (value.type === "message") messageView(value.message);
   };
 }

@@ -43,6 +43,7 @@ import { buildGrounding, reconcileGrounding, loadGroundingCache, saveGroundingCa
 import { researchOffer, elicitGaps } from "../src/logic/research-triggers.js";
 import { diffClaims, renderClaimDiff } from "../src/logic/claim-diff.js";
 import { sampleAnswers, stabilityReport, renderStabilityReport } from "../src/logic/consistency-probe.js";
+import { liveAnswer } from "../src/live-answer.js";
 import { makeStreamRenderer } from "../src/logic/stream-render.js";
 import { makeAttendantState, noteAttendantEvent, buildAttendantPrompt, pendingOperatorRequests } from "../src/logic/attendant.js";
 import { loadUserSettings, saveUserSetting } from "../src/logic/user-settings.js";
@@ -4512,7 +4513,9 @@ async function repl() {
 
   // Print a line. During a run on a real terminal, render it ABOVE the input line so the
   // prompt (and anything the user is mid-typing) stays put at the bottom.
+  let draft = null;
   const emit = (text) => {
+    draft?.reset();
     lastOutputAt = Date.now();
     if (running && tty) {
       emitAboveInput(rl, process.stdout, text);
@@ -5981,7 +5984,7 @@ async function repl() {
     // second so the session visibly breathes between output lines.
     const spin = tty ? setInterval(() => {
       if (operatorQuestion) return; // never paint over the question
-      redrawInput(rl, runningPrompt());
+      if (!draft?.active) redrawInput(rl, runningPrompt());
     }, 250) : null;
     let res = null, trioOutcome = null, teamOutcome = null, selfImproveResult = null, err = null;
     let answerStarted = false, inCodeFence = false;
@@ -5998,7 +6001,9 @@ async function repl() {
       }
       return inCodeFence ? safeShellOutput(line) : answerLine(line, paint);
     };
-    let streamedAnswerShown = false; // set when :stream fully rendered the answer on a tty
+    draft = tty && streamMode
+      ? liveAnswer({ rl, output: process.stdout, prompt: runningPrompt, paint })
+      : null;
     // Every chat request leaves the same evidence a headless --save-run does
     // (.bantam/runs/<stamp>-chat-rN.json, prompt bytes included) — the operator's
     // audit rule is impossible without it. BANTAM_CHAT_RUNS=0 opts out.
@@ -6236,28 +6241,29 @@ async function repl() {
           postVerifyIntegrity: skillSnapshot ? () => checkWorkspace(skillSnapshot, workspace, {}) : null,
           preGate: !args["no-pregate"],
           interactive: true,
+          onLiveAnswer: draft?.show,
           grounding: chatGround ?? !args["no-ground"],   // session KB object after first build
           signal: activeRunController.signal,
           shouldAbort: () => aborted,
           drainInjections: () => { const q = injections; injections = []; return q; },
           onEvent: (e) => {
-            // Stream frames render and stop here: they are cumulative content
-            // snapshots at ~2/sec — recording them would bloat run evidence,
-            // and the logger already gets its activity label separately.
+            // Cumulative frames are for display only. The audit trail gets
+            // the validated action and final result, never partial answers.
             if (e.type === "model_stream") {
               if (streamRenderer) {
                 streamPhase = e.phase || "thinking";
-                renderStreamChunk(streamRenderer.feed(e), streamPhase);
+                if (draft && streamPhase === "action") draft.action(e.content);
+                else renderStreamChunk(streamRenderer.feed(e), streamPhase);
               }
               return;
             }
             if (e.type === "action" && streamRenderer) {
               const rest = streamRenderer.finish();
               if (rest.trim()) renderStreamChunk(rest.trimEnd() + "\n", streamPhase);
-              // A fully-streamed answer on a live terminal need not print
-              // twice; pipes and partial streams keep the canonical copy.
-              if (streamPhase === "action" && streamRenderer.answerComplete() && tty) streamedAnswerShown = true;
+              draft?.clear(!["respond", "done"].includes(e.action?.a));
             }
+            if (["done_rejected", "build_first_reject", "invalid_action"].includes(e.type))
+              draft?.clear();
             evidence?.note(e);
             noteAttendantEvent(attendantRun, e);
             // The thinking glimpse duplicates what streaming already rendered
@@ -6295,6 +6301,8 @@ async function repl() {
         activeSwarmProfile = null;
         evidence?.note({ type: "swarm_profile", ...lastSwarmProfile });
       }
+      draft?.clear(false);
+      draft = null;
       evidence?.finalize(res, err);
       if (hb) clearInterval(hb);
       if (spin) {
@@ -6438,12 +6446,9 @@ async function repl() {
       console.log("");
       sessionLog.push({ request, summary: `${String(res.summary || "work completed").replace(/\s+/g, " ").slice(0, 180)} (configured verifier was inconclusive)` });
     } else if (verdict.kind === "response" && res.summary) {
-      if (streamedAnswerShown) console.log(`  ${meta}\n`);
-      else {
-        startAnswer();
-        const lines = wrapForTerminal(res.summary, 4, 100).map(l => l ? "  " + displayLine(l) : l);
-        console.log(`${interactiveCard ? "" : "\n"}${lines.join("\n")}\n  ${meta}\n`);
-      }
+      startAnswer();
+      const lines = wrapForTerminal(res.summary, 4, 100).map(l => l ? "  " + displayLine(l) : l);
+      console.log(`${interactiveCard ? "" : "\n"}${lines.join("\n")}\n  ${meta}\n`);
       sessionLog.push({ request, summary: String(res.summary).replace(/\s+/g, " ").slice(0, 220) });
     } else if (verdict.kind === "invalid_output") {
       console.log(`\n${paint("33", "✗ invalid model output")} ${res.summary} ${meta}`);
@@ -6474,7 +6479,7 @@ async function repl() {
         if (warning.message === summary) continue;
         console.log(`  ${paint("33", "•")} ${paint("2", warning.message)}`);
       }
-      if (reported && !streamedAnswerShown) console.log(`  ${reported}`);
+      if (reported) console.log(`  ${reported}`);
       // Proposals surface here too — an unverified finish still has a next.
       lastProposedNext = extractNextStep(res.summary);
       if (lastProposedNext) console.log(`${paint("36", "→ next:")} ${lastProposedNext} ${paint("2", "(Enter or any yes continues)")}`);

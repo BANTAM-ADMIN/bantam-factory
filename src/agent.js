@@ -860,6 +860,7 @@ async function runAgentCore({
   // guardrails (progress gate/nudges, premature-done veto, ledger audit) — which exist to keep
   // an UNSUPERVISED run from spiraling — only get in the way. Turn them off for a clean,
   // do-what-I-ask loop. Headless/benchmark callers leave this false to keep the safety nets.
+  onLiveAnswer = null,
   interactive = false,
   // An interactive operator can resolve an infrastructure block (install dependencies, opt into
   // networked Docker, change credentials); the model cannot. Pause instead of retrying or wandering.
@@ -3905,6 +3906,7 @@ async function runAgentCore({
         {
           ...(useGrammar ? actionConstraints : {}),
           ...(nativeActions && !pendingWrite ? { qwen4Native: {
+            ...(interactive && onLiveAnswer ? { onAnswer: onLiveAnswer } : {}),
             focusJs,
             ...(append && { append }),
             ...(queueFirst && { fileMode: allowDrafts && legalTurnVerbs.includes("write_batch") ? "draft" : "review" }),

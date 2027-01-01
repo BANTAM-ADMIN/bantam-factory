@@ -136,8 +136,15 @@ test('a clean project with only model-supplied tests produces a preview and neve
   assert.equal(logs[1].responseSchema.name,'integration');
   assert.doesNotMatch(JSON.stringify(logs[1].messages),/api.alpha.alpha\(/);
   assert.equal(work.length,2);
-  assert.match(work[0].publicCheck,/public handoff/);
-  assert.doesNotMatch(work[0].task,/Export beta/);
+  // Both independent owners can start first. Match clauses to the
+  // assigned module, including positive and negative checks for each.
+  assert.deepEqual(work.map(owner => owner.id).sort(), ['alpha', 'beta']);
+  for (const owner of work) {
+    assert.match(owner.publicCheck, /public handoff/);
+    assert.match(owner.task, /Keep the values immutable/);
+    assert.match(owner.task, owner.id === 'alpha' ? /Export alpha/ : /Export beta/);
+    assert.doesNotMatch(owner.task, owner.id === 'alpha' ? /Export beta/ : /Export alpha/);
+  }
   assert.equal(checks.length,3);
   assert.match(checks.at(-1),/api.alpha.alpha/);
   assert.equal(new FactoryStore(root).load('fresh').at(-1).type,'job.completed');

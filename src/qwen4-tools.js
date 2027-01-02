@@ -30,7 +30,8 @@ function parameters(fields, verb, allowed) {
         : { type: 'string', ...(field.allowEmpty ? {} : { minLength: 1 }) };
       if (verb === 'shell' && field.key === 'c') {
         schema.description = 'Already at the workspace root. Run commands directly with relative paths. Do not start with cd to an absolute path.';
-        if (allowed.includes('read_file')) schema.description += ' For workspace file previews use read_file, not cat or head.';
+        if (allowed.includes('read_file')) schema.description += ' Use read_file for previews, not cat or head.';
+        if (allowed.includes('search')) schema.description += ' Use search for locations. For exact counts or rankings, run one complete calculation with Python or awk.';
       }
       if (verb === 'list_dir' && field.key === 'p') schema.description = 'Use "." to list the workspace root.';
     }

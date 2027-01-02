@@ -297,6 +297,8 @@ test('the workspace shell describes legal previews only when direct reading is a
   const hint = allowed => qwen4Tools(allowed).find(t => t.function.name === 'shell').function.parameters.properties.command.description;
   assert.match(hint(['shell', 'read_file']), /workspace root.*read_file/);
   assert.doesNotMatch(hint(['shell']), /read_file/);
+  assert.match(hint(['shell','search']), /search for locations.*exact counts/);
+  assert.doesNotMatch(hint(['shell','read_file']), /search for locations/);
 });
 
 test('one simple native text preview is a scoped file read, never shell evidence', () => {

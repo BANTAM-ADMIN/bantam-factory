@@ -160,7 +160,7 @@ export function qwen4ToolMessages(prompt, allowed) {
   return qwen4ToolConversation(prompt, allowed).messages;
 }
 
-export function qwen4ToolConversation(prompt, allowed, history, menu, sharedMenu = false, fileMode = null) {
+export function qwen4ToolConversation(prompt, allowed, history, menu, sharedMenu = false, fileMode = null, directReply = false) {
   const rendered = decomposeRenderedPrompt(prompt);
   if (!rendered) throw new Error('Qwen4 native tools require a structured Bantam prompt');
   const messages = [];
@@ -227,15 +227,21 @@ export function qwen4ToolConversation(prompt, allowed, history, menu, sharedMenu
   }
   if (menu) appendMenu(menu);
   else if (allowed) {
-    const rule = qwen4SelectionRule(allowed, fileMode);
+    const rule = qwen4SelectionRule(allowed, fileMode, directReply);
     if (messages[0]?.role === 'system') messages[0].content += "\n\n" + rule;
     else messages.unshift({role:'system', content:rule});
   }
   return { messages, prefix: digest?.digest('hex') };
 }
 
-function qwen4SelectionRule(allowed, fileMode) {
-  const instructions = ["Select one top-level function per turn, then wait for its observation."];
+function plainAnswer(allowed, directReply) {
+  return directReply && allowed.includes("respond") && !allowed.includes("done");
+}
+
+function qwen4SelectionRule(allowed, fileMode, directReply) {
+  const instructions = [plainAnswer(allowed, directReply)
+    ? "Answer directly in plain text. If you need a tool, call one function instead and wait for its result."
+    : "Select one top-level function per turn, then wait for its observation."];
   if (fileMode && allowed.includes("parallel_files")) {
     return "Use parallel_files now in " + fileMode + " mode for all independent targets (up to 16). "
       + "This reads each target and its tests concurrently before any edit. Set reference once to the shared check file "
@@ -266,20 +272,20 @@ function qwen4SelectionRule(allowed, fileMode) {
 
 // Use the server's own formatting and confirm that it can suppress the early
 // copy. Other OpenAI-compatible servers continue receiving ordinary native tools.
-export async function qwen4TurnMenu(endpoint, verbs, cache, lean = false, focusJs = false, append = false, fileMode = null) {
+export async function qwen4TurnMenu(endpoint, verbs, cache, lean = false, focusJs = false, append = false, fileMode = null, directReply = false) {
   if (cache.unsupported) return null;
-  const key = JSON.stringify([endpoint, verbs, lean, focusJs, append, fileMode]);
+  const key = JSON.stringify([endpoint, verbs, lean, focusJs, append, fileMode, directReply]);
   if (cache.has(key)) return cache.get(key);
   cache.pending ??= new Map();
   if (cache.pending.has(key)) return cache.pending.get(key);
-  const request = renderMenu(endpoint, verbs, cache, key, lean, focusJs, append, fileMode);
+  const request = renderMenu(endpoint, verbs, cache, key, lean, focusJs, append, fileMode, directReply);
   cache.pending.set(key, request);
   try { return await request; }
   finally { cache.pending.delete(key); }
 }
 
-async function renderMenu(endpoint, verbs, cache, key, lean, focusJs, append, fileMode) {
-  const payload = { messages: [{role: 'user', content: 'OK'}], tools: qwen4Tools(verbs, lean, focusJs, append, fileMode) };
+async function renderMenu(endpoint, verbs, cache, key, lean, focusJs, append, fileMode, directReply) {
+  const payload = { messages: [{role: 'user', content: 'OK'}], tools: qwen4Tools(verbs, lean, focusJs, append, fileMode, directReply) };
   async function render(kwargs) {
     const response = await fetch(endpoint + '/apply-template', {method: 'POST',
       headers: {'Content-Type': 'application/json'}, signal: AbortSignal.timeout(1500),
@@ -294,7 +300,7 @@ async function renderMenu(endpoint, verbs, cache, key, lean, focusJs, append, fi
       cache.unsupported = true;
       return null;
     }
-    const menu = match[1] + '\n\nThis is the current function list. ' + qwen4SelectionRule(verbs, fileMode);
+    const menu = match[1] + '\n\nThis is the current function list. ' + qwen4SelectionRule(verbs, fileMode, directReply);
     cache.set(key, menu);
     return menu;
   } catch {
@@ -316,7 +322,7 @@ const fileListTool = {
 };
 const permitsList = verbs => verbs.includes('inspect') && verbs.includes('read_file');
 
-export function qwen4Tools(allowed, lean = false, focusJs = false, append = false, fileMode = null) {
+export function qwen4Tools(allowed, lean = false, focusJs = false, append = false, fileMode = null, directReply = false) {
   if (append) return !focusJs && allowed.includes('replace') ? [{ type: 'function', function: {
     name: 'append_javascript',
     description: 'Add JavaScript to the end of your assigned module. Supply only the additional code for the new request. Keep existing definitions in place. The supervisor checks the combined file.',
@@ -330,7 +336,9 @@ export function qwen4Tools(allowed, lean = false, focusJs = false, append = fals
       required: ['code'], additionalProperties: false },
   }}] : [];
   const canInspect = actionDefinitionsInGroup('readOnly').some(definition => allowed.includes(definition.verb));
+  const plain = plainAnswer(allowed, directReply);
   return allowed.filter(verb => (verb !== 'inspect' || canInspect)
+    && (!plain || verb !== 'respond')
     && (verb !== 'read_files' || permitsList(allowed))
     && (verb !== 'check_python_examples' || allowed.includes('shell'))).map(verb => {
     if (verb === 'read_files') return fileListTool;

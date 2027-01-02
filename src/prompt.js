@@ -46,8 +46,16 @@ const REASONING_EFFORT_TEXT = {
   low: "Reasoning effort is set to low. Keep your thinking brief and focused, moving directly to the conclusion without unnecessary elaboration.",
 };
 
-export function systemPrompt({ actionFeatures = [], maxTurns = null, sandboxedShell = true, outputTokenCap = null, reasoningEffort = null, compactRules, diffusionTools = false, nativeTools = false } = {}) {
+export function systemPrompt({ actionFeatures = [], maxTurns = null, sandboxedShell = true, outputTokenCap = null, reasoningEffort = null, compactRules, diffusionTools = false, nativeTools = false, conversational = false } = {}) {
   if (nativeTools) {
+    if (conversational) {
+      return 'You are Bantam. Answer the latest request directly. Use the conversation and follow corrections. '
+        + 'Return exactly the requested format, with no preamble, completion report or extra suggestions. '
+        + 'Use tools when you need them. For project work, inspect the relevant files, make only requested changes one mutation at a time and verify them. '
+        + 'After making changes, summarize what changed and what you verified. Suggest a next step only when useful and allowed by the requested format.'
+        + (sandboxedShell ? ' Shell commands run in fresh offline sandboxes. Workspace files persist between calls.' : '')
+        + (Number.isSafeInteger(maxTurns) && maxTurns > 0 ? ` You have ${maxTurns} tool turns.` : '');
+    }
     const role = actionFeatures.includes(SWARM_DELEGATE_FEATURE) ? SWARM_LEAD_RULE
       : 'Inspect the workspace, make the requested changes, and verify them with the available functions. Group independent reads when useful.';
     const finish = actionFeatures.includes(SWARM_DELEGATE_FEATURE)
@@ -557,7 +565,8 @@ export function buildPrompt({
     }
     return text;
   };
-  const interactiveNote = interactive && diffusionTools
+  const conversational = nativeTools && interactive && !actionFeatures.includes(SWARM_DELEGATE_FEATURE);
+  const interactiveNote = conversational ? "" : interactive && diffusionTools
     ? '\nBe concise and responsive. End a completed work summary with Next: and a useful next step, or nothing pressing.'
     : interactive
     ? "\n\nYou are in an INTERACTIVE session: a person is here and steering. Be responsive and concise. Investigate briefly, then act — make the change they asked for, or answer them with \"respond\". Favor acting over exhaustive investigation; they can always give you the next instruction."
@@ -572,7 +581,7 @@ export function buildPrompt({
   // scope is run-stable, so keep it in the system prefix on both rails.
   const decisionContext = thinkEnabled ? `\n\n${ACTION_DECISION_CONTEXT}` : "";
   const instructionScopeBlock = instructionScopeText ? `\n\n${scrub(instructionScopeText)}` : '';
-  let p = `${template.open("system", thinkEnabled)}${systemFlag}${systemPrompt({ actionFeatures, maxTurns, sandboxedShell, outputTokenCap, reasoningEffort, compactRules, diffusionTools, nativeTools })}${decisionContext}${interactiveNote}${profileBlock}${instructionScopeBlock}\n${template.systemClose?.(thinkEnabled) ?? template.close}`;
+  let p = `${template.open("system", thinkEnabled)}${systemFlag}${systemPrompt({ actionFeatures, maxTurns, sandboxedShell, outputTokenCap, reasoningEffort, compactRules, diffusionTools, nativeTools, conversational })}${decisionContext}${interactiveNote}${profileBlock}${instructionScopeBlock}\n${template.systemClose?.(thinkEnabled) ?? template.close}`;
   const planBlock = planText ? `\n\n${scrub(planText)}` : "";
   const skillsBlock = skillsText ? `\n\n${scrub(skillsText)}` : "";
   const toolsBlock = toolsText && !diffusionTools ? `\n\n${scrub(toolsText)}` : "";
@@ -594,7 +603,11 @@ export function buildPrompt({
   const repositoryBlock = repositoryHeadText ? `\n\n${scrub(repositoryHeadText)}` : "";
   const headBlocks = extensionTrajectory ? `${planBlock}${skillsBlock}${repositoryBlock}` : "";
   const commonplaceBlock=commonplaceText?`\n\n<commonplace_context>\n${scrub(commonplaceText)}\n</commonplace_context>`:'';
-  p += userTurn(`Task: ${scrub(task)}${contractBlock}\n\nWorkspace:\n${scrub(env)}${commonplaceBlock}${toolsBlock}${headBlocks}\n`);
+  // Reuse the workspace and retrieval guide across chat turns. Keep all
+  // of this content in the user turn, with the current request last.
+  p += userTurn(conversational
+    ? `Workspace:\n${scrub(env)}${commonplaceBlock}${toolsBlock}${headBlocks}\n\nTask: ${scrub(task)}${contractBlock}\n`
+    : `Task: ${scrub(task)}${contractBlock}\n\nWorkspace:\n${scrub(env)}${commonplaceBlock}${toolsBlock}${headBlocks}\n`);
 
   const livePaths = new Set(openPaths);
   // Union of everything ever shown live, so replayed edit bodies are slimmed

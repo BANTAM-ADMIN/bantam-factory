@@ -122,6 +122,11 @@ for more detail or a different format when you need it. The report
 only covers the examples the checker recognized. A count of files or
 examples cannot tell you how many distinct defects the agent fixed.
 
+For a short, non-interactive request that calls for extra tests or a
+particular reply, Bantam can show the model the original request again
+after a successful example check. The reminder keeps the user's role.
+It adds no project text, grants no permissions and never counts as a test.
+
 The shell log keeps the generated checker command. In the model's
 view, Bantam can replace the echoed command with the checker name.
 It keeps the working directory, exit code, output and any errors.

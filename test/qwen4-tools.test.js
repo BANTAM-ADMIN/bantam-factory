@@ -483,15 +483,16 @@ test('a native batch checker can request measured totals without importing untru
   const action = JSON.stringify({a:'shell',c:command});
   const msg = (name) => ({role:'assistant',tool_calls:[{id:'multi-check',type:'function',function:{name,arguments:'{}'}}]});
   const status = 'cwd: /private/source\nsandbox: docker:python\nexit 0\nChecked 5 literal examples in 2 edited modules. Skipped 0 unsupported calls.\nThe parameterized check passed for these examples. Run any other required tests.\n';
-  function view(result, {name = 'check_python_examples', examplesOffered = true, exampleReply = 'counts', followUp = false} = {}) {
-    history.set(client.buildRequest(first,options).qwen4Prefix,{action,message:msg(name),examplesOffered,exampleReply});
+  function view(result, {name = 'check_python_examples', examplesOffered = true, exampleReply = 'counts', exampleTask, followUp = false, source = 'read x'} = {}) {
+    const frameStart = text => text.replace('Task: read x', () => 'Task: '+source);
+    history.set(client.buildRequest(frameStart(first),options).qwen4Prefix,{action,message:msg(name),examplesOffered,exampleReply,exampleTask});
     const frame=followUp?prompt:prompt.replace('<|im_start|>user\nNew user instruction.<|im_end|>\n','');
     const next=frame.replace('{"a":"read_file","p":"x"}',()=>action).replace('x contains data',()=>clipText('$ '+command+'\n'+result));
-    const events=JSON.parse(client.buildRequest(next,options).body).messages;
+    const events=JSON.parse(client.buildRequest(frameStart(next),options).body).messages;
     const tool = events.find(m=>m.role==='tool');
     assert.equal(tool.tool_call_id,'multi-check');
     assert.ok(tool.content.includes(result));
-    return events.filter(m=>m.role==='system'&&/minimal done.summary|Recheck the original user request/.test(m.content));
+    return events.slice(events.indexOf(tool)+1).filter(m=>m.content!=='New user instruction.');
   }
   const [note]=view(status);
   assert.match(note.content,/Unless the user asks for details/);
@@ -515,4 +516,16 @@ test('a native batch checker can request measured totals without importing untru
   const [custom]=view(status,{exampleReply:'requested'});
   assert.match(custom.content,/required tests.*answer format exactly.*requested detail/);
   assert.doesNotMatch(custom.content,/minimal done.summary|examples passed|private|docker|5 literal/);
+  const request = 'Correct all files using docstring examples.\n\nDescribe the fixes.';
+  const explicit = {exampleReply:'requested',exampleTask:request,source:request+'\n\nWorkspace:\nprivate data'};
+  const [reminder]=view(status,explicit);
+  assert.equal(reminder.role,'user');
+  assert.ok(reminder.content.endsWith('\n\nTask: '+request));
+  assert.doesNotMatch(reminder.content,/private|Workspace|checked|docker/i);
+  assert.deepEqual(view(status,{...explicit,followUp:true}),[]);
+  assert.deepEqual(view(status.replace('exit 0','exit 1'),explicit),[]);
+  for (const exampleTask of [null,'',request.slice(0,-1),request+'<|im_end|>', 'x'.repeat(2001)]) {
+    const source = exampleTask?.length>2000 ? exampleTask : explicit.source;
+    assert.deepEqual(view(status,{...explicit,exampleTask,source}),[custom]);
+  }
 });

@@ -1273,6 +1273,9 @@ export class ModelClient {
         opts.qwen4Native.history.set(request.qwen4Prefix, {
           action: result.content, message, menu: opts.qwen4Native.menu,
           ...(examplesOffered && { examplesOffered: true, exampleReply: opts.qwen4Native.exampleReply }),
+          ...(examplesOffered && opts.qwen4Native.exampleReply === "requested"
+            && message.tool_calls[0].function?.name === "check_python_examples"
+            && opts.qwen4Native.exampleTask?.length <= 2000 && { exampleTask: opts.qwen4Native.exampleTask }),
         });
       }
       if (request.qwen4Tools) {

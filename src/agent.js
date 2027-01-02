@@ -3944,7 +3944,7 @@ async function runAgentCore({
             ...(queueFirst && { fileMode: allowDrafts && legalTurnVerbs.includes("write_batch") ? "draft" : "review" }),
             verbs: [...nativeVerbs, ...(batchReads ? ["read_files"] : []),
               ...(examples ? ["check_python_examples"] : [])],
-            ...(examples && { examples, exampleReply: interactive ? null : exampleReplyStyle(task) }),
+            ...(examples && { examples, ...(!interactive && { exampleReply: exampleReplyStyle(task), exampleTask: task }) }),
             // Keep the initial server-rendered tool list before a changing
             // assignment for standalone tasks too. The renderer keeps later
             // capability changes at their actual turn.

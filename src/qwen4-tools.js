@@ -96,6 +96,17 @@ function completeExampleBatch(receipt, action, observations) {
   return Boolean(match && Number(match[2]) > 1 && Number(match[1]) >= Number(match[2]));
 }
 
+// Keep the original request at user priority, and only repeat a short task
+// that survived prompt sanitization verbatim. Never parse a task out of a
+// tool result, contract, or the workspace listing.
+function originalExampleRequest(messages, task) {
+  if (typeof task !== 'string' || !task.trim() || task.length > 2000) return null;
+  const users = messages.filter(m => m.role === 'user');
+  const text = 'Task: ' + task;
+  if (users.length !== 1 || (users[0].content !== text && !users[0].content.startsWith(text + '\n\n'))) return null;
+  return { role: 'user', content: 'Review the original request. Complete any remaining checks. When ready, use done with the requested answer in summary and no other text.\n\n' + text };
+}
+
 // The executor labels each read in an inspect batch. Reattach only uniquely
 // identified sections. A clipped or ambiguous batch keeps its aggregate receipt.
 function nativeObservations({ message, examplesOffered }, action, content, allowed) {
@@ -192,13 +203,14 @@ export function qwen4ToolConversation(prompt, allowed, history, menu, sharedMenu
       if (observations) {
         if (menu) appendMenu(receipt.menu);
         messages.push(receipt.message, ...observations);
-        // A past example check must not steer a later request. These are
-        // static reminders. No original task text is promoted to system.
+        // A past example check must not steer a later request. System
+        // reminders are static. Never promote a task or project text.
         if (i + 2 === rendered.messages.length && completeExampleBatch(receipt, action, observations)) {
           if (receipt.exampleReply === 'counts') {
             messages.push({ role: 'system', content: 'Unless the user asks for details, return a minimal done.summary using just the file count and verified test results. Use this format and stop: "<file count> files edited. <test count> examples passed. <number skipped> skipped." Report any issues and finish all required checks.' });
           } else if (receipt.exampleReply === 'requested') {
-            messages.push({ role: 'system', content: 'Recheck the original user request. Finish any remaining work and required tests. Follow the requested answer format exactly. Include every requested detail and explanation in done.summary.' });
+            messages.push(originalExampleRequest(messages, receipt.exampleTask)
+              ?? { role: 'system', content: 'Recheck the original user request. Finish any remaining work and required tests. Follow the requested answer format exactly. Include every requested detail and explanation in done.summary.' });
           }
         }
         i++;

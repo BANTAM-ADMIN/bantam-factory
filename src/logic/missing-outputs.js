@@ -31,7 +31,9 @@ import crypto from "node:crypto";
 // plasmid", which is a noun about biology, and matching it dragged the INPUT
 // sequences.fasta in as a deliverable. Require it to be followed, in the same
 // sentence, by something that makes it about a FILE.
-const OUTPUT_VERB = /\b(?:writ(?:e|ing|ten)|sav(?:e|ing|ed)|stor(?:e|ing|ed)|produc(?:e|ing|ed)|creat(?:e|ing|ed)|emit|generat(?:e|ing|ed)|dump|export)\b|\boutput\b(?=[^.]*\b(?:file|to|as|into|titled|named)\b)/i;
+// A method call such as invoice.generate() describes an API. It is
+// independent of any actual write instruction later in the sentence.
+const OUTPUT_VERB = /(?<!\.)\b(?:writ(?:e|ing|ten)|sav(?:e|ing|ed)|stor(?:e|ing|ed)|produc(?:e|ing|ed)|creat(?:e|ing|ed)|emit|generat(?:e|ing|ed)|dump|export)\b(?!\s*\(\s*\))|(?<!\.)\boutput\b(?=[^.]*\b(?:file|to|as|into|titled|named)\b)/i;
 // A path with a file extension: /app/alpha_est.csv, ./out/result.txt, answer.txt
 const PATH_RE = /(?:^|[\s'"`(=])((?:\/|\.\/)?(?:[\w.-]+\/)*[\w-]+(?:\.[\w-]+)*\.[A-Za-z0-9]{1,8})(?=$|[\s'"`),.;:])/g;
 const BULLET = /^\s*(?:[-*+•]|\d+[.)])\s/;
@@ -138,6 +140,14 @@ function inputOperand(scope, start, link) {
   return /^[`"')]*\s+(?:for|from|using)\s+(?:(?:the|input|source|file|supplied|provided)\s+)*[`"'(]*$/i.test(link);
 }
 
+// Never ask for a deletion operand to be recreated. This only classifies
+// a mention. It neither deletes files nor treats a missing file as proof.
+// An explicit request to recreate the very same path still counts.
+function removalOperand(lead, link, continuing) {
+  if (/\b(?:delet(?:e|ing)|remov(?:e|ing)|unlink(?:ing)?)\s+(?:(?:the|old|obsolete|unused|vendored|file|files|module|modules)\s+){0,5}['`"(]*$/i.test(lead)) return true;
+  return continuing && /^[`"')]*\s*(?:,\s*(?:and\s+)?|and\s+)['`"(]*$/i.test(link);
+}
+
 export function requiredOutputPaths(task) {
   const text = String(task ?? "");
   if (!text) return [];
@@ -167,6 +177,7 @@ export function requiredOutputPaths(task) {
         : sentences.flatMap(outputScopes);
       for (const scope of scopes) {
         PATH_RE.lastIndex = 0;
+        let removing = false;
         let m, previousPathEnd = null;
         while ((m = PATH_RE.exec(scope)) !== null) {
           const p = m[1];
@@ -184,6 +195,8 @@ export function requiredOutputPaths(task) {
           const start = PATH_RE.lastIndex - p.length;
           const link = previousPathEnd === null ? "" : scope.slice(previousPathEnd, start);
           previousPathEnd = PATH_RE.lastIndex;
+          removing = removalOperand(scope.slice(Math.max(0, start - 240), start), link, removing);
+          if (removing) continue;
           if (inputOperand(scope, start, link)) continue;
           if (!out.includes(p)) out.push(p);
         }

@@ -25,18 +25,26 @@ export function clipReadObservation(value, max = OBS_MAX) {
       try { const action = JSON.parse(op[0].slice(op[0].indexOf('{'))); return `${op[0].match(/^# (\d+)/)[1]} ${action.a} ${action.p ?? action.q ?? ''}`; }
       catch { return op[0].trim(); }
     });
-    const note = clipText(`[clipped ops: ${labels.map(label => '#' + label).join(', ')} — re-request smaller reads; only shown ranges were delivered]`, Math.min(240, Math.floor(cap / 3)));
-    let remaining = cap - note.length - 1;
-    const kept = parts.map((part, i) => {
-      const budget = Math.max(0, Math.floor((remaining - (parts.length - i - 1) * 2) / (parts.length - i)));
+    const noteFor = items => clipText(`[clipped ops: ${items.map(label => '#' + label).join(', ')} — re-request smaller reads; only shown ranges were delivered]`, Math.min(240, Math.floor(cap / 3)));
+    const reserved = noteFor(labels).length;
+    // Account for short operations first. Otherwise a large first file is
+    // needlessly cut to 1/N of the cap even when its siblings barely use it.
+    // Keep the original slot for each result and the original byte order.
+    let remaining = cap - reserved - 1 - (parts.length - 1) * 2;
+    if (remaining < 0) return clipText(noteFor(labels), cap);
+    const order = parts.map((_, i) => i).sort((a, b) => parts[a].length - parts[b].length);
+    const kept = Array(parts.length);
+    for (const [at, i] of order.entries()) {
+      const budget = Math.floor(remaining / (parts.length - at));
       const header = ops[i][0];
-      const out = header.length < budget
-        ? header + clipReadObservation(part.slice(header.length), budget - header.length)
+      kept[i] = header.length < budget
+        ? header + clipReadObservation(parts[i].slice(header.length), budget - header.length)
         : clipText(header.trim(), budget);
-      remaining -= out.length + 2;
-      return out;
-    });
-    return `${kept.join('\n\n')}\n${note}`.slice(0, cap);
+      remaining -= kept[i].length;
+    }
+    const cut = labels.filter((_, i) => kept[i] !== parts[i]);
+    const suffix = cut.length ? '\n' + clipText(noteFor(cut), reserved) : '';
+    return kept.join('\n\n') + suffix;
   }
   // Source pointers name already delivered ranges; the prompt renderer owns
   // their dependency repair. They are not raw contiguous read windows.

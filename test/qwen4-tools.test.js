@@ -471,3 +471,40 @@ test('a clipped example runner can drop its own echo only when the entire clip c
   message.tool_calls[0].function.name='shell';
   assert.ok(view(clipped).includes(clipped));
 });
+
+test('a native batch checker can request measured totals without importing untrusted text or relaxing verification', async () => {
+  const { pythonExampleCommand } = await import('../src/logic/python-examples.js');
+  const { clipText } = await import('../src/clip.js');
+  const client = new ModelClient({profile:'qwen4-native',endpoint:'http://127.0.0.1:8080',apiUrl:null});
+  const history = new Map();
+  const options = {qwen4Native:{verbs:[...verbs,'check_python_examples'],thinkMode:'off',history}};
+  const first = prompt.slice(0,prompt.indexOf('<think></think>'))+'<think>';
+  const command = pythonExampleCommand(['a.py','b.py']);
+  const action = JSON.stringify({a:'shell',c:command});
+  const msg = (name) => ({role:'assistant',tool_calls:[{id:'multi-check',type:'function',function:{name,arguments:'{}'}}]});
+  const status = 'cwd: /private/source\nsandbox: docker:python\nexit 0\nChecked 5 literal examples in 2 edited modules. Skipped 0 unsupported calls.\nThe parameterized check passed for these examples. Run any other required tests.\n';
+  function view(result, {name = 'check_python_examples', examplesOffered = true} = {}) {
+    history.set(client.buildRequest(first,options).qwen4Prefix,{action,message:msg(name),examplesOffered});
+    const next=prompt.replace('{"a":"read_file","p":"x"}',()=>action).replace('x contains data',()=>clipText('$ '+command+'\n'+result));
+    const events=JSON.parse(client.buildRequest(next,options).body).messages;
+    const tool = events.find(m=>m.role==='tool');
+    assert.equal(tool.tool_call_id,'multi-check');
+    assert.ok(tool.content.includes(result));
+    return events.filter(m=>m.role==='system'&&m.content.includes('minimal done.summary'));
+  }
+  const [note]=view(status);
+  assert.match(note.content,/Unless the user asks for details/);
+  assert.match(note.content,/finish all required checks/);
+  assert.doesNotMatch(note.content,/private|docker|5 literal/);
+  assert.equal(view(status.replace('cwd: /private/source\nsandbox: docker:python','[shell metadata unchanged: cwd@turn 2, sandbox@turn 2]')).length,1);
+  for (const trial of [
+    status.replace('exit 0','exit 1'),
+    status.replace('Skipped 0','Skipped 1'),
+    status.replace('in 2','in 1'),
+    status.replace('Checked 5','Checked 1'),
+    status.replace('Checked 5','WARNING: emitted from a module\nChecked 5'),
+    status+'[stderr] missing output\n',
+  ]) assert.deepEqual(view(trial),[]);
+  assert.deepEqual(view(status,{examplesOffered:false}),[]);
+  assert.deepEqual(view(status,{name:'shell'}),[]);
+});

@@ -86,6 +86,16 @@ function checkerObservation(content, command) {
   return label + result + content.slice(end);
 }
 
+// Only suggest a reporting format after an unambiguous, complete batch.
+// The rule is fixed. Neither file text nor shell output becomes an instruction.
+// The agent still decides what is left to test and its done gates still run.
+function completeExampleBatch(receipt, action, observations) {
+  if (!receipt.examplesOffered || action.a !== 'shell' || observations.length !== 1
+      || receipt.message.tool_calls[0].function.name !== 'check_python_examples') return false;
+  const match = /^<observation>\n\$ check_python_examples\n(?:cwd: [^\n]+\nsandbox: [^\n]+|\[shell metadata unchanged: [^\n]+\])\nexit 0\nChecked (\d+) literal examples in (\d+) edited modules\. Skipped 0 unsupported calls\.\nThe parameterized check passed for these examples\.[^\n]*\n+<\/observation>\s*$/.exec(observations[0].content);
+  return Boolean(match && Number(match[2]) > 1 && Number(match[1]) >= Number(match[2]));
+}
+
 // The executor labels each read in an inspect batch. Reattach only uniquely
 // identified sections. A clipped or ambiguous batch keeps its aggregate receipt.
 function nativeObservations({ message, examplesOffered }, action, content, allowed) {
@@ -182,6 +192,9 @@ export function qwen4ToolConversation(prompt, allowed, history, menu, sharedMenu
       if (observations) {
         if (menu) appendMenu(receipt.menu);
         messages.push(receipt.message, ...observations);
+        if (completeExampleBatch(receipt, action, observations)) {
+          messages.push({ role: 'system', content: 'Unless the user asks for details, return a minimal done.summary using just the file count and verified test results. Use this format and stop: "<file count> files edited. <test count> examples passed. <number skipped> skipped." Report any issues and finish all required checks.' });
+        }
         i++;
         continue;
       }

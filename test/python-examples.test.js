@@ -97,8 +97,7 @@ test("the batch result describes only completed examples and detects early exits
   assert.equal(pass.status, 0, pass.stderr);
   assert.match(pass.stdout, /Checked 2 literal examples in 2 edited modules\. Skipped 0/);
   assert.match(pass.stdout, /parameterized check passed for these examples.*other required tests/);
-  assert.match(pass.stdout, /Suggested summary.*2 documented examples passed across 2 edited modules/);
-  assert.match(pass.stdout, /requested details/);
+  assert.doesNotMatch(pass.stdout, /Suggested summary/);
   for (const broken of [code + "raise SystemExit(0)\n", code.replace("return x + 1", "raise SystemExit(0)")]) {
     fs.writeFileSync(target, broken);
     const fail = run();

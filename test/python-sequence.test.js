@@ -7,7 +7,9 @@ import test from "node:test";
 import {
   compareCalls,
   compactSampleEcho,
+  pairedCommand,
   recordCalls,
+  requestedPair,
   sampleHint,
   sampleCommand,
   sampleStage,
@@ -62,6 +64,31 @@ test("offer samples only before an edit with offline Python checks explicitly re
   const history = [{ action: { a: "replace", p: "changes.py" }, editApplied: true }];
   assert.deepEqual(sampleStage(request, history, env, { saved: reference }), reference);
   assert.equal(sampleStage(request, history, env), null);
+});
+
+test("only the recorded native request pairs an applied edit of the original file", () => {
+  const action = { a: "shell", c: snap };
+  const call = { function: { name: recordCalls } };
+  const request = { message: { tool_calls: [call] }, action: JSON.stringify(action) };
+  const history = new Map([["id", request]]);
+  assert.ok(requestedPair(history, action));
+  assert.equal(requestedPair(history, { ...action, c: snap + " " }), false);
+  assert.equal(requestedPair(undefined, action), false);
+  for (const calls of [[], [call, call], [{ function: { name: "shell" } }]]) {
+    history.set("next", { ...request, message: { tool_calls: calls } });
+    assert.equal(requestedPair(history, action), false);
+  }
+  const edit = { editApplied: true, action: { a: "replace", p: spec.file } };
+  const cmd = sampleCommand(compareCalls, {}, reference);
+  assert.equal(pairedCommand(reference, edit, env), cmd);
+  assert.equal(pairedCommand(null, edit, env), null);
+  assert.equal(pairedCommand(reference, { ...edit, editApplied: false }, env), null);
+  for (const other of [{ a: "write_file", p: "other.py" }, { a: "shell", c: cmd }, { a: "delete_file", p: spec.file }]) {
+    assert.equal(pairedCommand(reference, { ...edit, action: other }, env), null);
+  }
+  for (const alt of [{ shellSandbox: "host" }, { shellNetwork: undefined }, { shellNetwork: true }]) {
+    assert.equal(pairedCommand(reference, edit, { ...env, ...alt }), null);
+  }
 });
 
 test("accept a single, successful receipt from this workspace only", () => {

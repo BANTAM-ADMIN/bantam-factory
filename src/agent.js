@@ -188,7 +188,7 @@ import { parseAction } from "./actions.js";
 import { pythonExamplePaths } from "./logic/python-examples.js";
 import { exampleReplyStyle, focusedCheckHint } from "./logic/file-work-guidance.js";
 import { canReplyDirectly, isWordingRequest } from "./logic/chat-reply.js";
-import { sampleHint, sampleStage, savedSample } from "./logic/python-call-samples.js";
+import { pairedCommand, requestedPair, sampleHint, sampleStage, savedSample } from "./logic/python-call-samples.js";
 import { editMadeNoChange, editPaths, editSucceeded, isEditAction, isSourcePath, shellWritesSourceFile, turnEditApplied } from "./edit-actions.js";
 import { namedDeliverables, assessDeliverable, createDeliverableState } from "./deliverable.js";
 import { assessScaffold, createScaffoldState, workspaceOracleExists } from "./scaffold-gate.js";
@@ -1370,7 +1370,7 @@ async function runAgentCore({
     ? resumeTurns.map((t, i) => ({
         i: Number.isInteger(t.i) ? t.i : i,
         action: t.action ?? t.parsedAction ?? null,
-        ...(t.actionSource === "factory-supervisor" ? { actionSource: t.actionSource } : {}),
+        ...(["factory-supervisor", "sample-comparison"].includes(t.actionSource) ? { actionSource: t.actionSource } : {}),
         ...(t.coverageCheckRerun ? { coverageCheckRerun: structuredClone(t.coverageCheckRerun) } : {}),
         ...(t.editConfirmation ? { editConfirmation: structuredClone(t.editConfirmation) } : {}),
         observation: t.observation ?? "",
@@ -2150,6 +2150,7 @@ async function runAgentCore({
   }
   let workspaceEditGeneration = restoredWorkspaceGeneration(turns);
   let callSample = null;
+  let pairRequested = false;
   const verificationObservedPaths = new Set(turns.flatMap(turn => [
     ...(turnEditApplied(turn) ? editPaths(turn.action ?? turn.parsedAction) : []),
     ...(turn.shellChangedPaths ?? []),
@@ -3421,7 +3422,19 @@ async function runAgentCore({
         onEvent({ type: "assertion_coverage_rerun", ...coverageCheckRerun });
       }
     }
+    // Fulfil the second half of the explicit sample request. This consumes
+    // a normal turn, respects shell policy and grants no verification credit.
+    let comparison = null;
+    if (!action && pairRequested && nativeActions && !interactive && !resumingContext
+        && !factoryAgentMode && !verificationScript && !factoryClosingTurn && !terminalClosureTurn
+        && !pendingExternalChanges.size && !exec.hasPendingEditConfirmation?.() && !pendingWrite
+        && !auditRecovery && !stateAuditPending && !assertionRecoveryNote
+        && turns.length + 1 < maxTurns && legalTurnVerbs.includes("shell") && !wallDeadlineReached()) {
+      comparison = pairedCommand(callSample, previousTurn, exec);
+      if (comparison) action = { a: "shell", c: comparison };
+    }
     const supervisorAction = action !== null;
+    const actionSource = comparison ? "sample-comparison" : "factory-supervisor";
     if (action) lastPromptForTurn = null; // the supervisor did not request a model action
     for (let attempt = 0; !action && attempt <= (terminalClosureTurn ? 0 : maxInvalidPerTurn); attempt++) {
       const outputSlot = outputCheckpoints.begin({ turn: turns.length, attempt });
@@ -4291,7 +4304,7 @@ async function runAgentCore({
     const actionEvent = {
       type: "action",
       action,
-      ...(supervisorAction ? { actionSource: "factory-supervisor" } : {}),
+      ...(supervisorAction ? { actionSource } : {}),
       ...(coverageCheckRerun ? { coverageCheckRerun } : {}),
       ...(nativeToolRecipient ? { nativeToolRecipient } : {}),
       ...(editConfirmation ? { editConfirmation } : {}),
@@ -5224,7 +5237,10 @@ async function runAgentCore({
     if (action.a === "shell" && shellReceipt && !shellReceipt.invalidated && !callSample
         && !resumingContext && !workspaceEditGeneration && action.c === result.shellExecution?.command) {
       callSample = savedSample(result.shellExecution, exec);
-      if (callSample) result.observation += sampleHint(callSample);
+      if (callSample) {
+        pairRequested = requestedPair(qwen4History, action);
+        result.observation += sampleHint(callSample);
+      }
     }
     pendingFactoryProof = null;
     if (factoryReuseCheck && factoryAgentMode === "adaptive" && factoryFreshFile && supervisorAction
@@ -8037,7 +8053,7 @@ async function runAgentCore({
       ...(nativeToolRecipient ? { nativeToolRecipient } : {}),
       action,
       parsedAction: action,
-      ...(supervisorAction ? { actionSource: "factory-supervisor" } : {}),
+      ...(supervisorAction ? { actionSource } : {}),
       ...(coverageCheckRerun ? { coverageCheckRerun } : {}),
       ...(action.a === "done" ? { doneAccepted: Boolean(result.done && !result.controllerStop) } : {}),
       ...(result.controllerStop ? { controllerStop: result.controllerStop } : {}),

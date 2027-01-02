@@ -40,7 +40,7 @@ export function sampleTool(name) {
     function: {
       name,
       description: before
-        ? "Before editing, run the original in offline Python. Check boundary values, reversed and repeated items, one-shot iterators and a timed list of 128 items with small integer offsets. Only use for pure functions safe on these inputs."
+        ? "Request a paired offline Python check. Run the original now on short lists, reversals, one-shot iterators and 128 items with small integer offsets. In unattended runs, request a comparison after direct edits to this file. Only for safe pure functions."
         : "Run the edited function in Python on the accepted samples. Report a mismatch or the matched count and any paired timing. Also run required suites.",
       parameters: {
         type: "object",
@@ -285,20 +285,39 @@ export function sampleCommand(name, args, stage) {
   if (name !== compareCalls || Object.keys(args).length || !Array.isArray(stage.expected)) return null;
   return command(stage.spec, stage.expected, stage.baseline);
 }
+// The original native tool call, not text in a file or a shell result,
+// requests a paired comparison. The ordinary shell still executes it.
+export function requestedPair(history, action) {
+  if (!history?.size || action?.a !== "shell") return false;
+  const last = [...history.values()].at(-1);
+  const calls = last?.message?.tool_calls;
+  return last?.action === JSON.stringify(action) && calls?.length === 1 &&
+    calls[0]?.function?.name === recordCalls;
+}
+export function pairedCommand(saved, turn, executor) {
+  if (!saved || executor?.shellSandbox !== "docker" || executor.shellNetwork !== false ||
+      turn?.editApplied !== true || !["write_file", "replace", "edit_lines"].includes(turn.action?.a) ||
+      turn.action.p !== saved.spec?.file) return null;
+  return sampleCommand(compareCalls, {}, saved);
+}
 // Remove only a byte-for-byte match of our own built-in runner. Do this
 // before clipping. The complete command remains in the execution receipt.
-export function compactSampleEcho(c, text) {
-  if (typeof c !== "string" || !c.startsWith(prefix) || !text.startsWith("$ " + c + "\n")) return text;
+export function sampleName(c) {
+  if (typeof c !== "string" || !c.startsWith(prefix)) return null;
   try {
     const fields = c.slice(prefix.length, -1).split("' '");
-    if (fields.length !== 3) return text;
+    if (fields.length !== 3) return null;
     const spec = JSON.parse(fields[0]), values = JSON.parse(fields[2]);
     const [expected, baseline] = values ?? [null];
-    if (command(spec, expected, baseline) !== c) return text;
-    return "$ " + (values === null ? recordCalls : compareCalls) + text.slice(c.length + 2);
+    if (command(spec, expected, baseline) !== c) return null;
+    return values === null ? recordCalls : compareCalls;
   } catch {
-    return text;
+    return null;
   }
+}
+export function compactSampleEcho(c, text) {
+  const name = sampleName(c);
+  return name && text.startsWith("$ " + c + "\n") ? "$ " + name + text.slice(c.length + 2) : text;
 }
 
 // Report only observed answers. A list and an iterator over the same
@@ -338,7 +357,7 @@ export function sampleHint({ spec, expected, baseline }) {
   const notes = [];
   if (calls.size) notes.push("Original Python results (first argument): " + [...calls].join(", ") + ".");
   if (traversal) notes.push("A one-shot iterator behaved differently. Keep the original first traversal, then iterate the same input again. Materializing a copy changes this behavior.");
-  if (baseline.length) notes.push("The 128-item comparison includes timings. Edit next and use compare_integer_function to check the actual file.");
+  if (baseline.length) notes.push("The 128-item comparison includes timings. Edit next and check the comparison before finishing.");
   return notes.length ? "\n[verification] " + notes.join(" ") : "";
 }
 export function savedSample(execution, executor) {

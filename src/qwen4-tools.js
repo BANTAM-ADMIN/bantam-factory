@@ -1,7 +1,7 @@
 // Translate the existing, turn-specific Bantam protocol at the llama.cpp boundary.
 // Execution, validation, edit scope and verification remain owned by the agent.
 import { examplesTool, pythonExampleCommand } from './logic/python-examples.js';
-import { compareCalls, recordCalls, sampleTool, sampleCommand } from './logic/python-call-samples.js';
+import { compareCalls, recordCalls, sampleTool, sampleCommand, sampleName } from './logic/python-call-samples.js';
 import { createHash } from 'node:crypto';
 import { actionDefinition, actionDefinitionsInGroup, INSPECT_MAX_OPS } from './action-protocol.js';
 import { decomposeRenderedPrompt } from './chat-transport.js';
@@ -222,6 +222,16 @@ export function qwen4ToolConversation(prompt, allowed, history, menu, sharedMenu
       }
     }
     const id = 'call_bantam_' + i;
+    // The second half of a requested pair is an actual command with no
+    // model receipt. Replay the exact built-in operation in native form.
+    if (action.a === 'shell' && next.content.startsWith('<observation>\n$ ' + compareCalls + '\n')
+        && sampleName(action.c) === compareCalls) {
+      messages.push({ role: 'assistant', content: '', tool_calls: [{ id, type: 'function',
+        function: { name: compareCalls, arguments: '{}' } }] });
+      messages.push({ role: 'tool', tool_call_id: id, content: next.content });
+      i++;
+      continue;
+    }
     const args = translateFields(definition.fields, action, action.a, true);
     // Slimmed history can carry a pointer to the authoritative open-file panel.
     if (action.note) args.note = action.note;
@@ -269,7 +279,7 @@ function qwen4SelectionRule(allowed, fileMode, directReply) {
   if (allowed.includes('shell') && allowed.includes(recordCalls))
     instructions.push("For a pure integer or boolean function on a list of integers or integer tuples, use sample_integer_function once if safe. Preserve traversal and all original predicates, even when replacing the algorithm. Edit immediately after the sample.");
   if (allowed.includes('shell') && allowed.includes(compareCalls))
-    instructions.push("After editing, call compare_integer_function. It directly runs Python, checks the edited file against recorded outputs and times both versions. Fix all differences together, then compare again. After a match run any remaining required tests and finish briefly. Do not recreate the original or repeat timing unless asked.");
+    instructions.push("Use compare_integer_function if the edit has no paired result yet. It runs Python and times the same workload. Fix all differences together. After a match run outstanding required checks and finish briefly. Do not recreate the original or repeat timing unless asked.");
   if (allowed.includes('query')) instructions.push("Call query on its own turn.");
   if (allowed.includes('parallel_files') && allowed.includes('shell'))
     instructions.push("Run the requested check directly in the workspace. Omit cd.");

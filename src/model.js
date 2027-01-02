@@ -1238,7 +1238,7 @@ export class ModelClient {
         // The chat endpoint continues a trailing assistant message and echoes it
         // back at the head of `content`; /completion never does. Strip it, or the
         // action parser sees BANTAM's own prefill prepended to the model's output.
-        content: request.qwen4Tools ? qwen4ToolAction(data, request.qwen4Tools, request.qwen4Check, opts.qwen4Native?.append, opts.qwen4Native?.examples)
+        content: request.qwen4Tools ? qwen4ToolAction(data, request.qwen4Tools, request.qwen4Check, opts.qwen4Native?.append, opts.qwen4Native?.examples, opts.qwen4Native?.sample)
           : stripChatPrefill(extractCompletionText(data), request.chatTransport ? request.chatPrefill : ""),
         tokens: data.tokens_predicted ?? data.usage?.completion_tokens ?? 0,
         stoppedEos: Boolean(data.stopped_eos),

@@ -56,7 +56,8 @@ export function fileWorkGuidance(task) {
     return "Keep the original input domain. If introducing hashing, handle previously accepted unhashable values too. "
       + "When testing, assert agreement with the original on small varied cases. Include degenerate records, duplicates and unusual ordering. "
       + "On a mismatch, shrink one failing input by removing elements while the discrepancy persists. Fix and rerun before timing. "
-      + "Unless requested, stress only the optimized code. Report timings only for the same workload.";
+      + "Unless requested, only benchmark the original on tiny inputs (e.g. 128 records) and stress only the optimized code. "
+      + "Report timings only for the same workload.";
   }
   if (!/\b(?:run|execute|write|save|create|generate|produce|export|output)\b/i.test(text)) return "";
   const stages = text.match(/^\s*\d+[.)]\s+\S+/gm);

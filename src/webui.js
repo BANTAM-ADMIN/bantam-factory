@@ -93,6 +93,7 @@ function clearPendingSend(pending) {
   } catch {}
 }
 const COMMANDS = [
+  ["Chat", "Saved workflows", ":workflow"],
   ["Swarm", "Worker status", ":swarm status"],
   ["Swarm", "Use parallel workers", ":swarm"],
   ["Swarm", "Stop using workers", ":swarm off"],
@@ -872,6 +873,7 @@ async function rawCommand(text) {
 async function submit(event) {
   event?.preventDefault();
   const draft = $("task").value.trim();
+  if (/^[:/]workflows?(?:\s|$)/i.test(draft)) return openWorkflows(draft);
   if (!attachments.length && ["/", "/commands", "/model", ":model"].includes(draft)) {
     $("task").value = "";
     $("task").dispatchEvent(new Event("input"));
@@ -1220,6 +1222,7 @@ function fitTerminal() {
 async function runCommand(command) {
   closeDialogs();
   showView("chat");
+  if (command === ":workflow") return openWorkflows();
   if (command.startsWith("!")) {
     openTerminal();
     document.querySelector("#terminalDialog details").open = true;
@@ -1825,6 +1828,24 @@ $("attachBtn").onclick = () => {
   $("imageUpload").click();
 };
 $("imageUpload").onchange = () => upload($("imageUpload").files[0]);
+// Opening a chat does not fetch saved workflows or load their editor.
+let workflowUI;
+async function openWorkflows(draft) {
+  const owner = chatId;
+  try {
+    workflowUI ??= import("/assets/web-workflows.js").then(({ setup }) =>
+      setup({ $, api, closeDialogs, toast, currentChat: () => chatId }),
+    );
+    const editor = await workflowUI;
+    if (owner !== chatId) return;
+    if (draft === undefined) return editor.open();
+    if ($("task").value.trim() === draft) return editor.shortcut(draft);
+  } catch {
+    workflowUI = undefined;
+    toast("Could not open workflows. Reload the console and try again.", true);
+  }
+}
+$("workflowBtn").onclick = () => openWorkflows();
 $("composerTools").onclick = $("otherTools").onclick = openCommands;
 $("stopBtn").onclick = stop;
 $("noticeAction").onclick = openTerminal;

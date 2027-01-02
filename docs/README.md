@@ -5,6 +5,8 @@
 | You want to… | Start here |
 | --- | --- |
 | Give BANTAM FACTORY its first job | [Getting started](GETTING-STARTED.md) |
+| Reuse a prompt in the terminal and browser | [Saved workflows](SAVED-WORKFLOWS.md) |
+| Check a batch of edits or a saved report | [Verified edits](VERIFIED-EDITS.md) |
 | Put Astra inside the factory with your Codex account | [Use Astra](GETTING-STARTED.md#use-astra-with-your-codex-account) |
 | Connect a model or choose a local setup | [Models & hardware](FIRST-RUN-SETUP.md) |
 | Build a candidate and review it before applying | [Build, inspect, apply](FACTORY-GETTING-STARTED.md) |

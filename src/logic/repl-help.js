@@ -13,6 +13,7 @@ export function renderReplHelp({ cols = 80, heading = (s) => s, command = (s) =>
       ['Ctrl-C', 'Stop the current action.'],
     ]),
     ...section('Everyday', [
+      [':workflow', 'Save instructions and reuse them by name.'],
       [':model [name|n]', 'Choose a model. Try :model codex-sol.'],
       [':image [on|off]', 'Generate and edit images via Codex.'],
       [':eyes [auto|local|codex]', 'Choose which model reads images.'],

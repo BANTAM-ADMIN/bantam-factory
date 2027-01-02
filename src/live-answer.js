@@ -8,6 +8,7 @@ import { answerDecoder } from "./logic/answer-draft.js";
 
 export function liveAnswer({ rl, output, prompt, paint, now = Date.now, web = process.env.BANTAM_WEB_DRAFTS === "1" }) {
   let decode = answerDecoder(), previous = "", lastAt = 0, prefix = "", sent = "";
+  let firstDraftAt = null;
   const writeDelta = (text) => {
     if (!web || text === sent) return;
     // A dedicated descriptor keeps terminal control sequences, shell output
@@ -49,10 +50,12 @@ export function liveAnswer({ rl, output, prompt, paint, now = Date.now, web = pr
     const lines = wrapPlain(view, width).slice(-rows);
     prefix = lines.map((line) => "  " + answerLine(line, paint)).join("\n") + "\n";
     redrawInput(rl, prefix + prompt());
+    if (firstDraftAt === null && rl.terminal && /\S/.test(view)) firstDraftAt = at;
   };
   return {
     show, clear, reset,
     get active() { return !!prefix; },
+    get firstDraftAt() { return firstDraftAt; },
     action(content) {
       if (!content) return;
       if (content.length < previous.length || !content.startsWith(previous)) clear();

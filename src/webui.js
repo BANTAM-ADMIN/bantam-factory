@@ -504,18 +504,30 @@ function decorateAnswer(el, message) {
   if (message.status === "working") return;
   const info = document.createElement("span");
   const metrics = message.metrics;
+  const timing = message.timing;
+  const timed = Number.isFinite(timing?.firstDraftMs) && timing.firstDraftMs >= 0 &&
+    Number.isFinite(timing.replyMs) && timing.replyMs >= timing.firstDraftMs;
   const parts = [];
   const stop = { stopped:"Stopped", interrupted:"Interrupted", blocked:"Blocked", error:"Error" }[message.status];
   if (stop) parts.push(stop);
-  if (metrics) {
-    if (metrics.verification && (!stop || metrics.verification !== "pass")) parts.push({pass:"Checks passed", fail:"Check failed", unverified:"Unverified"}[metrics.verification]);
-    if (Number.isFinite(metrics.durationMs)) parts.push((metrics.durationMs / 1000).toFixed(1) + " s");
-    if (metrics.turns) parts.push(metrics.turns + (metrics.turns === 1 ? " turn" : " turns"));
-    if (metrics.calls) parts.push(metrics.calls + (metrics.calls === 1 ? " call" : " calls"));
+  if (metrics || timed) {
+    if (metrics?.verification && (!stop || metrics.verification !== "pass")) parts.push({pass:"Checks passed", fail:"Check failed", unverified:"Unverified"}[metrics.verification]);
+    const elapsed = timed ? timing.replyMs : metrics?.durationMs;
+    if (Number.isFinite(elapsed)) parts.push((elapsed / 1000).toFixed(1) + " s");
+    if (metrics?.turns) parts.push(metrics.turns + (metrics.turns === 1 ? " turn" : " turns"));
+    if (metrics?.calls) parts.push(metrics.calls + (metrics.calls === 1 ? " call" : " calls"));
   }
   info.textContent = parts.filter(Boolean).join("  ·  ");
   if (stop || ["fail","unverified"].includes(metrics?.verification)) info.className = "attention";
   head.append(info);
+  if (timed) {
+    const note = document.createElement("div");
+    note.className = "response-timing";
+    note.textContent = "First draft in " + (timing.firstDraftMs / 1000).toFixed(2) +
+      " s  ·  Total " + (timing.replyMs / 1000).toFixed(2) + " s";
+    note.title = "Measured by the chat host from submission. The first draft may change. Browser rendering time is excluded.";
+    el.querySelector("details summary")?.after(note);
+  }
   const copy = document.createElement("button");
   copy.className = "icon-button answer-copy";
   copy.type = "button";
@@ -601,12 +613,12 @@ function messageView(message) {
       '<div class="message-body">' +
       markdown(message.text) +
       "</div>" +
-      (message.activity
+      (message.activity || message.timing
         ? "<details" +
           (open ? " open" : "") +
-          "><summary>Activity</summary><pre>" +
-          esc(message.activity) +
-          "</pre></details>"
+          "><summary>Activity</summary>" +
+          (message.activity ? "<pre>" + esc(message.activity) + "</pre>" : "") +
+          "</details>"
         : "");
   if (message.role === "assistant") decorateAnswer(el, message);
   if (message.status === "working") {

@@ -295,6 +295,9 @@ test("live answer deltas replay without replacing or saving the working message"
   session.input("continue\r");
   await until(() => session.messages().at(-1).status === "responded");
   const done = session.messages().at(-1);
+  assert.equal(pending.timing, undefined);
+  assert.ok(Number.isSafeInteger(done.timing.firstDraftMs));
+  assert.ok(done.timing.firstDraftMs >= 0 && done.timing.firstDraftMs <= done.timing.replyMs);
   assert.equal(done.id, pending.id);
   assert.equal(done.text, "A clean canonical response.");
   assert.doesNotMatch(JSON.stringify(session.messages()), /aft Ω/);

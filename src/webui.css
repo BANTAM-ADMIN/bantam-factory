@@ -506,6 +506,13 @@ button svg {
     opacity: 0.3;
   }
 }
+.response-timing {
+  margin: 8px 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
 .message details {
   margin-top: 11px;
   color: var(--dim);

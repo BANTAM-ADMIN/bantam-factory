@@ -263,3 +263,33 @@ test('rolling supervisor reminders restore all earlier clauses when the prefix l
   assert.equal(project(updates)[1].observation,original[1].observation);
   assert.equal(project([updates[0],updates[2]])[1].observation,original[2].observation);
 });
+
+test('a standalone native task keeps the stable system and tool prefix ahead of its own assignment', async t => {
+  const workspace = temporary(t);
+  const requests = [];
+  for (const label of ['citrine', 'magenta']) {
+    const model = native();
+    t.after(() => model.close());
+    model.complete = async (input, options) => {
+      const opts = options.qwen4Native;
+      assert.equal(opts.sharedMenu, true);
+      const withMenu = { ...opts, menu:'Official schema' };
+      requests.push(JSON.parse(model.buildRequest(input, { qwen4Native:withMenu }).body));
+      return {content:JSON.stringify({a:'done', summary:'Ready'}),tokens:5,stoppedEos:true,timings:{}};
+    };
+    await runAgent({workspace,model,task:'Explain the name '+label+'.',maxTurns:1,
+      grounding:false,useGrammar:true,shellSandbox:'host',promptTrajectory:'extension',
+      preGate:false,completionAudit:false,progressAwareness:false,regressionGuard:false});
+  }
+  assert.equal(requests.length, 2);
+  const [first, second] = requests;
+  assert.deepEqual(first.tools, second.tools);
+  assert.deepEqual(first.messages[0], second.messages[0]);
+  assert.equal(first.messages[0].role, 'system');
+  assert.match(first.messages[0].content, /Official schema$/);
+  for (const [r,expected,other] of [[first,'citrine','magenta'],[second,'magenta','citrine']]) {
+    assert.ok(r.messages.some(m => m.role === 'user' && m.content.includes(expected)));
+    assert.ok(r.messages.every(m => m.role !== 'system' || !m.content.includes(expected)));
+    assert.ok(!JSON.stringify(r).includes(other));
+  }
+});

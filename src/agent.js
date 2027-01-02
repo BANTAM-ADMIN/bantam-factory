@@ -2403,6 +2403,10 @@ async function runAgentCore({
       onEvent({ type: "extension_history_rebase", ...receipt });
     },
   }) : h => budgetTurns(h, { charBudget: historyCharBudget, readObservationMaxChars, refreshedReads, fullReadContext });
+  // These snapshots belong to this run, never to a saved or user-supplied
+  // observation. Retain only revisions present in the active history window.
+  const lateMapUpdates = new Map();
+  let lateMap = null;
   const capTurns = h => {
     const nextBudget = currentHistoryBudget();
     if (nextBudget !== historyCharBudget) {
@@ -2458,9 +2462,22 @@ async function runAgentCore({
         }
       }
     }
-    return milestones ? milestones.concise(retained, turnRenderCache, info => {
+    if (milestones) retained = milestones.concise(retained, turnRenderCache, info => {
       onEvent({type:"factory_reminder_fold",...info});
-    }) : retained;
+    });
+    if (lateMap && retained.length) {
+      const visible = new Set(retained.map(turn => turn.i));
+      for (const id of lateMapUpdates.keys()) if (!visible.has(id)) lateMapUpdates.delete(id);
+      const previous = retained.findLast(turn => lateMapUpdates.has(turn.i));
+      const id = retained.at(-1).i;
+      // A trimmed query needs its current answer restored even if the tree
+      // has not changed. Don't move an unchanged answer on every decision.
+      if (Number.isInteger(id) && lateMapUpdates.get(previous?.i)?.text !== lateMap.text) {
+        lateMapUpdates.set(id, lateMap);
+        turnRenderCache.delete(id);
+      }
+    }
+    return retained;
   };
   // Count the rendered bytes, not an annotation that might have been clipped.
   // This boundary is the exact prompt passed to ModelClient, NOT evidence that
@@ -3210,10 +3227,12 @@ async function runAgentCore({
         repositoryText = `# Live repository map (automatic brief, refreshed from the current tree)\n${automaticRepositoryBrief}`;
       }
     }
-    // Under the extension invariant the packet is never rendered, so the first
-    // repository text is frozen into the head; a later revision reaches the
-    // model as guidance folded into the newest observation, like a plan update.
-    if (extensionTrajectory && repositoryText) extensionHeadRepositoryText ??= repositoryText;
+    // Freeze the opening context even when it contains no map. Rewriting
+    // that empty slot after a query invalidates every following tool receipt.
+    if (extensionTrajectory) extensionHeadRepositoryText ??= repositoryText;
+    lateMap = extensionTrajectory && !extensionWorkingSet && !extensionHeadRepositoryText && repositoryText
+      ? { text: repositoryText, queryTurn: repositoryTurnId }
+      : null;
     // WINDOW-SAFE PANEL. Under extensionWorkingSet the panel re-renders every
     // turn, so the prompt diverges at the panel's start. On this hybrid
     // SWA+recurrent model reuse is checkpoint-or-nothing: llama.cpp offers only
@@ -3763,7 +3782,7 @@ async function runAgentCore({
           extendNextThink = false;
         }
         const thought = await safeComplete(
-          () => buildPrompt({ diffusionTools: model.diffusionGemma === true, compactRules, readObservationMaxChars, fullReadContext, instructionScopeText, refreshedReads, freezeNewest: preservePromptAttempts, pendingPromptPrelude: promptPrelude, pendingPromptAttempts: promptAttempts, onRenderedObservation: recordReadDelivery, task, env, maxTurns, profileText, sandboxedShell, turns: capTurns(historyForPrompt), assistantPrefill: thinkP.openThink, historyPrefill: bareHistory ? bareTurnPrefill : model.historyPrefill, skillsText: extensionTrajectory ? extensionHeadSkillsText : skillsText, planText: extensionTrajectory ? extensionHeadPlanText : planText, contractText: taskContractText, extensionTrajectory, extensionWorkingSet, outputTokenCap: modelOutputTokenCap(model, { action: true }), reasoningEffort, reanchorText, finalReanchorText: finalDecisionReanchor, openFilesText, openPaths, readPaths: completeReadPaths, interactive, toolsText, commonplaceText: commonplaceTool?.startupContext, actionFeatures: baseActionFeatures, unslimPaths: echoedPaths, repoContextTurn: repositoryTurnId, repoContextQuery: repositoryText ? repositoryState?.query : "", repositoryHeadText: extensionTrajectory ? (extensionHeadRepositoryText ?? "") : "", template: promptTemplate, thinkEnabled, slimSuccessfulShellActions: successfulShellReplaySlim, immutableHistory, everSlimmedPaths, preserveSlimmedControlAnnotations, renderCache: extensionTrajectory ? turnRenderCache : null }),
+          () => buildPrompt({ diffusionTools: model.diffusionGemma === true, compactRules, readObservationMaxChars, fullReadContext, instructionScopeText, refreshedReads, freezeNewest: preservePromptAttempts, pendingPromptPrelude: promptPrelude, pendingPromptAttempts: promptAttempts, onRenderedObservation: recordReadDelivery, task, env, maxTurns, profileText, sandboxedShell, turns: capTurns(historyForPrompt), assistantPrefill: thinkP.openThink, historyPrefill: bareHistory ? bareTurnPrefill : model.historyPrefill, skillsText: extensionTrajectory ? extensionHeadSkillsText : skillsText, planText: extensionTrajectory ? extensionHeadPlanText : planText, contractText: taskContractText, extensionTrajectory, extensionWorkingSet, outputTokenCap: modelOutputTokenCap(model, { action: true }), reasoningEffort, reanchorText, finalReanchorText: finalDecisionReanchor, openFilesText, openPaths, readPaths: completeReadPaths, interactive, toolsText, commonplaceText: commonplaceTool?.startupContext, actionFeatures: baseActionFeatures, unslimPaths: echoedPaths, repoContextTurn: repositoryTurnId, repoContextQuery: repositoryText ? repositoryState?.query : "", lateMapUpdates, repositoryHeadText: extensionTrajectory ? (extensionHeadRepositoryText ?? "") : "", template: promptTemplate, thinkEnabled, slimSuccessfulShellActions: successfulShellReplaySlim, immutableHistory, everSlimmedPaths, preserveSlimmedControlAnnotations, renderCache: extensionTrajectory ? turnRenderCache : null }),
           { stop: [...thinkP.stop, ...model.stop], nPredict: activeThinkBudget,
             codexAdaptiveRebase: !completionAuditEmitted,
             ...(interactive ? { onProgress: (p) => { onEvent({ type: "model_stream", phase: "thinking", tokens: p.tokens, content: p.content ?? "" }); onEvent({ type: "activity", label: "thinking", detail: `${p.tokens} tokens` }); } } : {}) }
@@ -3910,7 +3929,7 @@ async function runAgentCore({
         && !focusJs && !append && nativeVerbs.includes("inspect") && nativeVerbs.includes("read_file");
       const out = proposal ?? await safeComplete(
         () => {
-          const built = gaugeExtensionPrefix(buildPrompt({ nativeTools: nativeActions && !pendingWrite, diffusionTools: model.diffusionGemma === true, compactRules, readObservationMaxChars, fullReadContext, instructionScopeText, refreshedReads, freezeNewest: preservePromptAttempts, pendingPromptPrelude: promptPrelude, pendingPromptAttempts: promptAttempts, onRenderedObservation: recordReadDelivery, task, env, maxTurns, profileText, sandboxedShell, turns: capTurns(historyForPrompt), assistantPrefill, historyPrefill: bareHistory ? bareTurnPrefill : model.historyPrefill, skillsText: extensionTrajectory ? extensionHeadSkillsText : skillsText, planText: extensionTrajectory ? extensionHeadPlanText : planText, contractText: taskContractText, extensionTrajectory, extensionWorkingSet, outputTokenCap: modelOutputTokenCap(model, { action: true }), reasoningEffort, reanchorText, finalReanchorText: finalDecisionReanchor, openFilesText, openPaths, readPaths: completeReadPaths, interactive, toolsText, commonplaceText: commonplaceTool?.startupContext, actionFeatures: baseActionFeatures, unslimPaths: echoedPaths, repoContextTurn: repositoryTurnId, repoContextQuery: repositoryText ? repositoryState?.query : "", repositoryHeadText: extensionTrajectory ? (extensionHeadRepositoryText ?? "") : "", template: promptTemplate, thinkEnabled, slimSuccessfulShellActions: successfulShellReplaySlim, immutableHistory, everSlimmedPaths, preserveSlimmedControlAnnotations, renderCache: extensionTrajectory ? turnRenderCache : null }));
+          const built = gaugeExtensionPrefix(buildPrompt({ nativeTools: nativeActions && !pendingWrite, diffusionTools: model.diffusionGemma === true, compactRules, readObservationMaxChars, fullReadContext, instructionScopeText, refreshedReads, freezeNewest: preservePromptAttempts, pendingPromptPrelude: promptPrelude, pendingPromptAttempts: promptAttempts, onRenderedObservation: recordReadDelivery, task, env, maxTurns, profileText, sandboxedShell, turns: capTurns(historyForPrompt), assistantPrefill, historyPrefill: bareHistory ? bareTurnPrefill : model.historyPrefill, skillsText: extensionTrajectory ? extensionHeadSkillsText : skillsText, planText: extensionTrajectory ? extensionHeadPlanText : planText, contractText: taskContractText, extensionTrajectory, extensionWorkingSet, outputTokenCap: modelOutputTokenCap(model, { action: true }), reasoningEffort, reanchorText, finalReanchorText: finalDecisionReanchor, openFilesText, openPaths, readPaths: completeReadPaths, interactive, toolsText, commonplaceText: commonplaceTool?.startupContext, actionFeatures: baseActionFeatures, unslimPaths: echoedPaths, repoContextTurn: repositoryTurnId, repoContextQuery: repositoryText ? repositoryState?.query : "", lateMapUpdates, repositoryHeadText: extensionTrajectory ? (extensionHeadRepositoryText ?? "") : "", template: promptTemplate, thinkEnabled, slimSuccessfulShellActions: successfulShellReplaySlim, immutableHistory, everSlimmedPaths, preserveSlimmedControlAnnotations, renderCache: extensionTrajectory ? turnRenderCache : null }));
           lastDecisionPrompt = typeof built === "string" ? built : JSON.stringify(built);
           if (savePrompts) lastPromptForTurn = lastDecisionPrompt;
           return built;
@@ -3925,7 +3944,10 @@ async function runAgentCore({
             verbs: [...nativeVerbs, ...(batchReads ? ["read_files"] : []),
               ...(examples ? ["check_python_examples"] : [])],
             ...(examples && { examples }),
-            sharedMenu: Boolean(factoryAgentMode),
+            // Keep the initial server-rendered tool list before a changing
+            // assignment for standalone tasks too. The renderer keeps later
+            // capability changes at their actual turn.
+            sharedMenu: true,
             leanSchema: factoryAgentMode === "adaptive" && attempt === 0 && !verificationWorkflow && !currentFailure
               && !recoveryEvidence && !lineEditRecoveryTurn && !metrics.invalid && !pendingExternalChanges.size,
             // Native "auto" enables high reasoning even for routing, selecting

@@ -491,7 +491,7 @@ export function buildPrompt({
   pendingPromptPrelude = "",
   pendingPromptAttempts = [],
   onRenderedObservation = null,
-  repositoryHeadText = "",
+  repositoryHeadText = "", lateMapUpdates = null,
   extensionWorkingSet = false,
   outputTokenCap = null,
   reasoningEffort = null,
@@ -857,6 +857,15 @@ export function buildPrompt({
     // inside the same frozen fragment, so delivery and prefix stability agree.
     for (const block of contextUpdatePromptBlocks(turn.contextUpdates, template)) {
       p += userTurn(block);
+    }
+    // The original query often supplied the entire map. A clipped query,
+    // refreshed tree or evicted source needs a separate, complete update.
+    const update = extensionTrajectory && lateMapUpdates?.get(turn.i);
+    if (update) {
+      const answer = update.text.slice(update.text.indexOf("\n") + 1);
+      const alreadyVisible = repositoryTurn && turn.i === update.queryTurn
+        && (deliveredObservation.trim() + "\n").startsWith(scrub(answer).trim() + "\n");
+      if (!alreadyVisible) p += userTurn(scrub("REPOSITORY MAP UPDATE:\n" + update.text));
     }
     const auditBlock = contractAuditPromptText(turn.contractStateAudit, template);
     if (auditBlock) p += userTurn(auditBlock);

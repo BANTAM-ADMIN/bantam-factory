@@ -3925,7 +3925,10 @@ async function runAgentCore({
             verbs: [...nativeVerbs, ...(batchReads ? ["read_files"] : []),
               ...(examples ? ["check_python_examples"] : [])],
             ...(examples && { examples }),
-            sharedMenu: Boolean(factoryAgentMode),
+            // Keep the initial server-rendered tool list before a changing
+            // assignment for standalone tasks too. The renderer keeps later
+            // capability changes at their actual turn.
+            sharedMenu: true,
             leanSchema: factoryAgentMode === "adaptive" && attempt === 0 && !verificationWorkflow && !currentFailure
               && !recoveryEvidence && !lineEditRecoveryTurn && !metrics.invalid && !pendingExternalChanges.size,
             // Native "auto" enables high reasoning even for routing, selecting

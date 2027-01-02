@@ -252,6 +252,7 @@ import { collectionEditHint } from "./collection-contract-guidance.js";
 import { asyncAssertionGuard } from "./async-test-guard.js";
 import { immutableViolations } from "./logic/self-check.js";
 import { buildGrounding, codeMap, groundAction, refreshGrounding } from "./logic/grounding.js";
+import { taskLocations } from "./logic/task-locations.js";
 import { scopedVerifyPlan } from "./logic/scoped-verify.js";
 import { ToolRegistry, buildToolRegistry, historyTool, registerImageGenerationTools } from "./logic/tools.js";
 import { recordTurns, repositoryQueryTool, stateAsOf } from "./logic/runlog.js";
@@ -1304,7 +1305,9 @@ async function runAgentCore({
       onEvent({ type: "initial_verification", command: verificationScript, ...initialVerification });
     }
   }
+  const nativeActions = Boolean(useGrammar && model.profile?.nativeTools && !model.apiMode && !model.codex);
   const taskContractText = [preloadedContextNote, sourceProvenance?.message,
+    nativeActions && !interactive && tools?.get("code") && taskLocations(task, ground),
     initialVerification && `Initial verification on the workspace before this run's edits (${initialVerification.status}).\nCommand: ${verificationScript}\n${initialVerification.detail}`,
     supportingContext ? `SUPPORTING EVIDENCE (diagnostic context, not additional task deliverables):\n${supportingContext}` : ""]
     .filter(Boolean)
@@ -1312,7 +1315,6 @@ async function runAgentCore({
   // Gemma 4 gates its reasoning channel with a `<|think|>` flag at the top of
   // the system turn. Think mode is fixed for the run, so resolving it once here
   // keeps the prompt prefix stable (and llama.cpp's cache reusable) turn to turn.
-  const nativeActions = Boolean(useGrammar && model.profile?.nativeTools && !model.apiMode && !model.codex);
   const qwen4PrefixState = {};
   const qwen4History = nativeActions && resolvedPromptTrajectory === "extension" ? new Map() : undefined;
   const thinkEnabled = !nativeActions && thinkP.canThink && thinkMode !== "off";

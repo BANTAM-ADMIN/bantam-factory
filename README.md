@@ -6,6 +6,11 @@
 
 # Bantam Factory
 
+> **Experimental branch** · This branch tries [paired Python checks](docs/VERIFIED-EDITS.md#keep-the-same-behavior-while-speeding-up-python).
+> A failed comparison can trigger repeated repairs that take longer or
+> leave an incorrect edit. Use [main](https://github.com/BANTAM-ADMIN/bantam-factory/tree/main)
+> for regular work.
+
 Bantam Factory runs coding and creative projects with local models or Codex.
 Give a model a task, split the work across parallel workers, and inspect the
 files, renders, and checks it delivers.

@@ -174,6 +174,11 @@ also check the output and exit status for valid and invalid arguments.
 
 ## Keep the same behavior while speeding up Python
 
+**Experimental on this branch.** A short comparison can reveal a behavior
+change before a full test run. Repeated edits in response to failures can
+still exhaust the available turns or undo a good change. Use a disposable
+workspace and review the final diff and test results.
+
 Tell Bantam which behavior matters and how to test it. For example, in
 a workspace with a pure function that counts changes in a list of scores,
 try this request.
@@ -182,16 +187,23 @@ try this request.
 > Verify with Python. Check repeated scores and an empty list. Run the
 > existing tests too.
 
-In a fresh native Qwen session with the offline Docker shell, the model
-can choose two extra actions for this kind of request.
+Start a fresh session with the `qwen4-native` profile and the Docker shell
+with networking disabled. The image must provide Python 3. The model can
+choose a paired check for this kind of request.
 
 1. Before editing, `sample_integer_function` imports the original module
    and records up to 24 list results. The model supplies a short list. The
    helper tries variations including empty, repeated and reordered inputs.
 2. After an edit, `compare_integer_function` runs the edited module in a
-   new process on the same accepted inputs. It reports the first changed
-   result, starting with short lists. After a correction the model can
-   repeat the comparison.
+   new process on the same accepted inputs. It can report both a list
+   mismatch and an iterator mismatch in one result.
+
+In an unattended, single-agent run, requesting the first step can also
+schedule the second after a successful direct edit to the same file.
+Each eligible edit can trigger another comparison while the sample is
+active. Each comparison uses a turn and follows the normal shell checks.
+Interactive sessions use an explicit comparison. Resuming a previous
+session does not restore its sample.
 
 Both actions use the ordinary shell permissions and run project code.
 Only use them on modules that are safe to import and deterministic functions
@@ -213,8 +225,8 @@ comparison fails. The snapshot is local to the current run. It cannot
 replace a requested test suite or demonstrate equivalence on all inputs.
 
 The helper includes a short timing comparison. Use it only if the
-function can safely take a list of 128 items with small integer offsets. The helper repeats the
-supplied rows in order, adding one to each integer for every repetition
+function can safely take a list of 128 items with small integer offsets.
+It repeats the supplied rows in order, adding one to each integer for every repetition
 and capping values at 1,000,000. It uses exactly the same input on both
 versions, with a fresh list for each call. It makes one warm-up call
 and reports the median of five timed calls. Input construction, imports
@@ -227,6 +239,19 @@ the input fails the check. An edited version that cannot finish the
 matched timing check also fails. A ratio above one means the edited
 function was faster on this sample. For very short calls, expect noise.
 Run any required tests and measure large workloads separately.
+
+To check the helper itself, use Node.js 20 or later and Python 3 on Linux.
+From a clean checkout, run the focused tests with no model server required.
+
+```sh
+npm ci
+node --test test/python-sequence.test.js
+```
+
+The tests cover input changes, iterator consumption, time limits and
+rejection of stale or malformed results. They exercise the helper in
+isolation. They cannot predict whether a model will make an appropriate
+repair after a mismatch.
 
 ## Check each stage of a frequency count
 

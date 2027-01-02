@@ -74,6 +74,17 @@ export function fileWorkGuidance(task) {
       + "Unless requested, call the original only on tiny inputs (e.g. 128 records) for both assertions and timing. "
       + "Stress only the optimized code. Claim a speedup only for the same workload.";
   }
+  // A familiar replacement can collapse a sequence of transformations.
+  // E.g. two normalization passes can act on text introduced by the first.
+  if (task.length <= 12000 && /\bpython3?\b|\.py\b/i.test(text)
+      && /\b(?:remove|drop|replace|eliminate|reimplement|migrate)\b/i.test(text)
+      && /\b(?:dependenc(?:y|ies)|vendored|third[- ]party|external (?:library|module))\b/i.test(text)
+      && /\b(?:identical|unchanged|equivalent|preserve|without changing|byte[- ]for[- ]byte)\b/i.test(text)
+      && !/\b(?:do not|don['’]t|never|skip|no|avoid)\s+(?:(?:any|all|the|further|actually|even)\s+){0,2}(?:remov\w*|replac\w*|edit\w*|chang\w*|test\w*|verif\w*|execut\w*|run\w*|import\w*|check\w*|python3?|shell|tools?)\b/i.test(text)) {
+    return "Read the dependency and its caller. Preserve the original sequence of operations and type conversions. "
+      + "A one-step substitute can change how later operations process earlier results. "
+      + "Follow the requested order of work. Check a normal input and one where an earlier result triggers a later operation.";
+  }
   if (!/\b(?:run|execute|write|save|create|generate|produce|export|output)\b/i.test(text)) return "";
   const stages = text.match(/^\s*\d+[.)]\s+\S+/gm);
   if (stages?.length >= 2 && /\b(?:workflow|pipeline|in order|in sequence|step[- ]by[- ]step)\b/i.test(text)) {

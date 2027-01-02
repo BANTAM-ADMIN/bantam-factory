@@ -122,3 +122,21 @@ test("equivalence checks favor the smallest reproducer before timing", () => {
     assert.equal(fileWorkGuidance(option + " " + text), "");
   }
 });
+
+test("exact dependency replacement keeps multi-step behavior in the initial plan", async () => {
+  const { buildPrompt } = await import("../src/prompt.js");
+  const task = "Remove the external library in clean.py. Preserve identical output. Ensure no module imports it.";
+  const note = fileWorkGuidance(task);
+  assert.match(note, /sequence of operations/);
+  assert.match(note, /earlier result triggers a later operation/);
+  const prompt = (opts) => buildPrompt({ task, env: "test", turns: [], ...opts });
+  assert.ok(prompt({}).includes(note));
+  assert.ok(!prompt({interactive:true}).includes(note));
+  for (const request of [
+    "Remove the dependency in clean.py and change the output.",
+    "Preserve the output of clean.py.", "Drop the vendored module. Preserve the API.",
+    "Explain the behavior of an external library in clean.py.",
+    "Do not replace the dependency in clean.py. Preserve the API.",
+    "Never run any tests. "+task, "No shell commands. "+task, task+" ".repeat(12000),
+  ]) assert.equal(fileWorkGuidance(request), "", request);
+});

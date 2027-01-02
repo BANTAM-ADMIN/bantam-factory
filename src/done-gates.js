@@ -78,6 +78,7 @@ export const DONE_GATES = [
     max: 1,
     evaluate: (c) => refactorSurfaceObjection(c.turns, c.count("refactor_surface"), {
       task: c.task,
+      workspaceGeneration: c.workspaceGeneration,
       verifierConfigured: c.verifierConfigured !== false,
     }),
   },

@@ -84,9 +84,28 @@ The command reports the number of examples it ran and any unsupported calls
 it recognized. A passing subset can miss a bug. Run the requested project
 suite and test boundary conditions separately.
 
+If an import or example raises `SystemExit`, even with status zero, the
+batch fails. A completed run with no recognized skips prints a short
+summary so the agent can move on to other checks without recreating
+the same examples by hand.
+
 The model sees the check result, including errors and skipped examples.
 Bantam omits the repeated checker source from the model’s view when it
 exactly matches the command. The original command stays in the run log.
+
+## Check each stage of a frequency count
+
+For a report of the most frequent categories, this command groups equal
+lines, counts each group and sorts the counts.
+
+```sh
+cat categories.txt | sort | uniq -c | sort -rn
+```
+
+For a recognized pipeline like this, the executor uses `pipefail`. A missing
+input now yields a failed command, even when the last sort succeeds.
+The exit status tells you whether the stages ran successfully. Check the
+source coverage and tie rule separately before relying on the ranking.
 
 ## Verify the saved result
 

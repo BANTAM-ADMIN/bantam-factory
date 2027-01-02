@@ -40,7 +40,8 @@ export const examplesTool = {
 // are counted and reported, never converted into green assertions.
 const runner = String.raw`import ast, pathlib, re, runpy, sys
 total = skipped = 0
-for rel in sys.argv[1:]:
+paths = sys.argv[1:]
+for rel in paths:
     path = pathlib.Path(rel)
     if path.resolve() != path.absolute() or not path.is_file() or path.stat().st_size > 262144:
         raise ValueError("unsupported example path: " + rel)
@@ -76,13 +77,18 @@ for rel in sys.argv[1:]:
                     skipped += 1
     if not cases:
         raise ValueError("no supported examples in " + rel)
-    scope = runpy.run_path(rel)
-    for name, args, kwargs, want, identity in cases:
-        actual = scope[name](*args, **kwargs)
-        if not (actual is want if identity else actual == want):
-            raise AssertionError(f"{rel} {name} expected {want!r}, got {actual!r}")
-        total += 1
-print(f"Checked {total} literal examples in {len(sys.argv)-1} edited modules. Skipped {skipped} unsupported calls.")`;
+    try:
+        scope = runpy.run_path(rel)
+        for name, args, kwargs, want, identity in cases:
+            actual = scope[name](*args, **kwargs)
+            if not (actual is want if identity else actual == want):
+                raise AssertionError(f"{rel} {name} expected {want!r}, got {actual!r}")
+            total += 1
+    except SystemExit as err:
+        raise ValueError("example run exited early in " + rel) from err
+print(f"Checked {total} literal examples in {len(paths)} edited modules. Skipped {skipped} unsupported calls.")
+if not skipped:
+    print("The parameterized check passed for these examples. Run any other required tests, then summarize briefly. Avoid duplicating the same cases in another script.")`;
 
 export function pythonExampleCommand(paths) {
   if (!Array.isArray(paths) || !paths.length || paths.length > 64 || !paths.every(eligiblePath)) return null;

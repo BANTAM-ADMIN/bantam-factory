@@ -103,3 +103,13 @@ test("budget reference checks without narrowing the original input domain", () =
   ]) assert.equal(fileWorkGuidance(t), "", t);
 });
 
+test("equivalence checks favor the smallest reproducer before timing", () => {
+  const text = "Speed up totals.py without changing its behavior. Verify with Python.";
+  const note = fileWorkGuidance(text);
+  assert.match(note, /small varied cases/);
+  assert.match(note, /removing elements while the discrepancy persists/);
+  assert.match(note, /rerun before timing/);
+  for (const option of ["Never run tests.", "Skip benchmarking.", "No shell commands."]) {
+    assert.equal(fileWorkGuidance(option + " " + text), "");
+  }
+});

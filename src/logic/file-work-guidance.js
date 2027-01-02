@@ -54,8 +54,9 @@ export function fileWorkGuidance(task) {
       && /\b(?:outputs?|behaviou?r|results?|return values?|semantics)\b/i.test(text)
       && !/\b(?:do not|don't|never|skip|no|without|avoid)\s+(?:\w+\s+){0,3}(?:optimi[sz]\w*|profil\w*|execut\w*|runn?\w*|benchmar\w*|test\w*|shell|checks?)\b/i.test(text)) {
     return "Keep the original input domain. If introducing hashing, handle previously accepted unhashable values too. "
-      + "When testing, compare against the original on small varied cases. Unless requested, stress only the optimized code. "
-      + "Report timings only for the same workload.";
+      + "When testing, assert agreement with the original on small varied cases. Include degenerate records, duplicates and unusual ordering. "
+      + "On a mismatch, shrink one failing input by removing elements while the discrepancy persists. Fix and rerun before timing. "
+      + "Unless requested, stress only the optimized code. Report timings only for the same workload.";
   }
   if (!/\b(?:run|execute|write|save|create|generate|produce|export|output)\b/i.test(text)) return "";
   const stages = text.match(/^\s*\d+[.)]\s+\S+/gm);

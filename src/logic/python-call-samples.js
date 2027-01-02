@@ -33,14 +33,6 @@ export function sampleTool(name) {
           items: integer,
           description: "Optional trailing integer arguments.",
         },
-        iterators: {
-          type: "boolean",
-          description: "True for an iterable input. False if the input must be a list or needs indexing.",
-        },
-        profile: {
-          type: "boolean",
-          description: "True for paired timing on 128 items. False if repeating the rows with small integer offsets is unsafe.",
-        },
       }
     : {};
   return {
@@ -48,12 +40,12 @@ export function sampleTool(name) {
     function: {
       name,
       description: before
-        ? "Before editing, import the original function in the offline shell. Record results on short inputs including empty, repeated, reordered, tied, zero or negative data. Use only a pure function safe to call on these variations."
+        ? "Before editing, run the original in offline Python. Check boundary values, reversed and repeated items, one-shot iterators and a timed list of 128 items with small integer offsets. Only use for pure functions safe on these inputs."
         : "Run the edited function in Python on the accepted samples. Report a mismatch or the matched count and any paired timing. Also run required suites.",
       parameters: {
         type: "object",
         properties,
-        required: before ? ["file", "function", "items", "profile", "iterators"] : [],
+        required: before ? ["file", "function", "items"] : [],
         additionalProperties: false,
       },
     },
@@ -65,7 +57,7 @@ function valid(spec) {
   if (
     !spec ||
     typeof spec !== "object" ||
-    Object.keys(spec).some((k) => !["file", "function", "items", "extra", "iterators", "profile"].includes(k)) ||
+    Object.keys(spec).some((k) => !["file", "function", "items", "extra"].includes(k)) ||
     !["file", "function", "items"].every((k) => Object.hasOwn(spec, k))
   )
     return false;
@@ -74,9 +66,7 @@ function valid(spec) {
     !/^[A-Za-z]\w{0,63}\.py$/.test(spec.file) ||
     typeof spec.function !== "string" ||
     !/^[A-Za-z]\w{0,63}$/.test(spec.function) ||
-    ("extra" in spec && !ints(spec.extra, 2)) ||
-    ("iterators" in spec && typeof spec.iterators !== "boolean") ||
-    ("profile" in spec && typeof spec.profile !== "boolean")
+    ("extra" in spec && !ints(spec.extra, 2))
   )
     return false;
   const rows = spec.items;
@@ -92,7 +82,7 @@ function answers(v, spec) {
   return (
     Array.isArray(v) &&
     v.length > 0 &&
-    v.length <= 24 + (spec?.iterators ? Math.min(2, spec.items.length) : 0) &&
+    v.length <= 24 + Math.min(2, spec.items.length) &&
     v.some((x) => x !== null) &&
     [...v].every((x) => x === null || answer(x))
   );
@@ -164,10 +154,8 @@ def profile(fn, row, extra, unchanged, baseline):
 
 def run():
     spec = json.loads(sys.argv[1])
-    expected = json.loads(sys.argv[2])
-    baseline = None
-    if expected and spec.get("profile"):
-        expected, baseline = expected
+    reference = json.loads(sys.argv[2])
+    expected, baseline = reference if reference else (None, None)
     file = pathlib.Path.cwd() / spec["file"]
     if file.is_symlink() or not file.is_file() or file.stat().st_size > 262144:
         raise ValueError("unsupported file")
@@ -208,10 +196,9 @@ def run():
     # An iterable that is exhausted by a first pass can behave differently
     # from the same values in a list. Keep all the original list samples.
     lists = len(cases)
-    if spec.get("iterators"):
-        if len(row) > 1:
-            cases.append(row[:1])
-        cases.append(row)
+    if len(row) > 1:
+        cases.append(row[:1])
+    cases.append(row)
 
     # Python considers False equal to 0 and True equal to 1. Check input
     # types as well so a function that normalizes its argument is rejected.
@@ -250,25 +237,20 @@ def run():
     n = len(out) - out.count(None)
     if not n:
         raise ValueError("no accepted calls")
-    measured = None
-    if spec.get("profile"):
-        measured = profile(fn, row, spec.get("extra", []), unchanged, baseline) if baseline != [] else []
-        if baseline and not measured:
-            raise AssertionError("Could not verify the timing input within the probe budget")
-    print(
-        f"Matched {n} sampled results. Skipped {len(out) - n} original exceptions."
-        if expected
-        else "Original samples " + json.dumps(out, separators=(",", ":"))
-    )
-    if measured is not None:
-        if not expected:
-            print("Profile " + json.dumps(measured, separators=(",", ":")))
-        elif measured:
-            old, new = baseline[1], measured[1]
-            print(f"Same result on 128 items. Median of 5 calls: original {old} ns, edited {new} ns. "
-                  f"Original/edited time {old / new:.2f}x on this sample only.")
-        else:
-            print("Timing skipped. No usable baseline.")
+    measured = profile(fn, row, spec.get("extra", []), unchanged, baseline) if baseline != [] else []
+    if baseline and not measured:
+        raise AssertionError("Could not verify the timing input within the probe budget")
+    if not expected:
+        print("Original samples " + json.dumps(out, separators=(",", ":")))
+        print("Profile " + json.dumps(measured, separators=(",", ":")))
+        return
+    print(f"Matched {n} sampled results. Skipped {len(out) - n} original exceptions.")
+    if measured:
+        old, new = baseline[1], measured[1]
+        print(f"Same result on 128 items. Median of 5 calls: original {old} ns, edited {new} ns. "
+              f"Original/edited time {old / new:.2f}x on this sample only.")
+    else:
+        print("Timing skipped. No usable baseline.")
 
 
 try:
@@ -278,18 +260,15 @@ except SystemExit as err:
 const prefix = "python3 -I -B -c '" + runner.replaceAll("'", "'\\''") + "' '";
 function command(spec, expected = null, baseline) {
   if (!valid(spec) || (expected !== null && !answers(expected, spec))) return null;
-  const timed = expected !== null && spec.profile === true;
-  if (timed ? !profileReceipt(baseline) : baseline !== undefined) return null;
+  if (expected !== null ? !profileReceipt(baseline) : baseline !== undefined) return null;
   const data = JSON.stringify({
     file: spec.file,
     function: spec.function,
     items: spec.items,
     extra: spec.extra,
-    iterators: spec.iterators,
-    profile: spec.profile,
   });
   // Numeric inputs and simple identifiers only. Never accept shell fragments.
-  const results = JSON.stringify(timed ? [expected, baseline] : expected);
+  const results = JSON.stringify(expected === null ? null : [expected, baseline]);
   if (!/^[0-9A-Za-z_.,:{}"\[\]-]+$/.test(data) || !/^[0-9a-z,\[\]-]+$/.test(results)) return null;
   return prefix + data + "' '" + results + "'";
 }
@@ -307,7 +286,7 @@ export function compactSampleEcho(c, text) {
     const fields = c.slice(prefix.length, -1).split("' '");
     if (fields.length !== 2) return text;
     const spec = JSON.parse(fields[0]), values = JSON.parse(fields[1]);
-    const [expected, baseline] = spec.profile && values !== null ? values : [values];
+    const [expected, baseline] = values ?? [null];
     if (command(spec, expected, baseline) !== c) return text;
     return "$ " + (values === null ? recordCalls : compareCalls) + text.slice(c.length + 2);
   } catch {
@@ -319,14 +298,18 @@ export function compactSampleEcho(c, text) {
 // The first two list cases are [] and [first]. Iterator cases are appended.
 export function sampleHint({ spec, expected, baseline }) {
   const notes = [];
-  if (spec.iterators) {
-    const list = expected[1];
-    const iterator = expected.at(spec.items.length === 1 ? -1 : -2);
-    if (answer(list) && answer(iterator) && list !== iterator) {
-      notes.push(`The original returns ${list} for the first item in a list but ${iterator} for an iterator over that same item. Preserve the original passes over the input. Converting an iterator to a list can change the answer.`);
+  const first = spec.items[0], list = expected[1];
+  const iterator = expected.at(spec.items.length === 1 ? -1 : -2);
+  if (answer(list) && answer(iterator) && list !== iterator) {
+    notes.push(`The original returns ${list} for the first item in a list but ${iterator} for an iterator over that same item. Keep the original first pass over the input. Copying an iterator to a list can change its result.`);
+  }
+  if (Array.isArray(first)) {
+    const reversed = [...first].reverse();
+    if (JSON.stringify(first) !== JSON.stringify(reversed) && answer(expected[2]) && answer(list)) {
+      notes.push(`Single-item lists with (${first}) and (${reversed}) returned ${list} and ${expected[2]}, respectively. Check the original conditions before editing.`);
     }
   }
-  if (baseline?.length) notes.push("Recorded a 128-item baseline. The comparison will run and time the edited function on that same input.");
+  if (baseline?.length) notes.push("The comparison will check and time the edited function on the same 128 items. No separate timing script is needed unless requested.");
   return notes.length ? "\n[verification] " + notes.join(" ") : "";
 }
 export function savedSample(execution, executor) {
@@ -353,16 +336,12 @@ export function savedSample(execution, executor) {
     const spec = JSON.parse(c.slice(prefix.length, -8));
     if (command(spec) !== c || typeof execution.stdout !== "string" || execution.stdout.length > 560)
       return null;
-    const m = /^Original samples (\[[^\n]+\])(?:\nProfile (\[[^\n]*\]))?\n?$/.exec(execution.stdout);
-    const expected = m && JSON.parse(m[1]);
+    const m = /^Original samples (\[[^\n]+\])\nProfile (\[[^\n]*\])\n?$/.exec(execution.stdout);
+    if (!m) return null;
+    const expected = JSON.parse(m[1]), baseline = JSON.parse(m[2]);
     if (!answers(expected, spec) || JSON.stringify(expected) !== m[1]) return null;
-    if (spec.profile) {
-      const baseline = JSON.parse(m[2]);
-      if (!profileReceipt(baseline) || JSON.stringify(baseline) !== m[2]) return null;
-      return { name: compareCalls, spec, expected, baseline };
-    }
-    if (m[2]) return null;
-    return { name: compareCalls, spec, expected };
+    if (!profileReceipt(baseline) || JSON.stringify(baseline) !== m[2]) return null;
+    return { name: compareCalls, spec, expected, baseline };
   } catch {
     return null;
   }

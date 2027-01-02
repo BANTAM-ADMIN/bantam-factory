@@ -201,12 +201,10 @@ of integers or fixed-width integer tuples. It allows up to two extra integer
 arguments. The result must be a boolean or an integer that JavaScript can
 represent exactly within its safe range.
 
-If the function also supports one-shot iterators, the model can set
-`iterators` to `true` when recording samples. The helper then passes an
-iterator over the first item and another over the whole list. With one
-item it tries just one iterator. This catches changes to functions that
-read the input twice. Both checks use the same offline process as the
-list checks. Leave the option off for list-only functions.
+The same check also tries an iterator over the first item and an
+iterator over the whole list. With one item it tries just one iterator.
+This catches changes to functions that read the input twice. If the
+function is unsafe on these inputs, use a custom check instead.
 
 The helper skips cases where the original raised an exception. Test any
 required error behavior separately. If a previously accepted call raises
@@ -214,9 +212,8 @@ an exception, changes its input or returns a different value or type, the
 comparison fails. The snapshot is local to the current run. It cannot
 replace a requested test suite or demonstrate equivalence on all inputs.
 
-For a quick timing comparison, the model can set `profile` to `true`
-on the original sample. Use this only if the function can safely take a
-list of 128 items with small integer offsets. The helper repeats the
+The helper includes a short timing comparison. Use it only if the
+function can safely take a list of 128 items with small integer offsets. The helper repeats the
 supplied rows in order, adding one to each integer for every repetition
 and capping values at 1,000,000. It uses exactly the same input on both
 versions, with a fresh list for each call. It makes one warm-up call

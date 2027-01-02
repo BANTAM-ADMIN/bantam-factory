@@ -27,9 +27,10 @@ const spec = {
     [3, 8],
   ],
 };
-const reference = { name: compareCalls, spec, expected: [0, 1, 0] };
+const reference = { name: compareCalls, spec, expected: [0, 1, 0, 1, 1], baseline: [] };
 const snap = sampleCommand(recordCalls, spec, stage);
-const output = "Original samples [0,1,0]\n";
+const original = "Original samples [0,1,0,1,1]\n";
+const output = original + "Profile []\n";
 const receipt = { command: snap, exitCode: 0, sandbox: "docker:python", cwd: "/work", stdout: output };
 
 test("offer samples only before an edit with offline Python checks explicitly requested", () => {
@@ -83,7 +84,7 @@ test("accept a single, successful receipt from this workspace only", () => {
     "Original samples [10000000000000000]",
     "Original samples [3,-0]",
     'Original samples ["none"]',
-    "Original samples [" + "4,".repeat(24) + "4]",
+    "Original samples [" + "4,".repeat(26) + "4]\nProfile []",
     "not a receipt\n" + output,
     output + "extra",
     null,
@@ -195,7 +196,7 @@ test(
       {},
       savedSample({ ...receipt, command: c, stdout: o.stdout }, env),
     );
-    assert.match(run(cmd).stdout, /Skipped 1/);
+    assert.match(run(cmd).stdout, /Skipped 3/);
     save("def raises(scores,t): return int(scores[0]>t)");
     assert.match(run(cmd).stderr, /First mismatch/);
     save("def raises(scores,t): raise LookupError()");
@@ -267,14 +268,11 @@ test("one-shot samples expose a changed second pass without changing list covera
     assert.ok(saved);
     return saved;
   }
-  const lists = capture(args);
-  const both = capture({ ...args, iterators: true });
-  assert.deepEqual(both.expected, [...lists.expected, 0, 0]);
-  assert.equal(both.spec.iterators, true);
+  const both = capture(args);
+  assert.deepEqual(both.expected.slice(-2), [0, 0]);
   const compare = sampleCommand(compareCalls, {}, both);
   assert.equal(run(compare).status, 0);
   save("def raises(xs, threshold): return sum(x > threshold for x in xs)");
-  assert.equal(run(sampleCommand(compareCalls, {}, lists)).status, 0);
   const mismatch = run(compare);
   assert.notEqual(mismatch.status, 0);
   assert.match(mismatch.stderr, /First mismatch on iter\(\[1, 3, 5, 9\]\). Original 0, edited 3/);
@@ -292,37 +290,32 @@ test("a singleton iterator is tried once and rejected originals stay skipped", {
     assert.equal(result.status, 0, result.stderr);
     return savedSample({ ...receipt, command, stdout: result.stdout }, env);
   }
-  const lists = capture(args);
-  const both = capture({ ...args, iterators: true });
-  assert.deepEqual(both.expected, [...lists.expected, null]);
+  const both = capture(args);
+  assert.equal(both.expected.at(-1), null);
   assert.match(run(sampleCommand(compareCalls, {}, both)).stdout, /Skipped 1/);
   save("def raises(xs): return sum(1 for x in xs)");
-  const supported = capture({ ...args, iterators: true });
+  const supported = capture(args);
   assert.equal(supported.expected.at(-1), 1);
   save("def raises(xs): return len(xs)");
   assert.match(run(sampleCommand(compareCalls, {}, supported)).stderr, /New exception on iter/);
 });
 
-test("iterator options are bounded and only set when capturing", () => {
-  for (const iterators of [1, "true", null, [true], {}, ""]) {
-    assert.equal(sampleCommand(recordCalls, { ...spec, iterators }, stage), null);
-  }
+test("probe options and counts cannot be overridden by the caller", () => {
+  assert.equal(sampleCommand(recordCalls, { ...spec, iterators: false }, stage), null);
   assert.equal(sampleCommand(compareCalls, { iterators: true }, reference), null);
-  assert.equal(sampleCommand(compareCalls, {}, { ...reference, expected: Array(25).fill(1) }), null);
-  const extended = { ...reference, spec: { ...spec, iterators: true } };
-  assert.equal(sampleCommand(compareCalls, {}, { ...extended, expected: Array(27).fill(1) }), null);
-  assert.equal(sampleCommand(compareCalls, {}, { ...extended, spec: { iterators: true } }), null);
+  assert.equal(sampleCommand(compareCalls, {}, { ...reference, expected: Array(27).fill(1) }), null);
+  assert.equal(sampleCommand(compareCalls, {}, { ...reference, spec: { iterators: true } }), null);
 });
 
-const timed = { ...spec, items: [1, 3, 4], extra: [1], iterators: true, profile: true };
+const timed = { ...spec, items: [1, 3, 4], extra: [1] };
 const timedCommand = sampleCommand(recordCalls, timed, stage);
 test("the model sees one-shot differences before editing, without turning skips into evidence", () => {
   const probe = { spec: timed, expected: [0, 1, 3, 0, 0] };
   assert.match(sampleHint(probe), /returns 1 .*list but 0 .*iterator/);
   assert.equal(sampleHint({ ...probe, expected: [0, 1, 3, null, null] }), "");
   assert.equal(sampleHint({ ...probe, expected: [0, 1, 3, 1, 3] }), "");
-  assert.equal(sampleHint(reference), "");
-  assert.match(sampleHint({ ...probe, baseline: [3, 500] }), /128-item baseline/);
+  assert.match(sampleHint(reference), /\(2,6\) and \(6,2\)/);
+  assert.match(sampleHint({ ...probe, baseline: [3, 500] }), /same 128 items/);
 });
 
 test("remove only a reproducible sample command and retain every byte of the result", () => {
@@ -391,19 +384,18 @@ test("optional timing skips unsupported or slow baselines and never manufactures
   }
 });
 
-test("timing metadata is opt-in, bounded and accepted only from the capture command", () => {
+test("timing metadata is bounded and accepted only from the capture command", () => {
   for (const profile of ["true", null, 1, {}, [true]]) {
     assert.equal(sampleCommand(recordCalls, { ...spec, profile }, stage), null);
   }
-  const ok = output + "Profile [0,900]\n";
+  const ok = original + "Profile [0,900]\n";
   const stage2 = timingRecord(ok);
   assert.deepEqual(stage2.baseline, [0, 900]);
-  assert.equal(savedSample({ ...receipt, stdout: ok }, env), null);
-  assert.equal(timingRecord(output), null);
+  assert.equal(timingRecord(original), null);
   assert.equal(sampleCommand(compareCalls, { profile: true }, stage2), null);
   assert.equal(sampleCommand(compareCalls, {}, { ...stage2, baseline: undefined }), null);
   for (const bad of [[0], [0, 0], [0, -2], [0, 1e10], [0, 1.5], [null, 2], ["0", 1], [1, 2, 3]]) {
-    assert.equal(timingRecord(output + "Profile " + JSON.stringify(bad)), null);
+    assert.equal(timingRecord(original + "Profile " + JSON.stringify(bad)), null);
     assert.equal(sampleCommand(compareCalls, {}, { ...stage2, baseline: bad }), null);
   }
   for (const extra of ["Profile [0,900]\n", "echo text", " "]) assert.equal(timingRecord(ok + extra), null);

@@ -238,7 +238,17 @@ def run():
             changes.setdefault(kind, f"{label}. Original {expected[i]!r}, edited {v!r}.")
         out.append(v)
     if changes:
-        raise AssertionError("First mismatch on " + "\nAlso mismatched on ".join(changes.values()))
+        details = ["First mismatch on " + "\nAlso mismatched on ".join(changes.values())]
+        if "list" in changes:
+            details.append("Keep the faster algorithm. Check which individual inputs were excluded "
+                           "by the original predicate before updating shared state.")
+        elif any(x is not None for x in expected[:lists]):
+            details.append("All accepted list samples still pass. Keep that path unchanged.")
+        if "iterator" in changes:
+            details.append("Handle one-shot input separately. Consider keeping the original "
+                           "implementation as a fallback when iter(items) is items. "
+                           "Copying the iterator into a list changes its behavior.")
+        raise AssertionError("\n".join(details))
     n = len(out) - out.count(None)
     if not n:
         raise ValueError("no accepted calls")
@@ -356,7 +366,7 @@ export function sampleHint({ spec, expected, baseline }) {
   }
   const notes = [];
   if (calls.size) notes.push("Original Python results (first argument): " + [...calls].join(", ") + ".");
-  if (traversal) notes.push("A one-shot iterator behaved differently. Keep the original first traversal, then iterate the same input again. Materializing a copy changes this behavior.");
+  if (traversal) notes.push("A one-shot iterator behaved differently. Keep the original implementation as a fallback for one-shot inputs (iter(items) is items). Optimize reusable sequences separately, preserving the original filter conditions before updating any state.");
   if (baseline.length) notes.push("The 128-item comparison includes timings. Edit next and check the comparison before finishing.");
   return notes.length ? "\n[verification] " + notes.join(" ") : "";
 }

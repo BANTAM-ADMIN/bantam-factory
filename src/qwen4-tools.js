@@ -279,7 +279,7 @@ function qwen4SelectionRule(allowed, fileMode, directReply) {
   if (allowed.includes('shell') && allowed.includes(recordCalls))
     instructions.push("For a pure integer or boolean function on a list of integers or integer tuples, use sample_integer_function once if safe. Preserve traversal and all original predicates, even when replacing the algorithm. Edit immediately after the sample.");
   if (allowed.includes('shell') && allowed.includes(compareCalls))
-    instructions.push("Use compare_integer_function if the edit has no paired result yet. It runs Python and times the same workload. Fix all differences together. After a match run outstanding required checks and finish briefly. Do not recreate the original or repeat timing unless asked.");
+    instructions.push("Use compare_integer_function if the edit has no paired result yet. On a mismatch, keep the faster algorithm and fix only the failing paths with replace. On a match, the Python check is complete. Finish briefly after any other required tests. Do not recreate the original or repeat timing unless asked.");
   if (allowed.includes('query')) instructions.push("Call query on its own turn.");
   if (allowed.includes('parallel_files') && allowed.includes('shell'))
     instructions.push("Run the requested check directly in the workspace. Omit cd.");

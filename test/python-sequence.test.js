@@ -307,6 +307,8 @@ test("one-shot samples expose a changed second pass without changing list covera
   const mismatch = run(compare);
   assert.notEqual(mismatch.status, 0);
   assert.match(mismatch.stderr, /First mismatch on iter\(\[1, 3, 5, 9\]\). Original 0, edited 3/);
+  assert.match(mismatch.stderr, /All accepted list samples still pass/);
+  assert.match(mismatch.stderr, /iter\(items\) is items/);
   save(before);
   assert.equal(run(compare).status, 0);
 });
@@ -362,6 +364,7 @@ test("report different list and iterator failures on the same run", { skip }, (t
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /First mismatch on \[\(6, 2\)\]/);
   assert.match(result.stderr, /Also mismatched on iter\(\[\(2, 6\)\]\)/);
+  assert.doesNotMatch(result.stderr, /All accepted list samples still pass/);
   assert.doesNotMatch(result.stdout, /Matched|Original\/edited time/);
 });
 

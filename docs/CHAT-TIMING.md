@@ -19,6 +19,38 @@ The terminal command `:usage` shows cumulative counts. `:usage reset` clears
 the counters and keeps your conversation. `:usage off` hides per-call reporting
 and the terminal's first-draft time. Streaming has its own switch.
 
+## Get a direct answer
+
+Ask a question, request a short rewrite or name a file to read. On native
+Qwen, a chat can answer with plain text after looking up the relevant
+information. A second function call to describe the reply is unnecessary.
+If you change a requirement, give the correction in your next turn.
+After an edit, Bantam still uses the normal completion and verification rules.
+
+## Keep the project directory clean
+
+Bantam usually saves chat records and the code index in `.bantam` inside the
+project. These can include prompts and file contents. Keep them private.
+To store them under your home directory instead, start the terminal or
+browser with the same setting you will use to inspect the records.
+
+```sh
+bantamfactory chat --chat-storage home
+bantamfactory web --chat-storage home
+bantamfactory runs --chat-storage home
+```
+
+This puts the chat evidence, index and browser history under
+`~/.bantam/projects/<project-key>/`. The key comes from the real path to
+the project. Two folders with the same name have separate histories.
+Moving a folder changes the key. `runs` shows the path for the current
+project. For a persistent setting, export `BANTAM_CHAT_STORAGE=home`.
+Use `--chat-storage project` to see the original records again.
+
+Switching locations leaves existing records in place. This setting does
+not make the project read-only. Edits, uploaded files and tool outputs
+can still change it. Headless `run --save-run` keeps its own destination.
+
 ## Read the numbers
 
 | Signal | What it measures |

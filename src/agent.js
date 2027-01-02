@@ -187,6 +187,7 @@ import { decideFileOperations } from "./file-op-policy.js";
 import { parseAction } from "./actions.js";
 import { pythonExamplePaths } from "./logic/python-examples.js";
 import { exampleReplyStyle, focusedCheckHint } from "./logic/file-work-guidance.js";
+import { canReplyDirectly, isWordingRequest } from "./logic/chat-reply.js";
 import { editMadeNoChange, editPaths, editSucceeded, isEditAction, isSourcePath, shellWritesSourceFile, turnEditApplied } from "./edit-actions.js";
 import { namedDeliverables, assessDeliverable, createDeliverableState } from "./deliverable.js";
 import { assessScaffold, createScaffoldState, workspaceOracleExists } from "./scaffold-gate.js";
@@ -543,6 +544,7 @@ function extraModelStationsEnabled(model) {
 async function runAgentCore({
   task,
   currentRequest = task,
+  chatHistory = null,
   supportingContext = "",
   inheritedInstructionScope = null,
   workspace,
@@ -1019,6 +1021,7 @@ async function runAgentCore({
   // must never force a write when the user just asked a follow-up question.
   const buildRequest = interactive && !advisoryMode && !swarmQuestion
     && /\b(build|create|implement|rebuild|remake|recreate|scaffold|port|generate|make)\b/i.test(String(currentRequest))
+    && !isWordingRequest(currentRequest)
     && !/^\s*(what|why|how|is|are|should|could|can|do|does|where|when|which|who)\b/i.test(String(currentRequest).trim());
   let buildRespondRejections = 0;
   // Mirror the executor's sandbox resolution so the prompt teaches the physics
@@ -3928,11 +3931,15 @@ async function runAgentCore({
           || lineEditRecoveryTurn || recoveryEvidence || pendingExternalChanges.size || metrics.invalid) });
       const examples = !focusJs && !append && nativeVerbs.includes("shell")
         ? pythonExamplePaths(task, turns, exec) : null;
+      const directReply = nativeActions && interactive && !swarmDispatch && !buildRequest
+        && !pendingWrite && !pendingConfirmation && !currentFailure && !attempt
+        && !verificationWorkflow && !workspaceEditGeneration && !pendingExternalChanges.size
+        && !recoveryEvidence && !metrics.invalid && canReplyDirectly(nativeVerbs, turns);
       const batchReads = patchActionPolicy.reason === "auto-independent-multifile"
         && !focusJs && !append && nativeVerbs.includes("inspect") && nativeVerbs.includes("read_file");
       const out = proposal ?? await safeComplete(
         () => {
-          const built = gaugeExtensionPrefix(buildPrompt({ nativeTools: nativeActions && !pendingWrite, diffusionTools: model.diffusionGemma === true, compactRules, readObservationMaxChars, fullReadContext, instructionScopeText, refreshedReads, freezeNewest: preservePromptAttempts, pendingPromptPrelude: promptPrelude, pendingPromptAttempts: promptAttempts, onRenderedObservation: recordReadDelivery, task, env, maxTurns, profileText, sandboxedShell, turns: capTurns(historyForPrompt), assistantPrefill, historyPrefill: bareHistory ? bareTurnPrefill : model.historyPrefill, skillsText: extensionTrajectory ? extensionHeadSkillsText : skillsText, planText: extensionTrajectory ? extensionHeadPlanText : planText, contractText: taskContractText, extensionTrajectory, extensionWorkingSet, outputTokenCap: modelOutputTokenCap(model, { action: true }), reasoningEffort, reanchorText, finalReanchorText: finalDecisionReanchor, openFilesText, openPaths, readPaths: completeReadPaths, interactive, toolsText, commonplaceText: commonplaceTool?.startupContext, actionFeatures: baseActionFeatures, unslimPaths: echoedPaths, repoContextTurn: repositoryTurnId, repoContextQuery: repositoryText ? repositoryState?.query : "", lateMapUpdates, repositoryHeadText: extensionTrajectory ? (extensionHeadRepositoryText ?? "") : "", template: promptTemplate, thinkEnabled, slimSuccessfulShellActions: successfulShellReplaySlim, immutableHistory, everSlimmedPaths, preserveSlimmedControlAnnotations, renderCache: extensionTrajectory ? turnRenderCache : null }));
+          const built = gaugeExtensionPrefix(buildPrompt({ nativeTools: nativeActions && !pendingWrite, chatHistory, diffusionTools: model.diffusionGemma === true, compactRules, readObservationMaxChars, fullReadContext, instructionScopeText, refreshedReads, freezeNewest: preservePromptAttempts, pendingPromptPrelude: promptPrelude, pendingPromptAttempts: promptAttempts, onRenderedObservation: recordReadDelivery, task, env, maxTurns, profileText, sandboxedShell, turns: capTurns(historyForPrompt), assistantPrefill, historyPrefill: bareHistory ? bareTurnPrefill : model.historyPrefill, skillsText: extensionTrajectory ? extensionHeadSkillsText : skillsText, planText: extensionTrajectory ? extensionHeadPlanText : planText, contractText: taskContractText, extensionTrajectory, extensionWorkingSet, outputTokenCap: modelOutputTokenCap(model, { action: true }), reasoningEffort, reanchorText, finalReanchorText: finalDecisionReanchor, openFilesText, openPaths, readPaths: completeReadPaths, interactive, toolsText, commonplaceText: commonplaceTool?.startupContext, actionFeatures: baseActionFeatures, unslimPaths: echoedPaths, repoContextTurn: repositoryTurnId, repoContextQuery: repositoryText ? repositoryState?.query : "", lateMapUpdates, repositoryHeadText: extensionTrajectory ? (extensionHeadRepositoryText ?? "") : "", template: promptTemplate, thinkEnabled, slimSuccessfulShellActions: successfulShellReplaySlim, immutableHistory, everSlimmedPaths, preserveSlimmedControlAnnotations, renderCache: extensionTrajectory ? turnRenderCache : null }));
           lastDecisionPrompt = typeof built === "string" ? built : JSON.stringify(built);
           if (savePrompts) lastPromptForTurn = lastDecisionPrompt;
           return built;
@@ -3944,7 +3951,8 @@ async function runAgentCore({
             focusJs,
             ...(append && { append }),
             ...(queueFirst && { fileMode: allowDrafts && legalTurnVerbs.includes("write_batch") ? "draft" : "review" }),
-            verbs: [...nativeVerbs, ...(batchReads ? ["read_files"] : []),
+            ...(directReply && { directReply }),
+            verbs: [...(directReply ? nativeVerbs.filter(v => v !== "done") : nativeVerbs), ...(batchReads ? ["read_files"] : []),
               ...(examples ? ["check_python_examples"] : [])],
             ...(examples && { examples, ...(!interactive && { exampleReply: exampleReplyStyle(task), exampleTask: task }) }),
             // Keep the initial server-rendered tool list before a changing

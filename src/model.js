@@ -472,7 +472,7 @@ export class ModelClient {
     if (opts.qwen4Native?.history && this.cachePrompt && this.profile.nativeTools && !this.apiMode && !this.codex) {
       this.qwen4Menus ??= new Map();
       const menu = await stage("prompt.menu", () => qwen4TurnMenu(this.endpoint, opts.qwen4Native.verbs, this.qwen4Menus,
-        opts.qwen4Native.leanSchema, opts.qwen4Native.focusJs, Boolean(opts.qwen4Native.append), opts.qwen4Native.fileMode));
+        opts.qwen4Native.leanSchema, opts.qwen4Native.focusJs, Boolean(opts.qwen4Native.append), opts.qwen4Native.fileMode, opts.qwen4Native.directReply));
       requestOptions.qwen4Native = { ...opts.qwen4Native, menu };
     }
     const request = stage("prompt.serialize", () => this.buildRequest(prompt, requestOptions));
@@ -972,10 +972,10 @@ export class ModelClient {
       const thinking = thinkMode !== 'off';
       url = `${this.endpoint}/v1/chat/completions`;
       const conversation = qwen4ToolConversation(prompt, verbs, opts.qwen4Native.history,
-        opts.qwen4Native.menu, opts.qwen4Native.sharedMenu, opts.qwen4Native.fileMode);
+        opts.qwen4Native.menu, opts.qwen4Native.sharedMenu, opts.qwen4Native.fileMode, opts.qwen4Native.directReply);
       qwen4Prefix = conversation.prefix;
       body = { messages: conversation.messages, tools: qwen4Tools(verbs, opts.qwen4Native.leanSchema,
-        opts.qwen4Native.focusJs, Boolean(opts.qwen4Native.append), opts.qwen4Native.fileMode),
+        opts.qwen4Native.focusJs, Boolean(opts.qwen4Native.append), opts.qwen4Native.fileMode, opts.qwen4Native.directReply),
         // Free text can only become an action when the adapter can end the turn with it.
         ...(typeof opts.qwen4Native.onAnswer === "function"
           ? { stream: true, stream_options: { include_usage: true } } : {}),

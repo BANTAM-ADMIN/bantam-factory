@@ -1,10 +1,11 @@
 // Helpers for offering saved interactive chat runs at REPL startup.
 import fs from "node:fs";
 import path from "node:path";
+import { chatStorage } from "./chat-storage.js";
 
 /** Return completed chat artifacts newest-first for this workspace. */
 export function listSavedChatRuns(workspace, { limit = 20 } = {}) {
-  const dir = path.join(path.resolve(workspace), ".bantam", "runs");
+  const dir = path.join(chatStorage(workspace), "runs");
   let names;
   try { names = fs.readdirSync(dir); } catch { return []; }
   return names.filter((name) => name.endsWith(".json"))

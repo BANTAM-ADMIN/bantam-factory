@@ -115,8 +115,9 @@ import {
 import { RunCheckpoint, attachModelRequestCheckpoint } from "../src/run-checkpoint.js";
 import { createLiveReview } from "../src/live-review.js";
 import { captureFinalDiff, prepareDiffBaseline } from "../src/diff.js";
-import { buildSessionTask, extractNextStep, isStatusQuestion } from "../src/continuation.js";
+import { buildSessionTask, extractNextStep, isStatusQuestion, recentChat } from "../src/continuation.js";
 import { beginChatEvidence } from "../src/chat-evidence.js";
+import { chatStorage, prepareChatStorage } from "../src/chat-storage.js";
 import { listSavedChatRuns, describeSavedChatRun } from "../src/chat-resume-picker.js";
 import { loadOperatorProfile } from "../src/operator-profile.js";
 import { EDIT_ACTIONS } from "../src/edit-actions.js";
@@ -228,6 +229,13 @@ if (savedApi?.presets) {
 // "web" is the loopback-only shortcut. Keep "serve" for explicit LAN use.
 const browserChat = args._[0] === "web";
 const cmd = browserChat ? "serve" : args._[0];
+if (cmd === undefined || ["chat", "serve", "runs"].includes(cmd)) {
+  const location = args["chat-storage"] ?? process.env.BANTAM_CHAT_STORAGE;
+  if (location !== undefined) {
+    if (!["home", "project"].includes(location)) fail("--chat-storage requires home or project");
+    process.env.BANTAM_CHAT_STORAGE = location;
+  }
+}
 if (args.commonplace && args['no-commonplace']) { console.error('Choose --commonplace or --no-commonplace'); process.exit(2); }
 if (args.commonplace) process.env.BANTAM_COMMONPLACE = '1';
 if (args['no-commonplace']) delete process.env.BANTAM_COMMONPLACE;
@@ -1868,6 +1876,8 @@ if (cmd === undefined || cmd === "chat") {
   //   bantam runs [workspace]
   const { listRunArtifacts, formatRunsListing } = await import("../src/run-listing.js");
   const where = typeof args._[1] === "string" ? path.resolve(args._[1]) : process.cwd();
+  if (process.env.BANTAM_CHAT_STORAGE === "home")
+    console.log(path.join(chatStorage(where), "runs"));
   console.log(formatRunsListing(listRunArtifacts(where)));
   process.exit(0);
 } else if (cmd === "runlens") {
@@ -4369,6 +4379,7 @@ function makeInteractiveLogger(emit, activity = {}) {
 async function repl() {
   const workspace = path.resolve(args.workspace || ".");
   if (args.verify === true) fail("--verify requires a command");
+  const chatCache = { file: path.join(prepareChatStorage(workspace), "kb-cache.json") };
   let verificationScript = typeof args.verify === "string" ? args.verify : null;
   if (!(await model.health())) {
     const target = model.apiMode ? model.apiUrl : model.endpoint;
@@ -6075,11 +6086,11 @@ async function repl() {
             // ordinary reconcile absorb whatever changed since the save —
             // "edited after finalize" is the normal load path, not an error.
             const t0 = Date.now();
-            chatGround = loadGroundingCache(workspace);
+            chatGround = loadGroundingCache(workspace, chatCache);
             if (chatGround) {
               const r = reconcileGrounding(chatGround);
               process.stderr.write(`  \u{1F9ED} code KB: restored ${chatGround.factIndex?.records?.size ?? 0} files from cache in ${Date.now() - t0}ms${r.changed?.length ? ` (${r.changed.length} refreshed)` : ""}\n`);
-              if (r.changed?.length) saveGroundingCache(chatGround);
+              if (r.changed?.length) saveGroundingCache(chatGround, chatCache);
             } else {
               const width = 24;
               chatGround = buildGrounding(workspace, { onProgress: ({ done, total }) => {
@@ -6094,14 +6105,14 @@ async function repl() {
                 // agent treats it as no KB. Nothing to reconcile or cache.
               } else {
                 reconcileGrounding(chatGround);  // seed the stat stamps for later diffs
-                saveGroundingCache(chatGround);
+                saveGroundingCache(chatGround, chatCache);
               }
             }
           } else {
             const r = reconcileGrounding(chatGround);
             if (r.changed?.length) {
               process.stderr.write(`  \u{1F9ED} code KB: refreshed ${r.changed.length} changed file(s) in ${r.ms}ms\n`);
-              saveGroundingCache(chatGround); // save-on-reconcile: crash-safe, exit job becomes a touch
+              saveGroundingCache(chatGround, chatCache); // save-on-reconcile: crash-safe, exit job becomes a touch
             }
           }
         }
@@ -6200,6 +6211,7 @@ async function repl() {
         });
         res = await runAgent({
           task, currentRequest: request, workspace, model, imageJobs, jevDecide, ...swarmTools,
+          chatHistory: model.profile?.nativeTools ? recentChat({ task, request, sessionLog, compactedThrough }) : null,
           supportingContext: swarmInfo && lastSwarmJob
             ? "Last separate Factory build in this chat: " + lastSwarmJob.jobId + " · " + lastSwarmJob.status + ". It did not apply files to this workspace."
             : "",
@@ -6465,7 +6477,9 @@ async function repl() {
       startAnswer();
       const lines = wrapForTerminal(res.summary, 4, 100).map(l => l ? "  " + displayLine(l) : l);
       console.log(`${interactiveCard ? "" : "\n"}${lines.join("\n")}\n  ${meta}\n`);
-      sessionLog.push({ request, summary: String(res.summary).replace(/\s+/g, " ").slice(0, 220) });
+      const reply = String(res.summary);
+      sessionLog.push({ request, summary: reply.replace(/\s+/g, " ").slice(0, 220),
+        ...(reply.length <= 900 && { chatReply: reply }) });
     } else if (verdict.kind === "invalid_output") {
       console.log(`\n${paint("33", "✗ invalid model output")} ${res.summary} ${meta}`);
       console.log(paint("2", '  Try a smaller step or select another model with :model. A higher turn limit will not fix malformed output.\n'));
@@ -6543,7 +6557,7 @@ async function repl() {
   if (chatGround) {
     try {
       const r = reconcileGrounding(chatGround);
-      saveGroundingCache(chatGround);
+      saveGroundingCache(chatGround, chatCache);
       if (r.changed?.length) process.stderr.write(`  \u{1F9ED} code KB saved (${r.changed.length} late change(s) folded in)\n`);
     } catch { /* a failed save costs a rebuild, never a broken exit */ }
   }
@@ -7042,7 +7056,7 @@ function writeReplayMineOutput(value) {
 function usage() {
   return `bantam [--workspace .] [--verify "npm test"] [--shell-network] [--allow-installs] [--context-mode rebuild|extension]
                                   interactive mode (type requests; works on the selected dir)
-bantam chat                       same as above (explicit)
+bantam chat [--chat-storage home|project]   keep chat records under home or in the project (default)
 ./bin/run-dev.sh self-improve [--candidate ID] [--verify "npm test"] [--max-turns 120] [--no-apply]
 ./bin/run-dev.sh self-improve --plan
                                   inspect candidates; no model or controller/source writes
@@ -7091,11 +7105,11 @@ bantam channel run regular|dev --lane ID --expected VERSION [--dependency-root D
 bantam channel experiment regular|dev --lane ID --expected VERSION [--dependency-root DIR] [--state-home DIR] -- spec.json [experiment options]
 bantam lane create|list|status|checkpoint|fork|materialize ... [--state-home DIR] [--json]
 bantam bench [fixtureDir ...] [--repeat N]     reliability: grammar ON vs OFF, malformed-output rates
-bantam runs [workspace]           list the evidence shelf (.bantam/runs): every chat request and --save-run artifact, newest first
+bantam runs [workspace] [--chat-storage home|project]   list saved runs, newest first
 bantam runlens <artifact.json> [--json]
                                   digest one run artifact: header, cache reuse, action histogram, timeline, gate rejections
 bantam skills                     list the learned-skills library
-bantam web [--workspace .] [--port 4173]    Serve chat on this computer
+bantam web [--workspace .] [--port 4173] [--chat-storage home|project]    Serve chat on this computer
 bantam health [--endpoint http://localhost:8085]
 bantam models                     list registered local models (● running, ○ stopped, ✖ launch script missing)
 bantam models add <name> --script /path/to/launch.sh [--endpoint URL] [--vision] [--slots N] [--ctx N] [--vram-mb N]

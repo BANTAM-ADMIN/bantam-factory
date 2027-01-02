@@ -2,10 +2,11 @@
 import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
+import { chatStorage } from "./chat-storage.js";
 export class WebChatStore {
   constructor(workspace, { directory } = {}) {
     this.workspace = path.resolve(workspace);
-    this.directory = directory || path.join(this.workspace, ".bantam", "web");
+    this.directory = directory || path.join(chatStorage(this.workspace), "web");
   }
   valid(id) {
     return typeof id === "string" && /^[a-zA-Z0-9][a-zA-Z0-9-]{0,99}$/.test(id);

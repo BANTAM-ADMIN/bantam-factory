@@ -186,7 +186,7 @@ In a fresh native Qwen session with the offline Docker shell, the model
 can choose two extra actions for this kind of request.
 
 1. Before editing, `sample_integer_function` imports the original module
-   and records up to 24 results. The model supplies a short list. The
+   and records up to 24 list results. The model supplies a short list. The
    helper tries variations including empty, repeated and reordered inputs.
 2. After an edit, `compare_integer_function` runs the edited module in a
    new process on the same accepted inputs. It reports the first changed
@@ -201,15 +201,35 @@ of integers or fixed-width integer tuples. It allows up to two extra integer
 arguments. The result must be a boolean or an integer that JavaScript can
 represent exactly within its safe range.
 
+If the function also supports one-shot iterators, the model can set
+`iterators` to `true` when recording samples. The helper then passes an
+iterator over the first item and another over the whole list. With one
+item it tries just one iterator. This catches changes to functions that
+read the input twice. Both checks use the same offline process as the
+list checks. Leave the option off for list-only functions.
+
 The helper skips cases where the original raised an exception. Test any
 required error behavior separately. If a previously accepted call raises
 an exception, changes its input or returns a different value or type, the
 comparison fails. The snapshot is local to the current run. It cannot
 replace a requested test suite or demonstrate equivalence on all inputs.
 
-Time both implementations on the same small input first. If the original
-is very slow, stress the new implementation separately and report its
-elapsed time. Claim a speedup only for inputs measured on both versions.
+For a quick timing comparison, the model can set `profile` to `true`
+on the original sample. Use this only if the function can safely take a
+list of 128 items with small integer offsets. The helper repeats the
+supplied rows in order, adding one to each integer for every repetition
+and capping values at 1,000,000. It uses exactly the same input on both
+versions, with a fresh list for each call. It makes one warm-up call
+and reports the median of five timed calls. Input construction, imports
+and verification stay outside the timed region.
+
+The optional timing step has a 250 ms budget in each process. If the
+original rejects the timing input or runs out of time, the comparison
+reports that timing was skipped. A different result or a mutation of
+the input fails the check. An edited version that cannot finish the
+matched timing check also fails. A ratio above one means the edited
+function was faster on this sample. For very short calls, expect noise.
+Run any required tests and measure large workloads separately.
 
 ## Check each stage of a frequency count
 

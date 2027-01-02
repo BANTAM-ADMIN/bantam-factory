@@ -267,9 +267,9 @@ function qwen4SelectionRule(allowed, fileMode, directReply) {
   if (allowed.includes('check_python_examples') && allowed.includes('shell'))
     instructions.push("After all edits, call check_python_examples once for the documented cases. Run any required suite too. Summarize the outcome briefly.");
   if (allowed.includes('shell') && allowed.includes(recordCalls))
-    instructions.push("If optimizing a pure function returning an integer or boolean from a list of integers or integer tuples, call sample_integer_function before editing. Use a few distinct values.");
+    instructions.push("For a pure function returning an integer or boolean from a list of integers or integer tuples, call sample_integer_function before editing. Use distinct values, profile=true if safe, and iterators=true for iterable inputs. Preserve how many times the input is traversed.");
   if (allowed.includes('shell') && allowed.includes(compareCalls))
-    instructions.push("After editing, call compare_integer_function. Fix any changed output and verify the actual function. Avoid large runs of the original unless requested.");
+    instructions.push("After editing, call compare_integer_function. It runs Python directly. Fix mismatches and rerun. Use its paired timing instead of writing another benchmark. Run any other required checks, then finish briefly. Never extrapolate a sample speedup.");
   if (allowed.includes('query')) instructions.push("Call query on its own turn.");
   if (allowed.includes('parallel_files') && allowed.includes('shell'))
     instructions.push("Run the requested check directly in the workspace. Omit cd.");

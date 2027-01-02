@@ -252,6 +252,139 @@ test("a replacement with Python's equal-but-different bool type is an input muta
   assert.match(response.stderr, /Input mutated/);
 });
 
+test("one-shot samples expose a changed second pass without changing list coverage", { skip }, (t) => {
+  const { run, save } = fixture(t);
+  const args = { ...spec, items: [1, 3, 5, 9], extra: [2] };
+  const before = "def raises(xs, threshold):\n    values = set(xs)\n    return sum(x > threshold for x in xs)\n";
+  save(before);
+  function capture(probe) {
+    const command = sampleCommand(recordCalls, probe, stage);
+    const output = run(command);
+    assert.equal(output.status, 0, output.stderr);
+    const saved = savedSample({ ...receipt, command, stdout: output.stdout }, env);
+    assert.ok(saved);
+    return saved;
+  }
+  const lists = capture(args);
+  const both = capture({ ...args, iterators: true });
+  assert.deepEqual(both.expected, [...lists.expected, 0, 0]);
+  assert.equal(both.spec.iterators, true);
+  const compare = sampleCommand(compareCalls, {}, both);
+  assert.equal(run(compare).status, 0);
+  save("def raises(xs, threshold): return sum(x > threshold for x in xs)");
+  assert.equal(run(sampleCommand(compareCalls, {}, lists)).status, 0);
+  const mismatch = run(compare);
+  assert.notEqual(mismatch.status, 0);
+  assert.match(mismatch.stderr, /First mismatch on iter\(\[1, 3, 5, 9\]\). Original 0, edited 3/);
+  save(before);
+  assert.equal(run(compare).status, 0);
+});
+
+test("a singleton iterator is tried once and rejected originals stay skipped", { skip }, (t) => {
+  const { run, save } = fixture(t);
+  const args = { ...spec, items: [[2, 6]] };
+  save("def raises(xs): return len(xs)");
+  function capture(v) {
+    const command = sampleCommand(recordCalls, v, stage);
+    const result = run(command);
+    assert.equal(result.status, 0, result.stderr);
+    return savedSample({ ...receipt, command, stdout: result.stdout }, env);
+  }
+  const lists = capture(args);
+  const both = capture({ ...args, iterators: true });
+  assert.deepEqual(both.expected, [...lists.expected, null]);
+  assert.match(run(sampleCommand(compareCalls, {}, both)).stdout, /Skipped 1/);
+  save("def raises(xs): return sum(1 for x in xs)");
+  const supported = capture({ ...args, iterators: true });
+  assert.equal(supported.expected.at(-1), 1);
+  save("def raises(xs): return len(xs)");
+  assert.match(run(sampleCommand(compareCalls, {}, supported)).stderr, /New exception on iter/);
+});
+
+test("iterator options are bounded and only set when capturing", () => {
+  for (const iterators of [1, "true", null, [true], {}, ""]) {
+    assert.equal(sampleCommand(recordCalls, { ...spec, iterators }, stage), null);
+  }
+  assert.equal(sampleCommand(compareCalls, { iterators: true }, reference), null);
+  assert.equal(sampleCommand(compareCalls, {}, { ...reference, expected: Array(25).fill(1) }), null);
+  const extended = { ...reference, spec: { ...spec, iterators: true } };
+  assert.equal(sampleCommand(compareCalls, {}, { ...extended, expected: Array(27).fill(1) }), null);
+  assert.equal(sampleCommand(compareCalls, {}, { ...extended, spec: { iterators: true } }), null);
+});
+
+const timed = { ...spec, items: [1, 3, 4], extra: [1], iterators: true, profile: true };
+const timedCommand = sampleCommand(recordCalls, timed, stage);
+function timingRecord(stdout) {
+  return savedSample({ ...receipt, command: timedCommand, stdout }, env);
+}
+
+test("paired timing uses the same data and verifies every result before reporting", { skip }, (t) => {
+  const { run, save } = fixture(t);
+  save("def raises(xs, bias): return sum(xs) + bias");
+  const before = run(timedCommand);
+  assert.equal(before.status, 0, before.stderr);
+  const record = timingRecord(before.stdout);
+  assert.ok(record.baseline[1] > 0);
+  const data = Array.from({ length: 128 }, (_, i) => timed.items[i % 3] + Math.floor(i / 3));
+  assert.equal(record.baseline[0], data.reduce((a, b) => a + b, 1));
+  const cmd = sampleCommand(compareCalls, {}, record);
+  const compared = run(cmd);
+  assert.equal(compared.status, 0, compared.stderr);
+  const m = /Median of 5 calls: original (\d+) ns, edited (\d+) ns\. Original\/edited time ([\d.]+)x/.exec(
+    compared.stdout,
+  );
+  assert.ok(m, compared.stdout);
+  assert.equal(Number(m[1]), record.baseline[1]);
+  assert.ok(Math.abs(Number(m[3]) - Number(m[1]) / Number(m[2])) <= 0.00501);
+  for (const [change, failure] of [
+    ["return 0", /Timing input mismatch/],
+    ["return False", /Timing input mismatch/],
+    ["xs.clear()", /Timing input mutated/],
+    ["raise ValueError()", /New exception on the timing input/],
+    ["import time; time.sleep(2)", /probe budget/],
+  ]) {
+    save(`def raises(xs, bias):\n    if isinstance(xs, list) and len(xs) == 128: ${change}\n    return sum(xs) + bias`);
+    const bad = run(cmd);
+    assert.notEqual(bad.status, 0, change);
+    assert.match(bad.stderr, failure);
+    assert.doesNotMatch(bad.stdout, /Original\/edited time|Matched/);
+  }
+});
+
+test("optional timing skips unsupported or slow baselines and never manufactures a speedup", { skip }, (t) => {
+  const { run, save } = fixture(t);
+  for (const action of ["raise ValueError()", "import time; time.sleep(2)"]) {
+    save(`def raises(xs, bias):\n    if isinstance(xs, list) and len(xs) > 10: ${action}\n    return sum(xs)`);
+    const before = run(timedCommand);
+    assert.equal(before.status, 0, before.stderr);
+    const record = timingRecord(before.stdout);
+    assert.deepEqual(record.baseline, []);
+    save("def raises(xs, bias): return sum(xs)");
+    const compared = run(sampleCommand(compareCalls, {}, record));
+    assert.equal(compared.status, 0, compared.stderr);
+    assert.match(compared.stdout, /Matched [0-9]+ sampled results[\s\S]+Timing skipped/);
+    assert.doesNotMatch(compared.stdout, /Original\/edited time/);
+  }
+});
+
+test("timing metadata is opt-in, bounded and accepted only from the capture command", () => {
+  for (const profile of ["true", null, 1, {}, [true]]) {
+    assert.equal(sampleCommand(recordCalls, { ...spec, profile }, stage), null);
+  }
+  const ok = output + "Profile [0,900]\n";
+  const stage2 = timingRecord(ok);
+  assert.deepEqual(stage2.baseline, [0, 900]);
+  assert.equal(savedSample({ ...receipt, stdout: ok }, env), null);
+  assert.equal(timingRecord(output), null);
+  assert.equal(sampleCommand(compareCalls, { profile: true }, stage2), null);
+  assert.equal(sampleCommand(compareCalls, {}, { ...stage2, baseline: undefined }), null);
+  for (const bad of [[0], [0, 0], [0, -2], [0, 1e10], [0, 1.5], [null, 2], ["0", 1], [1, 2, 3]]) {
+    assert.equal(timingRecord(output + "Profile " + JSON.stringify(bad)), null);
+    assert.equal(sampleCommand(compareCalls, {}, { ...stage2, baseline: bad }), null);
+  }
+  for (const extra of ["Profile [0,900]\n", "echo text", " "]) assert.equal(timingRecord(ok + extra), null);
+});
+
 test("avoid sample imports and runs when the user restricts the check", () => {
   for (const note of [
     "Skip execution.",

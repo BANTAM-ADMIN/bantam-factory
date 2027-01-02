@@ -279,7 +279,9 @@ test('adaptive last resort drops old schemas before fitting a bounded reply, wit
 test('batching advice matches the patch action actually available on this turn', () => {
   const actions = [...verbs, 'patch', 'replace'];
   const rule = set => qwen4ToolMessages(prompt, set)[0].content;
-  assert.match(rule(actions), /Batch independent replacements/);
+  assert.doesNotMatch(rule(actions), /Batch independent replacements/);
+  assert.match(rule([...actions, 'check_python_examples']), /Batch independent replacements/);
+  assert.doesNotMatch(rule([...verbs, 'check_python_examples']), /Batch independent replacements/);
   assert.doesNotMatch(rule(verbs), /Batch independent replacements/);
   const edits = [
     { path: 'tax.js', old: '/ 90', new: '/ 100' },
@@ -289,4 +291,10 @@ test('batching advice matches the patch action actually available on this turn',
   assert.deepEqual(parseAction(raw, { features: ['patch'] }).action, {
     a: 'patch', edits: edits.map(({ path: p, ...rest }) => ({ p, ...rest })),
   });
+});
+
+test('the workspace shell describes legal previews only when direct reading is available', () => {
+  const hint = allowed => qwen4Tools(allowed).find(t => t.function.name === 'shell').function.parameters.properties.command.description;
+  assert.match(hint(['shell', 'read_file']), /workspace root.*read_file/);
+  assert.doesNotMatch(hint(['shell']), /read_file/);
 });

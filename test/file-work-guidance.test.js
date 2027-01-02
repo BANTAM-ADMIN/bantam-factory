@@ -35,3 +35,10 @@ test("one rename across many references differs from independent repairs", () =>
   assert.equal(fileWorkGuidance("Rename the folder in my example."), "");
   assert.equal(fileWorkGuidance("Change the code across all modules."), "");
 });
+
+test("a named exact line layout gets format guidance even without a statistical keyword", () => {
+  const text = "Write regions.tsv from members.csv with exactly three lines.";
+  assert.match(fileWorkGuidance(text), /splitlines/);
+  assert.equal(fileWorkGuidance("Explain why members.csv and regions.tsv have exactly three lines."), "");
+  assert.equal(fileWorkGuidance("Write regions.tsv from members.csv with exactly as many lines."), "");
+});

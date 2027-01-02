@@ -28,7 +28,10 @@ function parameters(fields, verb, allowed) {
     } else {
       schema = field.type === 'positiveInteger' ? { type: 'integer', minimum: 1 }
         : { type: 'string', ...(field.allowEmpty ? {} : { minLength: 1 }) };
-      if (verb === 'shell' && field.key === 'c') schema.description = 'Already at the workspace root. Run commands directly with relative paths. Do not start with cd to an absolute path.';
+      if (verb === 'shell' && field.key === 'c') {
+        schema.description = 'Already at the workspace root. Run commands directly with relative paths. Do not start with cd to an absolute path.';
+        if (allowed.includes('read_file')) schema.description += ' For workspace file previews use read_file, not cat or head.';
+      }
       if (verb === 'list_dir' && field.key === 'p') schema.description = 'Use "." to list the workspace root.';
     }
     properties[name] = schema;
@@ -162,7 +165,7 @@ function qwen4SelectionRule(allowed, fileMode) {
     instructions.push("For independent tasks, use delegate first. After the reports arrive, check them and finish the work yourself.");
   else if (allowed.includes('inspect') && reads.length)
     instructions.push("For independent reads, call inspect once with ops drawn from: " + reads.join(", ") + ".");
-  if (allowed.includes('patch') && allowed.includes('replace') && !fileMode)
+  if (allowed.includes('patch') && allowed.includes('replace') && !fileMode && allowed.includes('check_python_examples'))
     instructions.push("Batch independent replacements in one patch of up to 16 edits. Use short, unique original text in each file. Verify the combined result with the suite or a short loop over cases.");
   if (allowed.includes('check_python_examples') && allowed.includes('shell'))
     instructions.push("After all edits, call check_python_examples once for the documented cases. Summarize the outcome briefly.");

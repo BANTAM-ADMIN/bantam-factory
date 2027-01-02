@@ -186,6 +186,7 @@ import { decidePatchAction } from "./patch-policy.js";
 import { decideFileOperations } from "./file-op-policy.js";
 import { parseAction } from "./actions.js";
 import { pythonExamplePaths } from "./logic/python-examples.js";
+import { exampleReplyStyle } from "./logic/file-work-guidance.js";
 import { editMadeNoChange, editPaths, editSucceeded, isEditAction, isSourcePath, shellWritesSourceFile, turnEditApplied } from "./edit-actions.js";
 import { namedDeliverables, assessDeliverable, createDeliverableState } from "./deliverable.js";
 import { assessScaffold, createScaffoldState, workspaceOracleExists } from "./scaffold-gate.js";
@@ -3943,7 +3944,7 @@ async function runAgentCore({
             ...(queueFirst && { fileMode: allowDrafts && legalTurnVerbs.includes("write_batch") ? "draft" : "review" }),
             verbs: [...nativeVerbs, ...(batchReads ? ["read_files"] : []),
               ...(examples ? ["check_python_examples"] : [])],
-            ...(examples && { examples }),
+            ...(examples && { examples, exampleReply: interactive ? null : exampleReplyStyle(task) }),
             // Keep the initial server-rendered tool list before a changing
             // assignment for standalone tasks too. The renderer keeps later
             // capability changes at their actual turn.

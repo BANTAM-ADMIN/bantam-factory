@@ -192,8 +192,14 @@ export function qwen4ToolConversation(prompt, allowed, history, menu, sharedMenu
       if (observations) {
         if (menu) appendMenu(receipt.menu);
         messages.push(receipt.message, ...observations);
-        if (completeExampleBatch(receipt, action, observations)) {
-          messages.push({ role: 'system', content: 'Unless the user asks for details, return a minimal done.summary using just the file count and verified test results. Use this format and stop: "<file count> files edited. <test count> examples passed. <number skipped> skipped." Report any issues and finish all required checks.' });
+        // A past example check must not steer a later request. These are
+        // static reminders. No original task text is promoted to system.
+        if (i + 2 === rendered.messages.length && completeExampleBatch(receipt, action, observations)) {
+          if (receipt.exampleReply === 'counts') {
+            messages.push({ role: 'system', content: 'Unless the user asks for details, return a minimal done.summary using just the file count and verified test results. Use this format and stop: "<file count> files edited. <test count> examples passed. <number skipped> skipped." Report any issues and finish all required checks.' });
+          } else if (receipt.exampleReply === 'requested') {
+            messages.push({ role: 'system', content: 'Recheck the original user request. Finish any remaining work and required tests. Follow the requested answer format exactly. Include every requested detail and explanation in done.summary.' });
+          }
         }
         i++;
         continue;

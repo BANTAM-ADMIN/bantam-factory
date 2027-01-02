@@ -1272,7 +1272,7 @@ export class ModelClient {
           && request.qwen4Tools.includes("shell") && request.qwen4Tools.includes("check_python_examples");
         opts.qwen4Native.history.set(request.qwen4Prefix, {
           action: result.content, message, menu: opts.qwen4Native.menu,
-          ...(examplesOffered && { examplesOffered: true }),
+          ...(examplesOffered && { examplesOffered: true, exampleReply: opts.qwen4Native.exampleReply }),
         });
       }
       if (request.qwen4Tools) {

@@ -1,3 +1,14 @@
+// Only offer a terse default for a straightforward batch repair. Extra
+// checks, deliverables and reply constraints take precedence. Inspect the
+// original task only, never command output, examples or project files.
+export function exampleReplyStyle(task) {
+  if (typeof task !== "string" || task.length > 12000) return null;
+  if (!/\b(?:fix|repair|correct)\b/i.test(task) || !/\bfiles\b/i.test(task)
+      || !/\b(?:docstrings?|doctests?)\b/i.test(task) || !/\bexamples?\b/i.test(task)) return null;
+  const requested = /\b(?:answer|reply|respond|return only|report|describe|detail\w*|explain\w*|explanation|summari[sz]\w*|summary|format\w*|list|name|show|include|mention|print|output|table|json|markdown|checklist|diff|write|save|create|generate|also|before|after|then|run|execute|verify|test\w*|suite|pytest|unittest|compile\w*)\b/i;
+  return requested.test(task) || task.includes("`") ? "requested" : "counts";
+}
+
 // Shape the initial plan for data jobs. Never grant progress or verification
 // credit from a prompt, a file name or an agent's description of its work.
 export function fileWorkGuidance(task) {
@@ -10,10 +21,12 @@ export function fileWorkGuidance(task) {
       + "Use a single scoped refactor with a project tool or small script when available. Avoid repeating one patch per file. Match identifier boundaries, "
       + "skip unrelated paths and search for leftover references. Check that the behavior is unchanged.";
   }
-  if (/\b(?:fix|repair|correct)\b/i.test(text) && /\bfiles\b/i.test(text)
-      && /\b(?:docstrings?|doctests?)\b/i.test(text) && /\bexamples?\b/i.test(text)) {
+  const reply = exampleReplyStyle(task);
+  if (reply) {
     return "Inspect related modules together. Prefer short exact replacements in large batches. "
-      + "Verify shared behavior with one parameterized check. Keep the final answer to a count, checks and any exceptions.";
+      + "Verify shared behavior with one parameterized check. "
+      + (reply === "counts" ? "Keep the final answer to a count, checks and any exceptions."
+        : "Honor any additional requirements for testing, reporting and answer format.");
   }
   // Authority matters when different revisions state different values.
   // These cues do not satisfy an instruction to read a source in full.

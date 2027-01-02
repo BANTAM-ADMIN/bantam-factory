@@ -116,10 +116,17 @@ a reminder about the checker and fresh shell processes. A missing name
 may also point to a real defect. Inspect the traceback before changing
 the check.
 
-When the checker completes across multiple modules with no recognized
-calls skipped, the agent sees the measured example and module counts in
-a suggested summary. Review additional tests and exceptions separately.
-Those counts say nothing about how many distinct defects were involved.
+After a complete check across several modules, a short default reply
+can give the number of files, examples passed and calls skipped. Ask
+for more detail or a different format when you need it. The report
+only covers the examples the checker recognized. A count of files or
+examples cannot tell you how many distinct defects the agent fixed.
+
+The shell log keeps the generated checker command. In the model's
+view, Bantam can replace the echoed command with the checker name.
+It keeps the working directory, exit code, output and any errors.
+If a long command was clipped, Bantam checks that the entire result
+is still present before shortening the echo.
 
 The current scope is at most 64 eligible relative Python paths and 256 KiB
 per module. Hidden paths, links and paths with unsupported characters are

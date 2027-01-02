@@ -483,14 +483,15 @@ test('a native batch checker can request measured totals without importing untru
   const action = JSON.stringify({a:'shell',c:command});
   const msg = (name) => ({role:'assistant',tool_calls:[{id:'multi-check',type:'function',function:{name,arguments:'{}'}}]});
   const status = 'cwd: /private/source\nsandbox: docker:python\nexit 0\nChecked 5 literal examples in 2 edited modules. Skipped 0 unsupported calls.\nThe parameterized check passed for these examples. Run any other required tests.\n';
-  function view(result, {name = 'check_python_examples', examplesOffered = true} = {}) {
-    history.set(client.buildRequest(first,options).qwen4Prefix,{action,message:msg(name),examplesOffered});
-    const next=prompt.replace('{"a":"read_file","p":"x"}',()=>action).replace('x contains data',()=>clipText('$ '+command+'\n'+result));
+  function view(result, {name = 'check_python_examples', examplesOffered = true, exampleReply = 'counts', followUp = false} = {}) {
+    history.set(client.buildRequest(first,options).qwen4Prefix,{action,message:msg(name),examplesOffered,exampleReply});
+    const frame=followUp?prompt:prompt.replace('<|im_start|>user\nNew user instruction.<|im_end|>\n','');
+    const next=frame.replace('{"a":"read_file","p":"x"}',()=>action).replace('x contains data',()=>clipText('$ '+command+'\n'+result));
     const events=JSON.parse(client.buildRequest(next,options).body).messages;
     const tool = events.find(m=>m.role==='tool');
     assert.equal(tool.tool_call_id,'multi-check');
     assert.ok(tool.content.includes(result));
-    return events.filter(m=>m.role==='system'&&m.content.includes('minimal done.summary'));
+    return events.filter(m=>m.role==='system'&&/minimal done.summary|Recheck the original user request/.test(m.content));
   }
   const [note]=view(status);
   assert.match(note.content,/Unless the user asks for details/);
@@ -507,4 +508,11 @@ test('a native batch checker can request measured totals without importing untru
   ]) assert.deepEqual(view(trial),[]);
   assert.deepEqual(view(status,{examplesOffered:false}),[]);
   assert.deepEqual(view(status,{name:'shell'}),[]);
+  assert.deepEqual(view(status,{exampleReply:null}),[]);
+  assert.deepEqual(view(status,{exampleReply:'untrusted'}),[]);
+  assert.deepEqual(view(status,{followUp:true}),[]);
+  assert.deepEqual(view(status,{followUp:true,exampleReply:'requested'}),[]);
+  const [custom]=view(status,{exampleReply:'requested'});
+  assert.match(custom.content,/required tests.*answer format exactly.*requested detail/);
+  assert.doesNotMatch(custom.content,/minimal done.summary|examples passed|private|docker|5 literal/);
 });

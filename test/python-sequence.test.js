@@ -4,130 +4,264 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { compareCalls, recordCalls, sampleCommand, sampleStage, savedSample } from "../src/logic/python-call-samples.js";
+import {
+  compareCalls,
+  recordCalls,
+  sampleCommand,
+  sampleStage,
+  savedSample,
+} from "../src/logic/python-call-samples.js";
 import { qwen4ToolAction, qwen4Tools } from "../src/qwen4-tools.js";
 import { parseAction } from "../src/actions.js";
 
 const env = { shellSandbox: "docker", shellNetwork: false, realWorkspace: "/work" };
 const request = "Optimize changes.py and keep identical results for all inputs. Verify with Python.";
 const stage = { name: recordCalls };
-const spec = { file: "changes.py", function: "raises", items: [[2,6],[3,8]] };
-const reference = { name: compareCalls, spec, expected:[0,1,0] };
+const spec = {
+  file: "changes.py",
+  function: "raises",
+  items: [
+    [2, 6],
+    [3, 8],
+  ],
+};
+const reference = { name: compareCalls, spec, expected: [0, 1, 0] };
 const snap = sampleCommand(recordCalls, spec, stage);
 const output = "Original samples [0,1,0]\n";
-const receipt = {command:snap,exitCode:0,sandbox:"docker:python",cwd:"/work",stdout:output};
+const receipt = { command: snap, exitCode: 0, sandbox: "docker:python", cwd: "/work", stdout: output };
 
-test("offer samples only before an edit with offline Python checks explicitly requested",()=>{
-  assert.deepEqual(sampleStage(request,[],env),stage);
-  for (const other of [null,request+"x".repeat(12000),"Review this Python function.",
-    "Make it faster.", "Optimize a.py and verify with Python.", "Make it faster with the same behavior.",
-    request+" Avoid running scripts.", request+" No shell commands.", "Never test with Python. "+request]) {
-    assert.equal(sampleStage(other,[],env),null,other);
+test("offer samples only before an edit with offline Python checks explicitly requested", () => {
+  assert.deepEqual(sampleStage(request, [], env), stage);
+  for (const other of [
+    null,
+    request + "x".repeat(12000),
+    "Review this Python function.",
+    "Make it faster.",
+    "Optimize a.py and verify with Python.",
+    "Make it faster with the same behavior.",
+    request + " Avoid running scripts.",
+    request + " No shell commands.",
+    "Never test with Python. " + request,
+  ]) {
+    assert.equal(sampleStage(other, [], env), null, other);
   }
-  for (const alt of [{shellSandbox:"host"},{shellNetwork:undefined},{shellNetwork:true}]) {
-    assert.equal(sampleStage(request,[],{...env,...alt}),null);
+  for (const alt of [{ shellSandbox: "host" }, { shellNetwork: undefined }, { shellNetwork: true }]) {
+    assert.equal(sampleStage(request, [], { ...env, ...alt }), null);
   }
-  assert.equal(sampleStage(request,[],env,{resumed:true}),null);
-  assert.equal(sampleStage(request,[],env,{edited:true}),null);
-  assert.equal(sampleStage(request,[],env,{saved:reference}),null);
-  assert.deepEqual(sampleStage(request,[],env,{edited:true,saved:reference}),reference);
-  const history=[{action:{a:"replace",p:"changes.py"},editApplied:true}];
-  assert.deepEqual(sampleStage(request,history,env,{saved:reference}),reference);
-  assert.equal(sampleStage(request,history,env),null);
+  assert.equal(sampleStage(request, [], env, { resumed: true }), null);
+  assert.equal(sampleStage(request, [], env, { edited: true }), null);
+  assert.equal(sampleStage(request, [], env, { saved: reference }), null);
+  assert.deepEqual(sampleStage(request, [], env, { edited: true, saved: reference }), reference);
+  const history = [{ action: { a: "replace", p: "changes.py" }, editApplied: true }];
+  assert.deepEqual(sampleStage(request, history, env, { saved: reference }), reference);
+  assert.equal(sampleStage(request, history, env), null);
 });
 
-test("accept a single, successful receipt from this workspace only",()=>{
-  assert.deepEqual(savedSample(receipt,env),reference);
+test("accept a single, successful receipt from this workspace only", () => {
+  assert.deepEqual(savedSample(receipt, env), reference);
   for (const delta of [
-    {cwd:"/other"},{command:snap+" "},{exitCode:1},{sandbox:"other"},{interrupted:true},
-    {signal:15},{blocked:true},{timedOut:true},{error:true},{stderr:"warning"},{bufferExceeded:true},
-  ])assert.equal(savedSample({...receipt,...delta},env),null);
-  for(const text of [output+output,"Original samples []","Original samples [null]","Original samples [0,1.5]",
-    "Original samples [10000000000000000]","Original samples [3,-0]","Original samples [\"none\"]",
-    "Original samples ["+"4,".repeat(24)+"4]", "not a receipt\n"+output,output+"extra",null]){
-    assert.equal(savedSample({...receipt,stdout:text},env),null);
+    { cwd: "/other" },
+    { command: snap + " " },
+    { exitCode: 1 },
+    { sandbox: "other" },
+    { interrupted: true },
+    { signal: 15 },
+    { blocked: true },
+    { timedOut: true },
+    { error: true },
+    { stderr: "warning" },
+    { bufferExceeded: true },
+  ])
+    assert.equal(savedSample({ ...receipt, ...delta }, env), null);
+  for (const text of [
+    output + output,
+    "Original samples []",
+    "Original samples [null]",
+    "Original samples [0,1.5]",
+    "Original samples [10000000000000000]",
+    "Original samples [3,-0]",
+    'Original samples ["none"]',
+    "Original samples [" + "4,".repeat(24) + "4]",
+    "not a receipt\n" + output,
+    output + "extra",
+    null,
+  ]) {
+    assert.equal(savedSample({ ...receipt, stdout: text }, env), null);
   }
-  assert.equal(savedSample(receipt,{...env,shellNetwork:true}),null);
-  assert.equal(savedSample(receipt,{...env,shellSandbox:"host"}),null);
+  assert.equal(savedSample(receipt, { ...env, shellNetwork: true }), null);
+  assert.equal(savedSample(receipt, { ...env, shellSandbox: "host" }), null);
 });
 
-test("reject unexpected arguments, paths, shape changes and unbounded inputs",()=>{
-  const check=x=>assert.equal(sampleCommand(recordCalls,{...spec,...x},stage),null);
-  for (const file of ["../fees.py","../other/fees.py","main.py\n","client/vendor.py","/tmp/test.py","config.json","two words.py","x".repeat(65)+".py","_private.py"])check({file});
-  for (const fn of ["","quotes.get","build()","__dict__","other\n",null])check({function:fn});
-  for (const items of [[null],[1.9],[1,2,3,4,5],[],[[],[]],[true],[2,[2]], [[2],[2,3]], ["11"], [[-0]], [[1000001]], [[1,2,3,4,5]], [[{}]], Array(3)])check({items});
-  for(const extra of [true,Array(1),[1,2,3],[1,"a"],[[1]]])check({extra});
-  check({source:"import os"});
-  assert.equal(sampleCommand(compareCalls,{expected:[2]},reference),null);
-  assert.equal(sampleCommand(compareCalls,{}, {...reference,expected:["0"]}),null);
+test("reject unexpected arguments, paths, shape changes and unbounded inputs", () => {
+  const check = (x) => assert.equal(sampleCommand(recordCalls, { ...spec, ...x }, stage), null);
+  for (const file of [
+    "../fees.py",
+    "../other/fees.py",
+    "main.py\n",
+    "client/vendor.py",
+    "/tmp/test.py",
+    "config.json",
+    "two words.py",
+    "x".repeat(65) + ".py",
+    "_private.py",
+  ])
+    check({ file });
+  for (const fn of ["", "quotes.get", "build()", "__dict__", "other\n", null]) check({ function: fn });
+  for (const items of [
+    [null],
+    [1.9],
+    [1, 2, 3, 4, 5],
+    [],
+    [[], []],
+    [true],
+    [2, [2]],
+    [[2], [2, 3]],
+    ["11"],
+    [[-0]],
+    [[1000001]],
+    [[1, 2, 3, 4, 5]],
+    [[{}]],
+    Array(3),
+  ])
+    check({ items });
+  for (const extra of [true, Array(1), [1, 2, 3], [1, "a"], [[1]]]) check({ extra });
+  check({ source: "import os" });
+  assert.equal(sampleCommand(compareCalls, { expected: [2] }, reference), null);
+  assert.equal(sampleCommand(compareCalls, {}, { ...reference, expected: ["0"] }), null);
 });
 
-test("preserve shell checks for a single valid call in the correct stage",()=>{
-  const send=(...tool_calls)=>({choices:[{message:{tool_calls},finish_reason:"tool_calls"}]});
-  for (const [pending,args] of [[stage,spec],[reference,{}]]) {
-    const tool=pending.name,call={function:{name:tool,arguments:JSON.stringify(args)}};
-    const verbs=["shell",tool];
-    assert.deepEqual(qwen4Tools([tool]),[]);
-    assert.equal(qwen4Tools(verbs).at(-1).function.name,tool);
-    const act=(calls,allowed=verbs,current=pending)=>qwen4ToolAction(send(...calls),allowed,false,null,null,current);
-    const a=parseAction(act([call])).action;
-    assert.equal(a.a,"shell");
-    assert.equal(a.c,sampleCommand(tool,args,pending));
-    assert.equal(act([call,call]),"");
-    assert.equal(act([call],[tool]),"");
-    assert.equal(act([call],["shell"]),"");
-    assert.equal(act([call],verbs,null),"");
-    assert.equal(act([call],verbs,pending===stage?reference:stage),"");
+test("preserve shell checks for a single valid call in the correct stage", () => {
+  const send = (...tool_calls) => ({ choices: [{ message: { tool_calls }, finish_reason: "tool_calls" }] });
+  for (const [pending, args] of [
+    [stage, spec],
+    [reference, {}],
+  ]) {
+    const tool = pending.name,
+      call = { function: { name: tool, arguments: JSON.stringify(args) } };
+    const verbs = ["shell", tool];
+    assert.deepEqual(qwen4Tools([tool]), []);
+    assert.equal(qwen4Tools(verbs).at(-1).function.name, tool);
+    const act = (calls, allowed = verbs, current = pending) =>
+      qwen4ToolAction(send(...calls), allowed, false, null, null, current);
+    const a = parseAction(act([call])).action;
+    assert.equal(a.a, "shell");
+    assert.equal(a.c, sampleCommand(tool, args, pending));
+    assert.equal(act([call, call]), "");
+    assert.equal(act([call], [tool]), "");
+    assert.equal(act([call], ["shell"]), "");
+    assert.equal(act([call], verbs, null), "");
+    assert.equal(act([call], verbs, pending === stage ? reference : stage), "");
   }
 });
 
-const skip=spawnSync("python3",["-V"]).status!==0||process.platform==="win32";
-function fixture(t){
-  const cwd=fs.mkdtempSync(path.join(os.tmpdir(),"sample-check-"));
-  t.after(()=>fs.rmSync(cwd,{recursive:true,force:true}));
-  const save=s=>fs.writeFileSync(path.join(cwd,"changes.py"),s);
-  const run=c=>spawnSync("/bin/sh",["-c",c],{cwd,encoding:"utf8",timeout:7000});
-  return {save,run,cwd};
+const skip = spawnSync("python3", ["-V"]).status !== 0 || process.platform === "win32";
+function fixture(t) {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "sample-check-"));
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+  const save = (s) => fs.writeFileSync(path.join(cwd, "changes.py"), s);
+  const run = (c) => spawnSync("/bin/sh", ["-c", c], { cwd, encoding: "utf8", timeout: 7000 });
+  return { save, run, cwd };
 }
-test("display the smallest changed input and permit a correction", {skip}, t=>{
-  const {run,save}=fixture(t);
+test("display the smallest changed input and permit a correction", { skip }, (t) => {
+  const { run, save } = fixture(t);
   save("def raises(rows): return sum(1 for a,b in rows if a<b)");
-  const old=run(snap);
-  assert.equal(old.status,0,old.stderr);
-  const stage=savedSample({...receipt,stdout:old.stdout},env);
-  const cmd=sampleCommand(compareCalls,{},stage);
+  const old = run(snap);
+  assert.equal(old.status, 0, old.stderr);
+  const stage = savedSample({ ...receipt, stdout: old.stdout }, env);
+  const cmd = sampleCommand(compareCalls, {}, stage);
   save("def raises(rows): return sum(a!=b for a,b in rows)");
-  const bad=run(cmd);
-  assert.notEqual(bad.status,0);
-  assert.match(bad.stderr,/First mismatch on \[\(6, 2\)\]. Original 0, edited 1/);
+  const bad = run(cmd);
+  assert.notEqual(bad.status, 0);
+  assert.match(bad.stderr, /First mismatch on \[\(6, 2\)\]. Original 0, edited 1/);
   save("def raises(rows): return sum(a<b for a,b in rows)");
-  const corrected=run(cmd);
-  assert.equal(corrected.status,0,corrected.stderr);
-  assert.match(corrected.stdout,/Matched \d+ sampled results. Skipped 0/);
+  const corrected = run(cmd);
+  assert.equal(corrected.status, 0, corrected.stderr);
+  assert.match(corrected.stdout, /Matched \d+ sampled results. Skipped 0/);
 });
 
-test("distinguish bool and int, preserve exceptions as skipped cases, and handle a trailing argument", {skip}, t=>{
-  const {run,save}=fixture(t);
-  const c=sampleCommand(recordCalls,{...spec,items:[4,9],extra:[5]},stage);
-  save("def raises(scores,t): return scores[0]>t");
-  const o=run(c);
-  assert.equal(o.status,0,o.stderr);
-  const cmd=sampleCommand(compareCalls,{},savedSample({...receipt,command:c,stdout:o.stdout},env));
-  assert.match(run(cmd).stdout,/Skipped 1/);
-  save("def raises(scores,t): return int(scores[0]>t)");
-  assert.match(run(cmd).stderr,/First mismatch/);
-  save("def raises(scores,t): raise LookupError()");
-  assert.match(run(cmd).stderr,/New exception/);
-  save("def raises(scores,t): scores.append(t);return True");
-  assert.match(run(cmd).stderr,/Input mutated/);
-  save("def raises(scores,t): return 'value'");
-  assert.match(run(cmd).stderr,/expected a small integer/);
-});
-test("reject early termination in the module and unexpected paths", {skip}, t=>{
-  const {cwd,run,save}=fixture(t);
+test(
+  "distinguish bool and int, preserve exceptions as skipped cases, and handle a trailing argument",
+  { skip },
+  (t) => {
+    const { run, save } = fixture(t);
+    const c = sampleCommand(recordCalls, { ...spec, items: [4, 9], extra: [5] }, stage);
+    save("def raises(scores,t): return scores[0]>t");
+    const o = run(c);
+    assert.equal(o.status, 0, o.stderr);
+    const cmd = sampleCommand(
+      compareCalls,
+      {},
+      savedSample({ ...receipt, command: c, stdout: o.stdout }, env),
+    );
+    assert.match(run(cmd).stdout, /Skipped 1/);
+    save("def raises(scores,t): return int(scores[0]>t)");
+    assert.match(run(cmd).stderr, /First mismatch/);
+    save("def raises(scores,t): raise LookupError()");
+    assert.match(run(cmd).stderr, /New exception/);
+    save("def raises(scores,t): scores.append(t);return True");
+    assert.match(run(cmd).stderr, /Input mutated/);
+    save("def raises(scores,t): return 'value'");
+    assert.match(run(cmd).stderr, /expected a small integer/);
+  },
+);
+test("reject early termination in the module and unexpected paths", { skip }, (t) => {
+  const { cwd, run, save } = fixture(t);
   save("raise SystemExit(0)");
-  assert.notEqual(run(snap).status,0);
-  fs.renameSync(path.join(cwd,"changes.py"),path.join(cwd,"real.py"));
-  fs.symlinkSync("real.py",path.join(cwd,"changes.py"));
-  assert.match(run(snap).stderr,/unsupported file/);
+  assert.notEqual(run(snap).status, 0);
+  fs.renameSync(path.join(cwd, "changes.py"), path.join(cwd, "real.py"));
+  fs.symlinkSync("real.py", path.join(cwd, "changes.py"));
+  assert.match(run(snap).stderr, /unsupported file/);
+});
+
+test("include zero, sign and equality boundaries even if all sample values are positive", { skip }, (t) => {
+  const { run, save } = fixture(t);
+  const probes = [
+    [[2, 3, 4], "sum(x >= 0 for x in data)", "sum(x > 0 for x in data)", "[0]"],
+    [[2, 3, 4], "min(data, default=0)", "max(0, min(data, default=0))", "[-1]"],
+    [
+      [
+        [2, 3],
+        [3, 9],
+      ],
+      "sum(x < y for x,y in data)",
+      "sum(x <= y for x,y in data)",
+      "[(2, 2)]",
+    ],
+  ];
+  for (const [items, original, mutated, witness] of probes) {
+    const record = sampleCommand(recordCalls, { ...spec, items }, stage);
+    save("def raises(data): return " + original);
+    const before = run(record);
+    assert.equal(before.status, 0, before.stderr);
+    const reference = savedSample({ ...receipt, command: record, stdout: before.stdout }, env);
+    const compare = sampleCommand(compareCalls, {}, reference);
+    const passed = run(compare);
+    assert.equal(passed.status, 0, passed.stderr);
+    save("def raises(data): return " + mutated);
+    const after = run(compare);
+    assert.notEqual(after.status, 0);
+    assert.ok(after.stderr.includes("First mismatch on " + witness), after.stderr);
+  }
+});
+
+test("a replacement with Python's equal-but-different bool type is an input mutation", { skip }, (t) => {
+  const { run, save } = fixture(t);
+  save("def raises(data):\n    if data: data[0] = True\n    return len(data)\n");
+  const response = run(sampleCommand(recordCalls, { ...spec, items: [1] }, stage));
+  assert.notEqual(response.status, 0);
+  assert.match(response.stderr, /Input mutated/);
+});
+
+test("avoid sample imports and runs when the user restricts the check", () => {
+  for (const note of [
+    "Skip execution.",
+    "Don't import the module.",
+    "No importing modules.",
+    "Never run Python here.",
+    "Only review this, without executing it.",
+    "No Python processes.",
+    "Do not benchmark it.",
+  ]) {
+    assert.equal(sampleStage(request + " " + note, [], env), null, note);
+  }
 });

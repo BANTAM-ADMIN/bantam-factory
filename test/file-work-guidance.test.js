@@ -1,6 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { exampleReplyStyle, fileWorkGuidance } from "../src/logic/file-work-guidance.js";
+import { exampleReplyStyle, fileWorkGuidance, focusedCheckHint } from "../src/logic/file-work-guidance.js";
+
+test("small reference inputs apply to assertions as well as timing", () => {
+  const task = "Optimize prices.py and preserve its behavior. Verify with Python.";
+  assert.match(fileWorkGuidance(task), /both assertions and timing/);
+  assert.match(focusedCheckHint(task, "prices.py"), /even equality assertions/);
+  assert.doesNotMatch(focusedCheckHint(task, "prices.json"), /slow original/);
+  assert.equal(focusedCheckHint(task + " Run pytest.", "prices.py"), "");
+  assert.equal(focusedCheckHint(task + " No shell commands.", "prices.py"), "");
+});
 
 test("only suggest counts for simple repairs without additional instructions", () => {
   const batch = "Correct the files to satisfy their docstring examples.";

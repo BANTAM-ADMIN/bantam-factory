@@ -165,6 +165,7 @@ Me:   {"a":"done","summary":"Fixed auth bug. Tests pass."}
 
 See [Making and checking several edits](docs/VERIFIED-EDITS.md) for batch repairs,
 Python examples, saved outputs and when a full test run is still required.
+For Python optimizations, see [comparing the original and edited functions](docs/VERIFIED-EDITS.md#keep-the-same-behavior-while-speeding-up-python).
 
 | Action | Description |
 |---|---|

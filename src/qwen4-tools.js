@@ -114,7 +114,7 @@ function nativeObservations({ message, examplesOffered }, action, content, allow
   const calls = message.tool_calls;
   if (calls.length === 1) {
     // The runner's source is part of the persisted shell record. Only elide
-    // that exact echo in the model view for our no-argument native checker.
+    // that exact echo in the model view for the built-in Python checkers.
     // Preserve the cwd, status, skipped cases, output and any failure detail.
     const name = calls[0].function?.name;
     if (['check_python_examples', recordCalls, compareCalls].includes(name) && action.a === 'shell' && action.c) {

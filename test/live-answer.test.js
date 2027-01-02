@@ -112,7 +112,9 @@ test("the terminal repaints the draft without committing it or changing buffered
     paint: (_, s) => s, web: false, now: () => clock });
   draft.show("**");
   assert.equal(seen.length, 0);
+  assert.equal(draft.firstDraftAt, null);
   draft.show("**Hello");
+  assert.equal(draft.firstDraftAt, 0);
   draft.show("**Hello!");
   assert.deepEqual(seen, ["  Hello\nbusy "]);
   clock = 55;
@@ -121,6 +123,7 @@ test("the terminal repaints the draft without committing it or changing buffered
   draft.clear();
   assert.equal(seen.at(-1), "busy ");
   assert.equal(rl.line, "keep this");
+  assert.equal(draft.firstDraftAt, 0);
 });
 
 test("transient redraws do not clutter the saved activity", () => {

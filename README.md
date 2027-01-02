@@ -44,6 +44,8 @@ message. The final result and checks replace the draft. Tool arguments
 stay out of the draft. A server that returns one JSON reply shows it at
 completion. Use `/stream off` or `/stream on` to change the saved preference.
 `BANTAM_STREAM=0` or `1` overrides that preference at startup.
+Use `:usage on` in the terminal or open **Activity** in the browser to
+[compare the first draft with the complete reply](docs/CHAT-TIMING.md).
 
 The browser command binds to `127.0.0.1` on port 4173 and requires Python 3
 with a Unix PTY. Use `--port` to change the port and `--workspace` to select a

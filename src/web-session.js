@@ -249,6 +249,12 @@ export function createWebSession({
       (status === "stopped" ? "The session ended." : "Done.");
     current.message.status = answer?.status || status;
     if (answer?.metrics) current.message.metrics = answer.metrics;
+    if (Number.isFinite(current.firstDraftMs)) {
+      current.message.timing = {
+        firstDraftMs: current.firstDraftMs,
+        replyMs: Math.round(performance.now() - current.submittedAt),
+      };
+    }
     if (answer?.memory) current.message.memory = answer.memory;
     current.message.activity = cleanWebOutput(
       current.output,
@@ -342,6 +348,7 @@ export function createWebSession({
           workspace,
           output: "",
           draftLength: 0,
+          submittedAt: performance.now(),
           generation,
         };
       }
@@ -487,6 +494,10 @@ export function createWebSession({
             if (typeof delta !== "string" || (offset !== 0 && offset !== exchange.draftLength)) continue;
             if (!Number.isSafeInteger(offset) || offset < 0 || offset + delta.length > 256000) continue;
             exchange.draftLength = offset + delta.length;
+            // Record only the first non-empty draft arriving from the CLI.
+            // This is host latency. The browser still has to paint the text.
+            if (exchange.firstDraftMs == null && /\S/.test(delta))
+              exchange.firstDraftMs = Math.round(performance.now() - exchange.submittedAt);
             publish({ type: "answer_delta", messageId: exchange.message.id, offset, delta });
           }
           if (pending.length > 65536) pending = "";

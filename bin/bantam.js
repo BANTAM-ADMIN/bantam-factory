@@ -1720,9 +1720,10 @@ model.onUsage = ({ entry, totals }) => {
   // was the operator's impression — a 140 tok/s answer can read as "slow" when
   // nothing on screen numbers it.
   const tps = model.observedTokensPerSecond;
-  const ttft = model.observedPrefillMs;
+  const promptMs = model.observedPrefillMs;
   const t = model.lastTimings;
-  const totalMs = Number.isFinite(ttft) && Number.isFinite(t?.predicted_ms) ? ttft + t.predicted_ms : null;
+  const totalMs = Number.isFinite(promptMs) && Number.isFinite(t?.predicted_ms) ? promptMs + t.predicted_ms : null;
+  const inputLabel = t?.measured === "client-stream" ? "to first token" : "prompt processing";
   // A short action is 10-20 tokens, so its tok/s is dominated by fixed
   // per-request cost (admission + prefill + first decode step). Show the total
   // time beside the rate, or a healthy 0.5s turn reads as a broken 20 tok/s.
@@ -1730,7 +1731,7 @@ model.onUsage = ({ entry, totals }) => {
     ? ""
     : ` · ${tps.toFixed(tps >= 100 ? 0 : 1)} tok/s`
       + (totalMs === null ? "" : ` · ${(totalMs / 1000).toFixed(2)}s total`)
-      + (ttft === null ? "" : ` (${(ttft / 1000).toFixed(2)}s to first token)`)
+      + (promptMs === null ? "" : ` (${(promptMs / 1000).toFixed(2)}s ${inputLabel})`)
       + (t?.measured === "client-total" ? " [end-to-end]" : "");
   process.stderr.write(`  usage  ${formatUsage(entry)}${speed}\n`);
   process.stderr.write(`         ${formatUsage(totals, { cumulative: true })}\n`);
@@ -5950,6 +5951,7 @@ async function repl() {
     if (tty) rl.setPrompt(runningPrompt());
     activeRunController = new AbortController();
     let usageBeforeRun = null;
+    let firstDraftMs = null;
     let workerCalls = 0;
     let requestMode = null;
     const t0 = Date.now();
@@ -6311,6 +6313,8 @@ async function repl() {
         activeSwarmProfile = null;
         evidence?.note({ type: "swarm_profile", ...lastSwarmProfile });
       }
+      if (draft?.firstDraftAt != null && draft.firstDraftAt >= t0)
+        firstDraftMs = draft.firstDraftAt - t0;
       draft?.clear(false);
       draft = null;
       evidence?.finalize(res, err);
@@ -6426,7 +6430,9 @@ async function repl() {
     const sessionNote = sessionStats && (sessionStats.delta + sessionStats.full + sessionStats.rebases)
       ? `, sessions ${sessionStats.delta} delta/${sessionStats.full + sessionStats.rebases} full${sessionStats.rebases ? ` (${sessionStats.rebases} rebase)` : ""}${sessionStats.lost ? ` (${sessionStats.lost} lost)` : ""}`
       : "";
-    const meta = res ? paint("2", `(${count(res.metrics.turns, "turn")}${modelCalls}, ${secs}s${reuse ? `, ${reuse}` : ""}${modeNote}${sessionNote})`) : "";
+    const draftTime = usageDisplayEnabled && firstDraftMs !== null
+      ? `, first draft ${(firstDraftMs / 1000).toFixed(2)}s` : "";
+    const meta = res ? paint("2", `(${count(res.metrics.turns, "turn")}${modelCalls}, ${secs}s${draftTime}${reuse ? `, ${reuse}` : ""}${modeNote}${sessionNote})`) : "";
     const verdict = res ? classifyInteractiveResult(res) : null;
     if (animateAfterReply && verdict && (verdict.kind === "success" || verdict.kind === "response")) await roosterCrow();
     if (err) {

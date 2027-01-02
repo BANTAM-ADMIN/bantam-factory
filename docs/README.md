@@ -5,6 +5,7 @@
 | You want to… | Start here |
 | --- | --- |
 | Give BANTAM FACTORY its first job | [Getting started](GETTING-STARTED.md) |
+| Measure time to first draft and the full reply | [Chat timing](CHAT-TIMING.md) |
 | Reuse a prompt in the terminal and browser | [Saved workflows](SAVED-WORKFLOWS.md) |
 | Check a batch of edits or a saved report | [Verified edits](VERIFIED-EDITS.md) |
 | Put Astra inside the factory with your Codex account | [Use Astra](GETTING-STARTED.md#use-astra-with-your-codex-account) |

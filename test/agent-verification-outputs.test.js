@@ -131,3 +131,24 @@ test('output declarations are bounded relative directories with segment boundari
     assert.equal(isDeclaredVerificationOutput('test/reports/' + file, ['test/reports']), false, file);
   }
 });
+
+test('running an export reports data writes without claiming the source changed', async t => {
+  const workspace = fixture(t);
+  fs.writeFileSync(path.join(workspace, 'export.cjs'), "require('node:fs').writeFileSync('rows.csv', 'id,name');");
+  const { result } = await run(workspace, [shell('node export.cjs')], {
+    task: 'Run node export.cjs to create rows.csv.', verificationOutputDirs: [],
+  });
+  const turn = result.turns[0];
+  assert.equal(turn.verificationEvidence.status, 'unverified');
+  assert.match(turn.observation, /\[fs\][^\n]+rows\.csv/);
+  assert.match(turn.observation, /\[verification-scope\].+saved/i);
+  assert.doesNotMatch(turn.observation, /changed source files|its test output/);
+});
+
+test('a verifier writing code still requires an independent run', async t => {
+  const workspace = fixture(t);
+  const { result } = await run(workspace, [shell('node test/check.cjs mutate src/value.js')]);
+  const turn = result.turns[0];
+  assert.equal(turn.verificationEvidence.status, 'unverified');
+  assert.match(turn.observation, /\[verification-scope\].+source files.+separately/i);
+});

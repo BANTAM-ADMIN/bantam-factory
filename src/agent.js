@@ -5167,7 +5167,11 @@ async function runAgentCore({
       result.observation += `\n[verification uncertainty] ${result.verificationEvidence.uncertainty}. This is not a passing check. Run the executable check directly, without output filters or shell control that can mask its exit status.`;
     }
     if (shellChangedWorkspace && result.verificationEvidence) {
-      result.observation += "\n[verification-scope] This command also changed source files, so its test output is not proof of the final file state. Run the verifier separately, without source writes, to obtain current evidence.";
+      // Workspace invalidation includes data exports. Only label a code
+      // change when the shell delta actually contains source files.
+      result.observation += result.sourceEditedByShell
+        ? "\n[verification-scope] This command changed source files. Verify the saved version separately with a read-only check."
+        : "\n[verification-scope] This command changed the workspace. Check the saved results separately.";
     }
     const shellReceipt = shellExecutionReceipt(result.shellExecution, {
       generation: workspaceEditGeneration,

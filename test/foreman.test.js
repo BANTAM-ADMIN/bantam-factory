@@ -42,8 +42,12 @@ test('worker final reports are bounded, labeled and never substitute for failed 
   assert.match(m.prompts[1],/"verification":\{"pass":false/);
 });
 test('diagnostic reproduction paths do not become binding worker deliverables', () => {
+  const review = "Review: Object.create(Array.prototype); process.argv[1]='/tmp/example-importer.js'; await import(realModuleURL) wrongly runs the CLI.";
+  // Method names no longer look like write instructions. Use an actual
+  // reproduction instruction to keep the flat-context negative control.
+  assert.deepEqual(requiredOutputPaths(review), []);
   const j = { ...job('repair'), task: 'Write test/boundary.test.js with regression assertions.',
-    context: "Review: Object.create(Array.prototype); process.argv[1]='/tmp/example-importer.js'; await import(realModuleURL) wrongly runs the CLI." };
+    context: review + "\nTo reproduce, write /tmp/example-importer.js and run it." };
   const contract = foremanWorkerTask('Implement a synchronous API.', j);
   const evidence = foremanWorkerContext(j, []);
   assert.ok(requiredOutputPaths(contract + '\n' + evidence).includes('/tmp/example-importer.js'), 'reproduces flat-context false requirement');

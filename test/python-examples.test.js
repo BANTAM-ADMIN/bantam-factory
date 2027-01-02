@@ -73,7 +73,7 @@ test("literal examples compare real return values without evaluating docstring c
   const pass = run();
   assert.equal(pass.status, 0, pass.stderr);
   assert.match(pass.stdout, /Checked 4 literal examples in 2 edited modules. Skipped 1/);
-  assert.doesNotMatch(pass.stdout, /parameterized check passed/);
+  assert.doesNotMatch(pass.stdout, /parameterized check passed|Suggested summary/);
   assert.ok(!fs.existsSync(path.join(cwd, "sentinel")));
   write("b.py", 'def present(x):\n    """present({}) is False"""\n    return 0\n');
   assert.match(run().stderr, /AssertionError: b.py present/);
@@ -97,11 +97,13 @@ test("the batch result describes only completed examples and detects early exits
   assert.equal(pass.status, 0, pass.stderr);
   assert.match(pass.stdout, /Checked 2 literal examples in 2 edited modules\. Skipped 0/);
   assert.match(pass.stdout, /parameterized check passed for these examples.*other required tests/);
+  assert.match(pass.stdout, /Suggested summary.*2 documented examples passed across 2 edited modules/);
+  assert.match(pass.stdout, /requested details/);
   for (const broken of [code + "raise SystemExit(0)\n", code.replace("return x + 1", "raise SystemExit(0)")]) {
     fs.writeFileSync(target, broken);
     const fail = run();
     assert.notEqual(fail.status, 0);
     assert.match(fail.stderr, /example run exited early in b\.py/);
-    assert.doesNotMatch(fail.stdout, /parameterized check passed/);
+    assert.doesNotMatch(fail.stdout, /parameterized check passed|Suggested summary/);
   }
 });

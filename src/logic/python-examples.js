@@ -88,7 +88,9 @@ for rel in paths:
         raise ValueError("example run exited early in " + rel) from err
 print(f"Checked {total} literal examples in {len(paths)} edited modules. Skipped {skipped} unsupported calls.")
 if not skipped:
-    print("The parameterized check passed for these examples. Run any other required tests, then summarize briefly. Avoid duplicating the same cases in another script.")`;
+    print("The parameterized check passed for these examples. Run any other required tests, then summarize briefly. Avoid duplicating the same cases in another script.")
+    if len(paths) > 1:
+        print(f'Suggested summary when complete: "{total} documented examples passed across {len(paths)} edited modules." Include other test results, exceptions and requested details. Avoid estimating groups or listing individual edits unless requested.')`;
 
 export function pythonExampleCommand(paths) {
   if (!Array.isArray(paths) || !paths.length || paths.length > 64 || !paths.every(eligiblePath)) return null;

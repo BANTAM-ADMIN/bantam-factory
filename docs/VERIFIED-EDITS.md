@@ -33,6 +33,17 @@ for workspace access, file size and visible lines. To follow up on a large
 file, request only the next unread range. Use `inspect` when the next step
 combines different kinds of lookups.
 
+For a mixed batch, Bantam budgets space for small results first and gives
+the remaining space to longer ones. Results still appear in request order.
+If a file is cut short, follow the next unread line shown in its preview.
+A request for a single line too long to fit may show a partial preview.
+That preview does not count as a complete line.
+
+A final newline ends the last row. For example, `one\ntwo\n` has two rows
+and `one\ntwo\n\n` has a third, empty row. An empty file has zero rows.
+Restoring older checkpoints preserves the real lines read from unchanged
+files and drops the extra row older versions could display at the end.
+
 A simple model request such as `head -n 8 src/cart.py` or `cat README.md`
 can use the same file reader. The result is a numbered preview. There is
 no shell exit status and the preview cannot count as a test. This shortcut

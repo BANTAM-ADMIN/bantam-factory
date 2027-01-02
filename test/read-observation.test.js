@@ -200,3 +200,54 @@ test('owned source rereads earn fresh credit only after the bytes change', async
   assert.equal(events.filter(e => e.type === 'source_read_progress').length, 2);
   assert.match(fs.readFileSync(path.join(dir, 'app.js'), 'utf8'), /value = 2/);
 });
+
+test('read_file counts records and identifies the final newline, including genuine blank rows', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bantam-text-rows-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const exec = new Executor(dir);
+  const view = (text, opts = {}) => {
+    fs.writeFileSync(path.join(dir, 'report.txt'), text);
+    return exec.readFile({ p: 'report.txt', ...opts });
+  };
+  assert.match(view('a\nb\nc\n'), /3 lines, showing 1-3\):\n1\ta\n2\tb\n3\tc\n— end of file \(3 lines\); ends with a newline/);
+  assert.match(view('a\nb\nc'), /3 lines, showing 1-3.*\n[\s\S]*no final newline/);
+  assert.match(view('a\n\n'), /2 lines, showing 1-2\):\n1\ta\n2\t\n— end/);
+  assert.match(view('\n'), /1 lines, showing 1-1\):\n1\t\n— end/);
+  assert.match(view('one\r\n\r\n'), /2 lines, showing 1-2\):\n1\tone\r\n2\t\r\n— end/);
+  assert.match(view(''), /empty \(0 bytes, 0 lines\)/);
+  assert.match(view('a\nb\n', {start:3}), /out of range/);
+  assert.match(view('a\nb\n', {start:1, limit:1}), /1 more lines; continue with "start":2/);
+  assert.doesNotMatch(view('a\nb\n', {start:1, limit:1}), /end of file/);
+  assert.match(view('a\nb\n', {start:2}), /2 lines, showing 2-2\):\n2\tb\n— end/);
+});
+
+test('short last reads donate unused space to a large first read without changing order', t => {
+  const {dir, exec, lines} = fixture(t);
+  fs.writeFileSync(path.join(dir, 'tiny.txt'), 'one line\n');
+  fs.writeFileSync(path.join(dir, 'small.txt'), 'line 1\nline 2\n');
+  const large = {a:'read_file', p:'DESIGN.md', start:1, limit:100};
+  const tiny = {a:'read_file', p:'tiny.txt'};
+  const small = {a:'read_file', p:'small.txt'};
+  const ends = [];
+  for (const ops of [[large, tiny, small], [tiny, large, small], [tiny, small, large]]) {
+    const batch = exec.inspect({ops});
+    assert.ok(batch.length <= 4000);
+    assert.ok(batch.isWellFormed());
+    assert.deepEqual([...batch.matchAll(/^# \d+ (\{.*\})$/gm)].map(m => JSON.parse(m[1])),ops);
+    const receipt = verifyReceipt(large, batch, lines);
+    assert.ok(receipt.end >= 10, receipt.end);
+    ends.push(receipt.end);
+    assert.match(batch, /tiny\.txt \(1 lines, showing 1-1\):\n1\tone line/);
+    assert.match(batch, /small\.txt \(2 lines, showing 1-2\):\n1\tline 1\n2\tline 2/);
+    assert.match(batch, /\[clipped ops: #[123] read_file DESIGN\.md —/);
+    const clipped = clipReadObservation(batch, 2500);
+    assert.ok(clipped.length <= 2500);
+    assert.ok(verifyReceipt(large, clipped, lines).end < receipt.end);
+    for (const cap of [1, 8, 10, 20, 100, 400, 700, 1900, 3750]) {
+      const result = clipReadObservation(batch, cap);
+      assert.ok(result.length <= cap);
+      assert.ok(result.isWellFormed());
+    }
+  }
+  assert.equal(new Set(ends).size, 1);
+});

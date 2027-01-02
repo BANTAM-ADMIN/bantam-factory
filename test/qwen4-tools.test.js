@@ -430,3 +430,44 @@ test('an interrupted Python check can use the existing checker without assuming 
     assert.doesNotMatch(view({allowed:names.filter(x=>x!==mask)}),hint);
   assert.doesNotMatch(view({offered:false}),hint);
 });
+
+test('a clipped example runner can drop its own echo only when the entire clip can be reproduced', async () => {
+  const {clipText} = await import('../src/clip.js');
+  const client = new ModelClient({profile:'qwen4-native', endpoint:'http://127.0.0.1:8080',apiUrl:null});
+  const history = new Map();
+  const options = {qwen4Native:{verbs:[...verbs,'check_python_examples'],thinkMode:'off',history}};
+  const first = prompt.slice(0,prompt.indexOf('<think></think>'))+'<think>';
+  const id = 'checker-receipt';
+  const command='python3 -I -B -c '+ 'x'.repeat(4010)+' unit.py';
+  const action=JSON.stringify({a:'shell',c:command});
+  const message={role:'assistant',tool_calls:[{id,type:'function',function:{name:'check_python_examples',arguments:'{}'}}]};
+  history.set(client.buildRequest(first,options).qwen4Prefix,{action,message});
+  function view(body){
+    const next=prompt.replace('{"a":"read_file","p":"x"}',()=>action).replace('x contains data',()=>body);
+    const response=JSON.parse(client.buildRequest(next,options).body).messages.find(m=>m.role==='tool');
+    assert.equal(response.tool_call_id,id);
+    return response.content;
+  }
+  const status='cwd: /project\nsandbox: docker:python\nexit 1\nAssertionError: input must be positive\n';
+  const clipped=clipText('$ '+command+'\n'+status);
+  assert.match(clipped,/chars clipped/);
+  assert.ok(view(clipped).includes('$ check_python_examples\n'+status));
+  assert.ok(!view(clipped).includes('chars clipped'));
+  const success='cwd: /project\nexit 0\nChecked 4 literal examples in 2 edited modules. Skipped 1 unsupported calls.\n';
+  assert.ok(view(clipText('$ '+command+'\n'+success)).includes('$ check_python_examples\n'+success));
+  for (const n of [0, 650, 998, 999, 1000, 1001, 4000]) {
+    const note = n ? '⚠️ failure\n'.padEnd(n, 'x') : '';
+    const raw = clipText('$ ' + command + '\n' + note);
+    const expected = n <= 1000 ? '$ check_python_examples\n' + note : raw;
+    assert.ok(view(raw).includes(expected), 'retained result size ' + n);
+  }
+  for(const body of [
+    clipped.replace('python3','python2'),clipped.replace('unit.py','none.py'),
+    clipped.replace(/(\d+) chars clipped/,(_,n)=>(Number(n)+1)+' chars clipped'),
+    clipped.replace('input must be positive','mismatch'),
+    clipText('$ '+command+'\n'+status+'unexpected output'.repeat(90)),
+    clipText('$ '+command+'\n'+status, 2700),
+  ]) assert.ok(view(body).includes(body));
+  message.tool_calls[0].function.name='shell';
+  assert.ok(view(clipped).includes(clipped));
+});

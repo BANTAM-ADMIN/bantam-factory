@@ -4,6 +4,7 @@ import { examplesTool, pythonExampleCommand } from './logic/python-examples.js';
 import { createHash } from 'node:crypto';
 import { actionDefinition, actionDefinitionsInGroup, INSPECT_MAX_OPS } from './action-protocol.js';
 import { decomposeRenderedPrompt } from './chat-transport.js';
+import { clipText } from './clip.js';
 
 function fieldName(key, verb) {
   if (key === 'p') return 'path';
@@ -62,6 +63,29 @@ function translateFields(fields, source, verb, toNative) {
   return translated;
 }
 
+// The rendered observation may have lost the middle of a long generated
+// command. Only shorten it if the entire result is still present in the tail,
+// and clipping the exact recorded command and that result reproduces it.
+// This never changes the shell log or interprets the command's outcome.
+function checkerObservation(content, command) {
+  const open = '<observation>\n';
+  const prefix = '$ ' + command + '\n';
+  const label = open + '$ check_python_examples\n';
+  if (content.startsWith(open + prefix)) return label + content.slice(open.length + prefix.length);
+  if (!content.startsWith(open)) return content;
+  const end = content.lastIndexOf('\n</observation>');
+  if (end < open.length) return content;
+  const body = content.slice(open.length, end);
+  const mark = /\n\.\.\. \[(\d+) chars clipped\] \.\.\.\n/.exec(body);
+  if (!mark || mark.index >= prefix.length) return content;
+  const tail = body.slice(mark.index + mark[0].length);
+  const remainingEcho = prefix.length - mark.index - Number(mark[1]);
+  if (remainingEcho < 0 || remainingEcho > tail.length) return content;
+  const result = tail.slice(remainingEcho);
+  if (clipText(prefix + result) !== body) return content;
+  return label + result + content.slice(end);
+}
+
 // The executor labels each read in an inspect batch. Reattach only uniquely
 // identified sections. A clipped or ambiguous batch keeps its aggregate receipt.
 function nativeObservations({ message, examplesOffered }, action, content, allowed) {
@@ -71,10 +95,7 @@ function nativeObservations({ message, examplesOffered }, action, content, allow
     // that exact echo in the model view for our no-argument native checker.
     // Preserve the cwd, status, skipped cases, output and any failure detail.
     if (calls[0].function?.name === 'check_python_examples' && action.a === 'shell' && action.c) {
-      const prefix = '<observation>\n$ ' + action.c + '\n';
-      if (content.startsWith(prefix)) {
-        content = '<observation>\n$ check_python_examples\n' + content.slice(prefix.length);
-      }
+      content = checkerObservation(content, action.c);
     }
     // Remember capability at the time of this call, never infer it from
     // project text or from a different turn's tool list. A single menu can

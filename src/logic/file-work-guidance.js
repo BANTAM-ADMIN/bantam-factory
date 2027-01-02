@@ -46,6 +46,17 @@ export function fileWorkGuidance(task) {
     return "Locate the requested settings in the documentation before editing. When permitted, search that directory for a shared phrase or key names together. "
       + "Read surrounding lines where needed, reconcile versions and confirm a source for every value. Honor any required full reads. Check the result against the requested revision.";
   }
+  // An expensive reference is useful for small comparisons. Avoid spending
+  // minutes on a quadratic stress test just to show that it is slow.
+  if (task.length <= 12000 && /\bpython\b|\.py\b/i.test(text)
+      && /\b(?:optimi[sz]e|speed up|make (?:[\w.-]+ ){0,3}faster|reduce (?:runtime|latency))\b/i.test(text)
+      && /\b(?:identical|unchanged|preserv\w*|equivalent|same|without changing)\b/i.test(text)
+      && /\b(?:outputs?|behaviou?r|results?|return values?|semantics)\b/i.test(text)
+      && !/\b(?:do not|don't|never|skip|no|without|avoid)\s+(?:\w+\s+){0,3}(?:optimi[sz]\w*|profil\w*|execut\w*|runn?\w*|benchmar\w*|test\w*|shell|checks?)\b/i.test(text)) {
+    return "Keep the original input domain. If introducing hashing, handle previously accepted unhashable values too. "
+      + "When testing, compare against the original on small varied cases. Unless requested, stress only the optimized code. "
+      + "Report timings only for the same workload.";
+  }
   if (!/\b(?:run|execute|write|save|create|generate|produce|export|output)\b/i.test(text)) return "";
   const stages = text.match(/^\s*\d+[.)]\s+\S+/gm);
   if (stages?.length >= 2 && /\b(?:workflow|pipeline|in order|in sequence|step[- ]by[- ]step)\b/i.test(text)) {

@@ -81,3 +81,25 @@ test("source and revision guidance requires a concrete settings task", () => {
     "Update settings in the manual.",
   ]) assert.equal(fileWorkGuidance(request), "");
 });
+
+test("budget reference checks without narrowing the original input domain", () => {
+  const req = "Speed up invoice.py while preserving output.";
+  for (const t of [
+    req, "In Python optimise the parser without changing behaviour.",
+    "Make a.py faster. Keep results unchanged.", "Reduce latency in test.py with identical semantics.",
+  ]) {
+    const advice = fileWorkGuidance(t);
+    assert.match(advice, /small varied cases/);
+    assert.match(advice, /unhashable/);
+    assert.match(advice, /Unless requested/);
+    assert.match(advice, /same workload/);
+  }
+  for (const t of [
+    "Optimize query.go and preserve behavior.", "Optimize invoice.py for size.",
+    "Audit invoice.py and preserve results.", "In Python speed up deployment.",
+    "Do not optimize a.py. Describe the same return values.",
+    "Skip tests. " + req, "No execution. " + req, req + " Do not run the code.",
+    "Avoid benchmarking. " + req, "x".repeat(11999) + " " + req,
+  ]) assert.equal(fileWorkGuidance(t), "", t);
+});
+

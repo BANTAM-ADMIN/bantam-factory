@@ -77,12 +77,40 @@ function valid(spec) {
     (ints(rows, 4) || [...rows].every((r) => ints(r, 4) && r.length > 0 && r.length === rows[0].length))
   );
 }
+// Build a bounded set once. The same ordering supplies the Python runner,
+// validates the receipt size and labels examples in the model observation.
+function casesFor({ items }) {
+  const cases = new Map();
+  function add(xs) {
+    if (cases.size < 24) cases.set(JSON.stringify(xs), xs);
+  }
+  add([]);
+  for (const x of items) {
+    add([x]);
+    if (Array.isArray(x)) add([[...x].reverse()]);
+  }
+  if (Array.isArray(items[0])) {
+    add([items[0].map(() => items[0][0])]);
+    add([items[0].map(() => 0)]);
+  } else {
+    add([0]);
+    add([-1]);
+  }
+  add(items);
+  add([...items].reverse());
+  for (const x of items) {
+    add([x, x]);
+    if (Array.isArray(x)) add([x, [...x].reverse()]);
+  }
+  for (const x of items) for (const y of items) add([x, y]);
+  return [...cases.values()].sort((a, b) => a.length - b.length);
+}
 const answer = (x) => typeof x === "boolean" || (Number.isSafeInteger(x) && !Object.is(x, -0));
 function answers(v, spec) {
   return (
     Array.isArray(v) &&
     v.length > 0 &&
-    v.length <= 24 + Math.min(2, spec.items.length) &&
+    v.length === casesFor(spec).length + Math.min(2, spec.items.length) &&
     v.some((x) => x !== null) &&
     [...v].every((x) => x === null || answer(x))
   );
@@ -154,7 +182,7 @@ def profile(fn, row, extra, unchanged, baseline):
 
 def run():
     spec = json.loads(sys.argv[1])
-    reference = json.loads(sys.argv[2])
+    reference = json.loads(sys.argv[3])
     expected, baseline = reference if reference else (None, None)
     file = pathlib.Path.cwd() / spec["file"]
     if file.is_symlink() or not file.is_file() or file.stat().st_size > 262144:
@@ -165,36 +193,11 @@ def run():
     if getattr(mod, "__file__", None) != str(file):
         raise ValueError("wrong module")
     fn = getattr(mod, spec["function"])
-    row = [tuple(x) if type(x) is list else x for x in spec["items"]]
-    cases = []
+    def convert(items):
+        return [tuple(x) if type(x) is list else x for x in items]
 
-    def add(a):
-        if a not in cases and len(cases) < 24:
-            cases.append(a)
-
-    add([])
-    for x in row:
-        add([x])
-        if type(x) is tuple:
-            add([x[::-1]])
-    if type(row[0]) is tuple:
-        add([(row[0][0],) * len(row[0])])
-        add([(0,) * len(row[0])])
-    else:
-        add([0])
-        add([-1])
-    add(row)
-    add(row[::-1])
-    for x in row:
-        add([x, x])
-        if type(x) is tuple:
-            add([x, x[::-1]])
-    for x in row:
-        for y in row:
-            add([x, y])
-    cases.sort(key=len)
-    # An iterable that is exhausted by a first pass can behave differently
-    # from the same values in a list. Keep all the original list samples.
+    row = convert(spec["items"])
+    cases = [convert(items) for items in json.loads(sys.argv[2])]
     lists = len(cases)
     if len(row) > 1:
         cases.append(row[:1])
@@ -212,6 +215,7 @@ def run():
     if expected and len(cases) != len(expected):
         raise ValueError("sample count changed")
     out = []
+    changes = {}
     for i, items in enumerate(cases):
         if expected and expected[i] is None:
             out.append(None)
@@ -230,10 +234,11 @@ def run():
         if type(v) not in (int, bool) or abs(v) > 9007199254740991:
             raise TypeError("expected a small integer or boolean")
         if expected and (type(expected[i]) is not type(v) or expected[i] != v):
-            raise AssertionError(
-                f"First mismatch on {label}. Original {expected[i]!r}, edited {v!r}."
-            )
+            kind = "list" if i < lists else "iterator"
+            changes.setdefault(kind, f"{label}. Original {expected[i]!r}, edited {v!r}.")
         out.append(v)
+    if changes:
+        raise AssertionError("First mismatch on " + "\nAlso mismatched on ".join(changes.values()))
     n = len(out) - out.count(None)
     if not n:
         raise ValueError("no accepted calls")
@@ -270,7 +275,9 @@ function command(spec, expected = null, baseline) {
   // Numeric inputs and simple identifiers only. Never accept shell fragments.
   const results = JSON.stringify(expected === null ? null : [expected, baseline]);
   if (!/^[0-9A-Za-z_.,:{}"\[\]-]+$/.test(data) || !/^[0-9a-z,\[\]-]+$/.test(results)) return null;
-  return prefix + data + "' '" + results + "'";
+  const cases = JSON.stringify(casesFor(spec));
+  if (!/^[0-9,\[\]-]+$/.test(cases)) return null;
+  return prefix + data + "' '" + cases + "' '" + results + "'";
 }
 export function sampleCommand(name, args, stage) {
   if (!stage || stage.name !== name || !args || typeof args !== "object" || Array.isArray(args)) return null;
@@ -284,8 +291,8 @@ export function compactSampleEcho(c, text) {
   if (typeof c !== "string" || !c.startsWith(prefix) || !text.startsWith("$ " + c + "\n")) return text;
   try {
     const fields = c.slice(prefix.length, -1).split("' '");
-    if (fields.length !== 2) return text;
-    const spec = JSON.parse(fields[0]), values = JSON.parse(fields[1]);
+    if (fields.length !== 3) return text;
+    const spec = JSON.parse(fields[0]), values = JSON.parse(fields[2]);
     const [expected, baseline] = values ?? [null];
     if (command(spec, expected, baseline) !== c) return text;
     return "$ " + (values === null ? recordCalls : compareCalls) + text.slice(c.length + 2);
@@ -294,22 +301,44 @@ export function compactSampleEcho(c, text) {
   }
 }
 
-// Give the agent a concrete observation before it rewrites the function.
-// The first two list cases are [] and [first]. Iterator cases are appended.
+// Report only observed answers. A list and an iterator over the same
+// values can produce distinct results if a function makes multiple passes.
 export function sampleHint({ spec, expected, baseline }) {
+  const cases = casesFor(spec), x = spec.items[0];
+  const value = (v) => typeof v === "boolean" ? v ? "True" : "False" : String(v);
+  const item = (v) => Array.isArray(v) ? "(" + v.join(",") + (v.length === 1 ? "," : "") + ")" : value(v);
+  const list = (xs) => "[" + xs.map(item).join(",") + "]";
+  const samples = new Map(cases.map((xs, i) => [list(xs), expected[i]]));
+  const calls = new Set();
+  function show(xs) {
+    const key = list(xs);
+    if (answer(samples.get(key))) calls.add(key + " -> " + value(samples.get(key)));
+  }
+  show([]);
+  show([x]);
+  if (Array.isArray(x)) {
+    const reversed = [...x].reverse();
+    show([reversed]);
+    show([x.map(() => x[0])]);
+    show([x, reversed]);
+  } else {
+    show([0]);
+    show([-1]);
+  }
+  show([x, x]);
+  let traversal = false;
+  const iterators = spec.items.length > 1 ? [[x], spec.items] : [spec.items];
+  for (const [i, xs] of iterators.entries()) {
+    const key = list(xs), result = expected[cases.length + i];
+    if (!answer(result) || !answer(samples.get(key)) || result === samples.get(key)) continue;
+    show(xs);
+    calls.add("iter(" + key + ") -> " + value(result));
+    traversal = true;
+  }
   const notes = [];
-  const first = spec.items[0], list = expected[1];
-  const iterator = expected.at(spec.items.length === 1 ? -1 : -2);
-  if (answer(list) && answer(iterator) && list !== iterator) {
-    notes.push(`The original returns ${list} for the first item in a list but ${iterator} for an iterator over that same item. Keep the original first pass over the input. Copying an iterator to a list can change its result.`);
-  }
-  if (Array.isArray(first)) {
-    const reversed = [...first].reverse();
-    if (JSON.stringify(first) !== JSON.stringify(reversed) && answer(expected[2]) && answer(list)) {
-      notes.push(`Single-item lists with (${first}) and (${reversed}) returned ${list} and ${expected[2]}, respectively. Check the original conditions before editing.`);
-    }
-  }
-  if (baseline?.length) notes.push("The comparison will check and time the edited function on the same 128 items. No separate timing script is needed unless requested.");
+  if (calls.size) notes.push("Original Python results (first argument): " + [...calls].join(", ") + ".");
+  if (traversal) notes.push("A one-shot iterator behaved differently. Keep the original first traversal, then iterate the same input again. Materializing a copy changes this behavior.");
+  if (baseline.length) notes.push("The 128-item comparison includes timings. Edit next and use compare_integer_function to check the actual file.");
   return notes.length ? "\n[verification] " + notes.join(" ") : "";
 }
 export function savedSample(execution, executor) {
@@ -333,7 +362,7 @@ export function savedSample(execution, executor) {
   )
     return null;
   try {
-    const spec = JSON.parse(c.slice(prefix.length, -8));
+    const spec = JSON.parse(c.slice(prefix.length, c.indexOf("' '", prefix.length)));
     if (command(spec) !== c || typeof execution.stdout !== "string" || execution.stdout.length > 560)
       return null;
     const m = /^Original samples (\[[^\n]+\])\nProfile (\[[^\n]*\])\n?$/.exec(execution.stdout);

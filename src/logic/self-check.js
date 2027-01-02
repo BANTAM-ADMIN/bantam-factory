@@ -43,6 +43,20 @@ const SCOPE_CLAUSE_BOUNDARY = new RegExp(
   "i",
 );
 
+// "Preserve the public API" governs the interface. A coordinated clause
+// can give a file its own explicit removal requirement. Separate only that
+// subject. Keep any named protections on either side, even for the same path.
+const PRESERVED_INTERFACE = /^(?:edit|modif\w*|chang\w*|touch\w*|alter\w*)\s+(?:(?:the|any|its|existing|current|public|external|observable|function|method)\s+){0,5}(?:api|interface|behaviou?r|signatures?|semantics|output)\b/i;
+const REMOVAL_SUBJECT = new RegExp(
+  String.raw`(,\s*(?:and\s+)?|\s+and\s+)(?:(?:the|old|legacy|former|original|existing|obsolete|flat|top-level|module|file)\s+){0,5}`
+    + String.raw`(?:\x60[^\x60\n]{1,300}\x60|"[^"\n]{1,300}"|'[^'\n]{1,300}'|[\w./-]{1,300}\.[a-z0-9]{1,6})`
+    + String.raw`(?=\s+must\s+(?:no longer exist|be (?:removed|deleted|absent))(?=[.!?,:]|$))`, "gi",
+);
+function fileRestriction(clause) {
+  if (!PRESERVED_INTERFACE.test(clause)) return clause;
+  return clause.replace(REMOVAL_SUBJECT, "$1");
+}
+
 /** Files named in a piece of text (with a real extension). Backticked/quoted win; bare needs an ext. */
 function filesIn(text) {
   const out = [];
@@ -92,8 +106,8 @@ export function extractImmutable(instruction) {
     const negativeTail = negative ? s.slice(negative.index + negative[0].length)
       .split(/\b(?:but|however|instead|then|you may|you can)\b/i)[0] : "";
     const coordinated = COORDINATED_EDIT_RE.exec(negativeTail);
-    const forbiddenClause = coordinated ? negativeTail.slice(coordinated.index)
-      .split(/\s+(?:to\s+(?:satisfy|pass|fix|make|ensure)|in order to|so that|because)\b/i)[0] : "";
+    const forbiddenClause = coordinated ? fileRestriction(negativeTail.slice(coordinated.index)
+      .split(/\s+(?:to\s+(?:satisfy|pass|fix|make|ensure)|in order to|so that|because)\b/i)[0]) : "";
     const isForbid = Boolean(forbiddenClause) || FORBID_RE.test(s);
     // This bounded class form is not the older exclusive-file form: an
     // exception to protected tests permits that test, not every other file.

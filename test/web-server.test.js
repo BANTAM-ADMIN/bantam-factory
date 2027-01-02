@@ -107,6 +107,7 @@ test("the web frontend serves local assets and gates every session and factory e
     "bantam-mark-original.svg",
     "xterm.css",
     "bantam-mark.svg",
+    "bantam.svg",
   ])
     assert.equal((await fetch(base + "/assets/" + asset)).status, 200);
   assert.equal((await fetch(base + "/assets/web-session.js")).status, 404);

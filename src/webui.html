@@ -8,7 +8,7 @@
     />
     <meta name="theme-color" content="#111319" />
     <title>Bantam Factory</title>
-    <link rel="icon" href="/assets/bantam-mark-original.svg" />
+    <link rel="icon" href="/assets/bantam-mark.svg" />
     <link rel="stylesheet" href="/assets/webui.css" />
     <script src="/assets/webui.js" defer></script>
   </head>
@@ -81,7 +81,7 @@
     <aside class="sidebar" id="sidebar">
       <a href="#chat" class="brand"
         ><img
-          src="/assets/bantam-mark-original.svg"
+          src="/assets/bantam-mark.svg"
           width="29"
           height="29"
           alt=""
@@ -90,19 +90,9 @@
       <button class="nav-button new-chat" id="newChat">
         <svg><use href="#i-plus" /></svg>New chat
       </button>
-      <nav aria-label="Workspace">
-        <button class="nav-button" data-view="chat">
-          <svg><use href="#i-chat" /></svg>Chat
-        </button>
-        <button class="nav-button" id="filesShortcut">
-          <svg><use href="#i-folder" /></svg>Files
-        </button>
-        <button class="nav-button" data-view="factory">
-          <svg><use href="#i-factory" /></svg>Factory</button
-        ><button class="nav-button" data-view="integrations">
-          <svg><use href="#i-layers" /></svg>Tools & MCP
-        </button>
-      </nav>
+      <button class="nav-button" data-view="chat" id="backToChat" hidden>
+        <svg><use href="#i-chat" /></svg>Back to chat
+      </button>
       <div class="recent-heading">Recent chats
         <button id="searchChats" class="icon-button" aria-label="Search recent chats" aria-expanded="false" aria-controls="chatFilter"><svg><use href="#i-search"/></svg></button>
       </div>
@@ -110,10 +100,10 @@
       <div id="emptyHistory" hidden>No matching chats</div>
       <div class="history" id="history"></div>
       <div class="sidebar-footer">
-        <button class="project-button" id="folderBtn">
-          <svg><use href="#i-folder" /></svg
-          ><span id="workspaceName">Workspace</span></button
-        ><button class="nav-button" id="settingsBtn">
+        <button class="model-trigger" id="modelBtn" title="Choose model">
+          <span id="modelName">Bantam</span><span class="chevron">⌄</span>
+        </button>
+        <button class="nav-button" id="settingsBtn">
           <svg><use href="#i-settings" /></svg>Settings<span
             class="connection-dot"
             id="connectionDot"
@@ -133,57 +123,40 @@
             <svg><use href="#i-grid" /></svg></button
           ><button class="icon-button collapse-panel" id="collapsePanel" aria-label="Collapse sidebar" aria-controls="sidebar" aria-expanded="true" title="Toggle sidebar">
             <svg><use href="#i-panel"/></svg>
-          </button><button class="model-trigger" id="modelBtn" title="Choose model">
-            <span id="modelName">Bantam</span><span class="chevron">⌄</span>
+          </button>
+          <button class="project-button" id="folderBtn" title="Choose a folder">
+            <svg><use href="#i-folder" /></svg><span id="workspaceName">Choose a folder</span>
+            <span class="chevron" aria-hidden="true">⌄</span>
           </button>
         </div>
         <span id="viewTitle" class="view-title"></span>
         <div class="session-tools">
           <span id="runStatus" class="run-status" role="status">Connecting</span>
-          <button type="button" id="terminalShortcut" class="terminal-shortcut" aria-label="Open terminal" title="Open terminal">
-            <svg><use href="#i-terminal"/></svg><span>Terminal</span>
+          <button type="button" id="filesShortcut" class="terminal-shortcut" aria-label="Files" aria-controls="filesDialog" aria-expanded="false" title="View files in this folder">
+            <svg><use href="#i-folder"/></svg><span>Files</span>
           </button>
-          <button
-          class="icon-button more-button"
-          id="moreBtn"
-          aria-label="Chat options"
-        >
-          ···
-        </button>
+          <button type="button" class="icon-button more-button" id="moreBtn" aria-label="Chat options">
+            ···
+          </button>
         </div>
       </header>
       <main id="content">
         <section class="chat-view fresh" id="view-chat">
           <div class="conversation" id="conversation">
             <div class="welcome" id="welcome">
-              <div class="landscape" aria-hidden="true">
-                <svg viewBox="0 0 360 98" xmlns="http://www.w3.org/2000/svg" focusable="false">
-                  <defs>
-                    <linearGradient id="sun" x2="0" y2="1">
-                      <stop stop-color="#fff0a7"/><stop offset=".62" stop-color="#ffae55"/><stop offset="1" stop-color="#ea7053"/>
-                    </linearGradient>
-                    <radialGradient id="sky">
-                      <stop stop-color="#fca54e" stop-opacity=".25"/><stop offset=".58" stop-color="#d37866" stop-opacity=".10"/><stop offset="1" stop-color="#d37866" stop-opacity="0"/>
-                    </radialGradient>
-                  </defs>
-                  <ellipse cx="180" cy="62" rx="162" ry="61" fill="url(#sky)"/>
-                  <path d="M54 42h2v2h-2zm37-13h2v2h-2zm39-13h2v2h-2zm93 9h2v2h-2zm39 15h2v2h-2zm43-6h2v2h-2z" fill="#ceaca1"/>
-                  <path d="M103 43h3v-3h1v3h3v1h-3v3h-1v-3h-3zM244 16h3v-3h1v3h3v1h-3v3h-1v-3h-3z" fill="#f9d58b"/>
-                  <circle cx="180" cy="61" r="39" fill="url(#sun)"/>
-                  <g shape-rendering="crispEdges">
-                    <path fill="#b16f57" d="M89 58h66v1H89zm16-4h26v1h-26zm99-9h66v1h-66zm28-5h17v1h-17z"/>
-                    <path fill="#654659" d="M1 89h29v-7h12v-5h9v-4h12v-7h17v4h12v4h15v4h16v-8h14v-4h8v-4h12v6h24v6h22v-4h8v-6h14v-6h10v6h8v3h14v4h26v-4h16v5h12v7h18v5h30v12H1z"/>
-                    <path fill="#343147" d="M2 81h28v7h16v-5h20v-5h14v-6h14v-5h10v-4h10v6h14v4h14v5h22v3h37v-4h21v-4h15v4h16v-8h16v-5h12v5h9v5h10v5h17v4h18v5h22v10H2Z"/>
-                    <path fill="#1f202c" d="M0 87h33v-4h20v7h17v-4h19v-5h13v4h23v4h13v-3h12v-3h12v-4h8v-3h17v3h9v4h11v4h21v4h12v-5h27v-6h15v-5h13v5h14v7h17v4h35v7H0Z"/>
-                    <path fill="#111319" d="M0 88h60v4h20v2h24v-2h33v-2h13v-3h11v-4h12v-3h5v-3h12v4h11v3h7v3h9v3h14v2h18v2h30v-3h27v-2h54v10H0Z"/>
-                  </g>
+              <div class="mascot" aria-hidden="true">
+                <svg viewBox="0 0 320 160" fill="none">
+                  <path d="M68 38v12m-6-6h12m156-20v8m-4-4h8m28 60v10m-5-5h10" stroke="#ffbf72" stroke-width="1.7" stroke-linecap="round"/>
+                  <path d="M92 74H41m41 16H59m34 17H77" stroke="url(#streak)" stroke-width="2.6" stroke-linecap="round"/>
+                  <circle cx="232" cy="67" r="2.3" fill="#47c2bc"/>
+                  <circle cx="91" cy="21" r="1.7" fill="#ee7861"/>
+                  <circle cx="60" cy="109" r="1.6" fill="#57b3bf"/>
+                  <ellipse cx="152" cy="148" rx="64" ry="5.5" fill="#0a0c12"/>
+                  <defs><linearGradient id="streak"><stop stop-color="#47c2bc" stop-opacity="0"/><stop offset="1" stop-color="#47c2bc" stop-opacity=".75"/></linearGradient></defs>
                 </svg>
-                <img src="/assets/bantam-mark-original.svg" alt="" width="49" height="49"/>
+                <img width="126" height="142" fetchpriority="high" src="/assets/bantam.svg" alt=""/>
               </div>
               <h1>What are we working on?</h1>
-              <button id="welcomeFolder" type="button" class="welcome-folder" title="Change workspace">
-                <svg><use href="#i-folder"/></svg><span id="welcomeProject">Workspace</span>
-              </button>
             </div>
             <div
               class="messages"
@@ -200,13 +173,13 @@
               </button>
             </div>
             <form id="taskForm" class="composer">
+              <div id="attachments" class="attachments" aria-live="polite" hidden></div>
               <label class="sr-only" for="task">Message Bantam</label
               ><textarea
                 id="task"
-                placeholder="Ask Bantam to build, fix, or explore…"
+                placeholder="Tell Bantam what you’d like done…"
                 rows="2"
               ></textarea>
-              <div id="attachments" class="attachments" hidden></div>
               <div class="composer-tools">
                 <button
                   type="button"
@@ -214,18 +187,8 @@
                   class="icon-button"
                   aria-label="Attach an image" title="Attach an image"
                 >
-                  <svg><use href="#i-clip" /></svg></button
-                ><button
-                  type="button"
-                  class="composer-tool"
-                  id="composerTools"
-                  title="Tools and commands" aria-label="Tools and commands"
-                >
-                  <svg><use href="#i-settings" /></svg
-                  ><span>Commands</span> <kbd>Ctrl K</kbd></button
-                ><button id="workflowBtn" type="button" class="composer-tool" title="Saved workflows" aria-label="Saved workflows">
-                  <svg><use href="#i-flow" /></svg><span>Workflows</span></button
-                ><span class="composer-spacer"></span
+                  <svg><use href="#i-clip" /></svg></button>
+                <span class="composer-spacer"></span
                 ><button
                   type="button"
                   class="stop-button"
@@ -244,17 +207,6 @@
                 </button>
               </div>
             </form>
-            <div class="starters" id="starters" aria-label="Draft a request">
-              <button type="button" data-draft="Explore this project and show me where to start. Summarize the main files and explain how they fit together. Leave the files unchanged.">
-                <svg><use href="#i-compass"/></svg>Explore project
-              </button>
-              <button type="button" data-draft="Review the current changes. Flag bugs and missing checks with file references. Do not edit anything.">
-                <svg><use href="#i-code"/></svg>Review changes
-              </button>
-              <button type="button" data-draft="Find and run this project’s existing tests. Summarize what passed and what needs attention. Leave the source unchanged.">
-                <svg><use href="#i-check"/></svg>Run tests
-              </button>
-            </div>
             <div class="composer-caption" id="composerCaption">
               Enter to send · Shift + Enter for a new line
             </div>
@@ -307,16 +259,14 @@
       hidden
     />
     <div id="toast" class="toast" role="status" hidden></div>
-    <dialog id="optionsDialog" class="options-dialog">
-      <button data-option="files">
-        <svg><use href="#i-folder" /></svg>Workspace files</button
-      ><button data-option="terminal">
-        <svg><use href="#i-terminal" /></svg>Open terminal</button
-      ><button data-option="commands">
-        <svg><use href="#i-search" /></svg>Commands <kbd>⌘ K</kbd></button
-      ><button data-option="end">
-        <svg><use href="#i-close" /></svg>End session
-      </button>
+    <dialog id="optionsDialog" class="options-dialog" aria-label="Chat options">
+      <button id="workflowBtn"><svg><use href="#i-flow" /></svg>Saved prompts</button>
+      <button data-view="factory"><svg><use href="#i-factory" /></svg>Factory</button>
+      <button data-view="integrations"><svg><use href="#i-layers" /></svg>Tools &amp; MCP</button>
+      <hr />
+      <button data-option="terminal" id="terminalShortcut"><svg><use href="#i-terminal" /></svg>Open terminal</button>
+      <button data-option="commands"><svg><use href="#i-search" /></svg>Commands <kbd>Ctrl K</kbd></button>
+      <button data-option="end"><svg><use href="#i-close" /></svg>End session</button>
     </dialog>
     <dialog id="modelDialog" class="settings-dialog">
       <div class="dialog-heading">
@@ -434,20 +384,20 @@
     </dialog>
     <dialog id="workflowDialog" class="settings-dialog workflow-dialog" aria-labelledby="workflowTitle">
       <div class="dialog-heading">
-        <div><h2 id="workflowTitle">Saved workflows</h2>
-        <p>Keep instructions on this computer. Review each draft before sending.</p></div>
-        <button class="icon-button" data-close="workflowDialog" aria-label="Close workflows">
+        <div><h2 id="workflowTitle">Saved prompts</h2>
+        <p>Save a request you make often, like turning meeting notes into a list of tasks. Next time, pick it here and add your notes before sending.</p></div>
+        <button class="icon-button" data-close="workflowDialog" aria-label="Close saved prompts">
           <svg><use href="#i-close" /></svg>
         </button>
       </div>
-      <label for="workflowPick">Workflow</label>
-      <select id="workflowPick"><option value="">New workflow</option></select>
+      <label for="workflowPick">Choose a prompt</label>
+      <select id="workflowPick"><option value="">New prompt</option></select>
       <div id="workflowCreate">
         <label for="workflowName">Name</label>
-        <input id="workflowName" type="text" placeholder="release-review" maxlength="40" autocapitalize="none" autocomplete="off" spellcheck="false" />
+        <input id="workflowName" type="text" placeholder="meeting-notes" maxlength="40" autocapitalize="none" autocomplete="off" spellcheck="false" />
       </div>
-      <label for="workflowText">Instructions</label>
-      <textarea id="workflowText" rows="5" placeholder="Read the release notes and open issues. Write a short go or hold recommendation and list the evidence."></textarea>
+      <label for="workflowText">What should Bantam do?</label>
+      <textarea id="workflowText" rows="5" placeholder="Summarize the meeting. List each decision, who owns the next step and when it’s due."></textarea>
       <p id="workflowStatus" role="status"></p>
       <div class="workflow-actions">
         <button type="button" class="text-button" id="workflowRemove" hidden>Remove</button>
@@ -521,7 +471,7 @@
     </dialog>
     <dialog id="pickerDialog" class="picker-dialog">
       <div class="dialog-heading">
-        <h2>Workspace</h2>
+        <h2>Choose a folder</h2>
         <button
           class="icon-button"
           data-close="pickerDialog"
@@ -538,13 +488,14 @@
           spellcheck="false"
         /><button class="button" type="submit">Go</button>
       </form>
+      <p class="field-note" id="pickNote">Bantam can read and change files in the folder you choose.</p>
       <p id="pickerPath" class="path-label"></p>
       <div id="folderEntries" class="file-entries"></div>
       <button id="pickUse" class="button primary full">Use this folder</button>
     </dialog>
     <dialog id="filesDialog" class="files-dialog">
       <div class="dialog-heading">
-        <h2>Workspace files</h2>
+        <h2>Files</h2>
         <button
           class="icon-button"
           data-close="filesDialog"
@@ -570,7 +521,7 @@
         <pre id="previewText" hidden></pre>
         <div class="file-actions">
           <button class="button" id="fileDownload">Download</button
-          ><button class="button primary" id="useFile">Add to message</button>
+          ><button class="button primary" id="useFile"><svg><use href="#i-chat"/></svg><span>Ask about this file</span></button>
         </div>
       </div>
     </dialog>

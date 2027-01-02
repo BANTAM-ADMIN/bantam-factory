@@ -20,8 +20,8 @@ export function setup({ $, api, closeDialogs, toast, currentChat }) {
       saved
         ? $("task").value.trim()
           ? "Your current draft will appear below these instructions."
-          : "Use in chat to add your own input and review before sending."
-        : "Use lowercase letters, numbers and hyphens. Keep secrets out of saved text.",
+          : "Choose “Use in chat” to get an editable draft."
+        : "Saved on this computer. Use a short name with letters, numbers or hyphens.",
     );
   }
   async function selectWorkflow() {
@@ -48,7 +48,7 @@ export function setup({ $, api, closeDialogs, toast, currentChat }) {
     const dialog = $("workflowDialog");
     const picker = $("workflowPick");
     workflowForm(null, instructions ?? "");
-    picker.replaceChildren(new Option("New workflow", ""));
+    picker.replaceChildren(new Option("New prompt", ""));
     picker.disabled = true;
     $("workflowName").value = name;
     dialog.showModal();
@@ -58,7 +58,7 @@ export function setup({ $, api, closeDialogs, toast, currentChat }) {
       for (const key of names) picker.add(new Option(key, key));
       picker.disabled = false;
       if (preferred && !names.includes(preferred)) {
-        workflowStatus("No saved workflow named " + preferred + ".", true);
+        workflowStatus("No saved prompt named " + preferred + ".", true);
         return;
       }
       if (names.length && instructions === null) {
@@ -127,7 +127,7 @@ export function setup({ $, api, closeDialogs, toast, currentChat }) {
       if (/^[:/]workflows?\s+save(?:\s|$)/i.test($("task").value.trim()))
         workflowInComposer("");
       workflowForm(item);
-      workflowStatus("Saved locally. Use in chat to review a draft.");
+      workflowStatus("Saved on this computer. You can use it now or come back later.");
       $("workflowUse").focus();
     } catch (e) {
       if (id === workflowRequest) workflowStatus(e.message, true);
@@ -142,18 +142,14 @@ export function setup({ $, api, closeDialogs, toast, currentChat }) {
     const text = $("workflowText").value;
     $("workflowDialog").close();
     workflowInComposer(
-      "Saved workflow (" +
-        name +
-        ")\n" +
-        text +
-        (input && input !== text ? "\n\nInput for this run\n" + input : ""),
+      text + (input && input !== text ? "\n\n" + input : ""),
     );
   };
   $("workflowRemove").onclick = async () => {
     const name = $("workflowPick").value;
     if (
       !name ||
-      !confirm("Remove the saved workflow “" + name + "” from this computer?")
+      !confirm("Remove the saved prompt “" + name + "” from this computer?")
     )
       return;
     const id = ++workflowRequest;

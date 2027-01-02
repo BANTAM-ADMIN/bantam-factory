@@ -50,6 +50,7 @@ export function createWebChats({
   const metadata = (entry) => ({
     id: entry.record.id,
     title: entry.record.title,
+    messageCount: entry.record.messages.length,
     workspace: entry.record.workspace,
     createdAt: entry.record.createdAt,
     updatedAt: entry.record.updatedAt,

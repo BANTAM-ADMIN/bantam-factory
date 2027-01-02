@@ -249,6 +249,7 @@ export function createWebSession({
       (status === "stopped" ? "The session ended." : "Done.");
     current.message.status = answer?.status || status;
     if (answer?.metrics) current.message.metrics = answer.metrics;
+    if (answer?.files) current.message.files = answer.files;
     if (Number.isFinite(current.firstDraftMs)) {
       current.message.timing = {
         firstDraftMs: current.firstDraftMs,

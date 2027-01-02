@@ -27,3 +27,11 @@ test("give batch and line hints only for matching requests", () => {
   assert.match(fixed, /splitlines/);
   assert.doesNotMatch(fileWorkGuidance("Write counts from jobs.csv to status.txt."), /splitlines/);
 });
+
+test("one rename across many references differs from independent repairs", () => {
+  const guide = fileWorkGuidance("Rename the store key throughout the project and update all callers.");
+  assert.match(guide, /single scoped refactor/);
+  assert.match(guide, /identifier boundaries/);
+  assert.equal(fileWorkGuidance("Rename the folder in my example."), "");
+  assert.equal(fileWorkGuidance("Change the code across all modules."), "");
+});

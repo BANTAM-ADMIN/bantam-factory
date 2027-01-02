@@ -3,6 +3,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { stripVTControlCharacters } from "node:util";
+import { chatStorage } from "./chat-storage.js";
 export function cleanWebOutput(value, request = "") {
   // Readline paints a temporary answer above the prompt, then moves
   // back up to replace it. Exclude those repaints from saved Activity,
@@ -27,7 +28,7 @@ export function cleanWebOutput(value, request = "") {
     .trim();
 }
 export async function canonicalWebAnswer(workspace, request, since) {
-  const root = path.join(workspace, ".bantam", "runs");
+  const root = path.join(chatStorage(workspace), "runs");
   let names;
   try {
     names = (await fs.readdir(root))

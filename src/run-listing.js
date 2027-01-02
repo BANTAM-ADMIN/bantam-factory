@@ -7,10 +7,11 @@
 
 import fs from "node:fs";
 import path from "node:path";
+import { chatStorage } from "./chat-storage.js";
 
-/** Rows for every artifact under <workspace>/.bantam/runs, newest first. */
+/** Rows in the selected evidence directory, newest first. */
 export function listRunArtifacts(workspace) {
-  const dir = path.join(workspace, ".bantam", "runs");
+  const dir = path.join(chatStorage(workspace), "runs");
   let names;
   try {
     names = fs.readdirSync(dir).filter((n) => n.endsWith(".json"));
@@ -39,6 +40,8 @@ export function listRunArtifacts(workspace) {
 }
 
 export function formatRunsListing(rows) {
+  if (!rows.length && process.env.BANTAM_CHAT_STORAGE === "home")
+    return "No chat runs saved under home for this project yet.";
   if (!rows.length) return "no run artifacts here yet — chat requests and `bantam run --save-run` write them to .bantam/runs/";
   const lines = rows.map((r) => {
     if (r.unreadable) return `  ${r.name}  (unreadable)`;

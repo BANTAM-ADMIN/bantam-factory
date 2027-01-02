@@ -15,6 +15,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { RunCheckpoint, attachModelRequestCheckpoint } from "./run-checkpoint.js";
+import { chatStorage } from "./chat-storage.js";
 
 export function beginChatEvidence({
   workspace,
@@ -26,7 +27,7 @@ export function beginChatEvidence({
 } = {}) {
   if (!enabled) return null;
   const stamp = now.toISOString().replace(/[:.]/g, "-");
-  const dest = path.join(workspace, ".bantam", "runs", `${stamp}-chat-r${index}.json`);
+  const dest = path.join(chatStorage(workspace), "runs", `${stamp}-chat-r${index}.json`);
   const meta = {
     kind: "bantam-chat-run",
     request: String(request ?? ""),

@@ -14,7 +14,7 @@ import crypto from "node:crypto";
 import { runProcess } from "./process-runner.js";
 import { startLocalLlmBridge } from "./local-llm-bridge.js";
 import { clipText, OBS_MAX } from "./clip.js";
-import { clipReadObservation } from "./read-observation.js";
+import { clipReadObservation, textRows } from "./read-observation.js";
 
 // Lines of surrounding code echoed back after an edit_lines. The boundaries are
 // where line-pointer edits go wrong (a duplicated `} else if`, an orphaned
@@ -537,12 +537,15 @@ export class Executor {
       return `ERROR: ${JSON.stringify(p)} contains binary bytes (${offending}); read_file is a UTF-8 text tool. Valid UTF-8 can still contain NUL/control bytes. For a generated text report, inspect its textual fields for accidentally copied binary header bytes; do not rewrite an actual binary as text. ${binaryReadAdvice(Boolean(this.reaMcpDiscover), this.shellAvailable)} Do not interpret text-decoded binary as a hex dump or identify its platform from memory.`;
     }
     const text = bytes.toString("utf8");
-    const lines = text.split("\n");
+    const lines = textRows(text);
     const startLine = start ?? 1;
     if (!Number.isInteger(startLine) || startLine < 1) {
       return `ERROR: start line must be a positive integer in ${p}.`;
     }
     const startIdx = startLine - 1;
+    if (!lines.length && startIdx === 0) {
+      return `${p} is empty (0 bytes, 0 lines).\n— end of file (0 lines).`;
+    }
     if (startIdx >= lines.length) {
       return `ERROR: start line ${startLine} is out of range in ${p} (${lines.length} lines).`;
     }
@@ -559,7 +562,7 @@ export class Executor {
     const numbered = shown.map((l, i) => `${startLine + i}\t${l}`).join("\n");
     const more = endIdx < lines.length
       ? `\n... (${lines.length - endIdx} more lines; continue with "start":${endIdx + 1})`
-      : `\n— end of file (${lines.length} lines); nothing beyond line ${lines.length}, do not re-read this range.`;
+      : `\n— end of file (${lines.length} lines); ${text.endsWith("\n") ? "ends with a newline" : "no final newline"}. Do not re-read this range.`;
     // Reads get a far larger budget than generic observations: the 4k default
     // meant a 1,200-line file cost 12+ model turns to see once (the
     // self-hosting runs spent 65 of 100 actions on reads). Big chunks in one

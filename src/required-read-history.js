@@ -2,6 +2,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { ReadLedger } from './read-ledger.js';
+import { textRows } from './read-observation.js';
+
+// Early checkpoints counted a terminal LF as an extra numbered row. Verify
+// the same source and carry over real ranges only. Never grant read credit
+// for the extra row, or extend coverage when a read stopped partway.
+function validTotal(file, total) {
+  return total === file.lines.length || (file.endsInLF && total === file.lines.length + 1);
+}
 
 // Delivery history for supplied specifications, separate from source residency,
 // progress credit and verification. Legacy executor headers are not receipts:
@@ -20,12 +28,13 @@ export class RequiredReadHistory {
       if (history?.schema !== 1 || !Array.isArray(history.files)) continue;
       for (const entry of history.files.slice(0, 8)) {
         const file = this.files.get(entry?.path);
-        if (!file || entry.sha256 !== file.sha256 || entry.total !== file.lines.length) continue;
+        if (!file || entry.sha256 !== file.sha256 || !validTotal(file, entry.total)) continue;
         for (const range of (Array.isArray(entry.ranges) ? entry.ranges : []).slice(0, 256)) {
           if (!Array.isArray(range) || range.length !== 2) continue;
           const [start, end] = range;
           if (!Number.isInteger(start) || !Number.isInteger(end) || start < 1 || end < start || end > entry.total) continue;
-          this.ledger.note(entry.path, start, end, entry.total);
+          if (start > file.lines.length) continue;
+          this.ledger.note(entry.path, start, Math.min(end, file.lines.length), file.lines.length);
           restored.add(entry.path);
         }
       }
@@ -51,7 +60,7 @@ export class RequiredReadHistory {
       this.ledger.invalidate(name);
       const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       this.files.set(name, {
-        lines: text.split('\n'), sha256,
+        lines: textRows(text), endsInLF: text.endsWith('\n'), sha256,
         pattern: new RegExp(`^${escaped} \\((\\d+) lines, showing (\\d+)-(\\d+)\\):\\n((?:\\d+\\t[^\\n]*\\n)+)`, 'gm'),
       });
     } catch { forget(); /* Absent, unsafe or unreadable specs supply no history. */ }
@@ -65,11 +74,11 @@ export class RequiredReadHistory {
     for (const [name, file] of this.files) {
       if (skip.has(name) || this.ledger.fullyRead(name)) continue;
       for (const match of prompt.matchAll(file.pattern)) {
-        if (Number(match[1]) !== file.lines.length) continue;
+        if (!validTotal(file, Number(match[1]))) continue;
         let expected = Number(match[2]);
         for (const row of match[4].slice(0, -1).split('\n')) {
           const tab = row.indexOf('\t'), n = Number(row.slice(0, tab));
-          if (n !== expected++ || n > Number(match[3])) break;
+          if (n < 1 || n !== expected++ || n > Number(match[3]) || n > file.lines.length) break;
           // Exact bytes exclude truncated half-lines and stale source, even
           // when the old header claimed the complete requested range.
           if (row.slice(tab + 1) !== file.lines[n - 1] || this.ledger.covers(name, n, n)) continue;

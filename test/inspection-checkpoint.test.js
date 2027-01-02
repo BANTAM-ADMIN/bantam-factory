@@ -42,14 +42,14 @@ test('a long local inspection can reconsider and persist its next milestone with
   assert.ok(calls[1].prompt.includes(ACTION_DECISION_CONTEXT), 'cached extension action receives the same stable scope');
   assert.ok(calls[0].prompt.includes(inspectionCheckpointText(12)), 'the entire checkpoint must reach the reasoning request');
   assert.ok(calls[1].prompt.includes(inspectionCheckpointText(12)), 'the action also sees the milestone review');
-  assert.match(calls[0].prompt, /DESIGN\.md: all 301 lines delivered previously/);
+  assert.match(calls[0].prompt, /DESIGN\.md: all 300 lines delivered previously/);
   assert.match(calls[1].prompt, /not a claim of understanding, current context residency or correct implementation/);
   assert.match(calls[1].options.grammar, /read_file/, 'missing prerequisites remain inspectable');
   assert.match(calls[1].options.grammar, /write_file/, 'implementation remains available');
   assert.equal(result.turns[12].editApplied, true);
   assert.match(fs.readFileSync(path.join(workspace, 'PROGRESS.md'), 'utf8'), /Next milestone: implement the parser/);
   assert.equal(result.metrics.thinkPhases, 1, 'the write ends the inspection streak');
-  assert.ok(events.some(e => e.type === 'required_read_history' && e.history.files[0].total === 301), 'compact delivery history survives when full prompt saving is off');
+  assert.ok(events.some(e => e.type === 'required_read_history' && e.history.files[0].total === 300), 'compact delivery history survives when full prompt saving is off');
 });
 
 test('an explicitly requested inspection checkpoint also works for a task given directly in chat', async t => {

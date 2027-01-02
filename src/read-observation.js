@@ -1,5 +1,14 @@
 import { clipText, OBS_MAX } from './clip.js';
 
+// Split on LF while keeping each row's original bytes (including any CR)
+// for history. A final LF terminates the last row. It does not start a new
+// blank row. Preserve *real* blank rows, even at the end.
+export function textRows(text) {
+  const rows = text.split('\n');
+  if (rows.at(-1) === '') rows.pop();
+  return rows;
+}
+
 // A source read is a delivery receipt. Head/tail clipping cannot preserve that
 // receipt: it leaves a header claiming hundreds of lines whose middle is gone.
 // Keep consecutive COMPLETE lines and give the next read an exact address.

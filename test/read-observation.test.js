@@ -200,3 +200,23 @@ test('owned source rereads earn fresh credit only after the bytes change', async
   assert.equal(events.filter(e => e.type === 'source_read_progress').length, 2);
   assert.match(fs.readFileSync(path.join(dir, 'app.js'), 'utf8'), /value = 2/);
 });
+
+test('read_file counts records and identifies the final newline, including genuine blank rows', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bantam-text-rows-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const exec = new Executor(dir);
+  const view = (text, opts = {}) => {
+    fs.writeFileSync(path.join(dir, 'report.txt'), text);
+    return exec.readFile({ p: 'report.txt', ...opts });
+  };
+  assert.match(view('a\nb\nc\n'), /3 lines, showing 1-3\):\n1\ta\n2\tb\n3\tc\n— end of file \(3 lines\); ends with a newline/);
+  assert.match(view('a\nb\nc'), /3 lines, showing 1-3.*\n[\s\S]*no final newline/);
+  assert.match(view('a\n\n'), /2 lines, showing 1-2\):\n1\ta\n2\t\n— end/);
+  assert.match(view('\n'), /1 lines, showing 1-1\):\n1\t\n— end/);
+  assert.match(view('one\r\n\r\n'), /2 lines, showing 1-2\):\n1\tone\r\n2\t\r\n— end/);
+  assert.match(view(''), /empty \(0 bytes, 0 lines\)/);
+  assert.match(view('a\nb\n', {start:3}), /out of range/);
+  assert.match(view('a\nb\n', {start:1, limit:1}), /1 more lines; continue with "start":2/);
+  assert.doesNotMatch(view('a\nb\n', {start:1, limit:1}), /end of file/);
+  assert.match(view('a\nb\n', {start:2}), /2 lines, showing 2-2\):\n2\tb\n— end/);
+});

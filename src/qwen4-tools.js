@@ -267,7 +267,7 @@ function qwen4SelectionRule(allowed, fileMode, directReply) {
   if (allowed.includes('check_python_examples') && allowed.includes('shell'))
     instructions.push("After all edits, call check_python_examples once for the documented cases. Run any required suite too. Summarize the outcome briefly.");
   if (allowed.includes('shell') && allowed.includes(recordCalls))
-    instructions.push("For a pure function returning an integer or boolean from a list of integers or integer tuples, call sample_integer_function before editing. Use distinct values, profile=true if safe, and iterators=true for iterable inputs. Preserve how many times the input is traversed.");
+    instructions.push("For a pure function returning an integer or boolean from a list of integers or integer tuples, call sample_integer_function once before editing. Use profile=true for timing if safe and iterators=true for iterables. Use its results directly, then edit.");
   if (allowed.includes('shell') && allowed.includes(compareCalls))
     instructions.push("After editing, call compare_integer_function. It runs Python directly. Fix mismatches and rerun. Use its paired timing instead of writing another benchmark. Run any other required checks, then finish briefly. Never extrapolate a sample speedup.");
   if (allowed.includes('query')) instructions.push("Call query on its own turn.");

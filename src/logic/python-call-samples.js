@@ -35,11 +35,11 @@ export function sampleTool(name) {
         },
         iterators: {
           type: "boolean",
-          description: "Also try one-shot iterators when the function accepts iterable inputs.",
+          description: "True for an iterable input. False if the input must be a list or needs indexing.",
         },
         profile: {
           type: "boolean",
-          description: "Time matching 128-item inputs before and after. Use only if repeating the rows with small integer offsets is safe.",
+          description: "True for paired timing on 128 items. False if repeating the rows with small integer offsets is unsafe.",
         },
       }
     : {};
@@ -53,7 +53,7 @@ export function sampleTool(name) {
       parameters: {
         type: "object",
         properties,
-        required: before ? ["file", "function", "items"] : [],
+        required: before ? ["file", "function", "items", "profile", "iterators"] : [],
         additionalProperties: false,
       },
     },
@@ -298,6 +298,36 @@ export function sampleCommand(name, args, stage) {
   if (name === recordCalls) return command(args);
   if (name !== compareCalls || Object.keys(args).length || !Array.isArray(stage.expected)) return null;
   return command(stage.spec, stage.expected, stage.baseline);
+}
+// Remove only a byte-for-byte match of our own built-in runner. Do this
+// before clipping. The complete command remains in the execution receipt.
+export function compactSampleEcho(c, text) {
+  if (typeof c !== "string" || !c.startsWith(prefix) || !text.startsWith("$ " + c + "\n")) return text;
+  try {
+    const fields = c.slice(prefix.length, -1).split("' '");
+    if (fields.length !== 2) return text;
+    const spec = JSON.parse(fields[0]), values = JSON.parse(fields[1]);
+    const [expected, baseline] = spec.profile && values !== null ? values : [values];
+    if (command(spec, expected, baseline) !== c) return text;
+    return "$ " + (values === null ? recordCalls : compareCalls) + text.slice(c.length + 2);
+  } catch {
+    return text;
+  }
+}
+
+// Give the agent a concrete observation before it rewrites the function.
+// The first two list cases are [] and [first]. Iterator cases are appended.
+export function sampleHint({ spec, expected, baseline }) {
+  const notes = [];
+  if (spec.iterators) {
+    const list = expected[1];
+    const iterator = expected.at(spec.items.length === 1 ? -1 : -2);
+    if (answer(list) && answer(iterator) && list !== iterator) {
+      notes.push(`The original returns ${list} for the first item in a list but ${iterator} for an iterator over that same item. Preserve the original passes over the input. Converting an iterator to a list can change the answer.`);
+    }
+  }
+  if (baseline?.length) notes.push("Recorded a 128-item baseline. The comparison will run and time the edited function on that same input.");
+  return notes.length ? "\n[verification] " + notes.join(" ") : "";
 }
 export function savedSample(execution, executor) {
   const c = execution?.command;

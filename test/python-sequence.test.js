@@ -6,7 +6,9 @@ import path from "node:path";
 import test from "node:test";
 import {
   compareCalls,
+  compactSampleEcho,
   recordCalls,
+  sampleHint,
   sampleCommand,
   sampleStage,
   savedSample,
@@ -314,6 +316,28 @@ test("iterator options are bounded and only set when capturing", () => {
 
 const timed = { ...spec, items: [1, 3, 4], extra: [1], iterators: true, profile: true };
 const timedCommand = sampleCommand(recordCalls, timed, stage);
+test("the model sees one-shot differences before editing, without turning skips into evidence", () => {
+  const probe = { spec: timed, expected: [0, 1, 3, 0, 0] };
+  assert.match(sampleHint(probe), /returns 1 .*list but 0 .*iterator/);
+  assert.equal(sampleHint({ ...probe, expected: [0, 1, 3, null, null] }), "");
+  assert.equal(sampleHint({ ...probe, expected: [0, 1, 3, 1, 3] }), "");
+  assert.equal(sampleHint(reference), "");
+  assert.match(sampleHint({ ...probe, baseline: [3, 500] }), /128-item baseline/);
+});
+
+test("remove only a reproducible sample command and retain every byte of the result", () => {
+  const result = "\ncwd: /work\nsandbox: docker\nexit 1\n[stderr]\nAssertionError: outputs differ";
+  const after = sampleCommand(compareCalls, {}, { ...reference, spec: timed, baseline: [3, 200] });
+  for (const [c, label] of [[timedCommand, recordCalls], [after, compareCalls]]) {
+    const text = "$ " + c + result;
+    assert.equal(compactSampleEcho(c, text), "$ " + label + result);
+    assert.equal(compactSampleEcho(c, text.replace("import copy", "import other")), text.replace("import copy", "import other"));
+    for (const other of [c + " || true", c + " ", c.replace("import copy", "import other"), "ls", c.slice(0, -1)]) {
+      const raw = "$ " + other + result;
+      assert.equal(compactSampleEcho(other, raw), raw);
+    }
+  }
+});
 function timingRecord(stdout) {
   return savedSample({ ...receipt, command: timedCommand, stdout }, env);
 }

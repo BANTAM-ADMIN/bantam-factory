@@ -188,7 +188,7 @@ import { parseAction } from "./actions.js";
 import { pythonExamplePaths } from "./logic/python-examples.js";
 import { exampleReplyStyle, focusedCheckHint } from "./logic/file-work-guidance.js";
 import { canReplyDirectly, isWordingRequest } from "./logic/chat-reply.js";
-import { sampleStage, savedSample } from "./logic/python-call-samples.js";
+import { sampleHint, sampleStage, savedSample } from "./logic/python-call-samples.js";
 import { editMadeNoChange, editPaths, editSucceeded, isEditAction, isSourcePath, shellWritesSourceFile, turnEditApplied } from "./edit-actions.js";
 import { namedDeliverables, assessDeliverable, createDeliverableState } from "./deliverable.js";
 import { assessScaffold, createScaffoldState, workspaceOracleExists } from "./scaffold-gate.js";
@@ -5224,6 +5224,7 @@ async function runAgentCore({
     if (action.a === "shell" && shellReceipt && !shellReceipt.invalidated && !callSample
         && !resumingContext && !workspaceEditGeneration && action.c === result.shellExecution?.command) {
       callSample = savedSample(result.shellExecution, exec);
+      if (callSample) result.observation += sampleHint(callSample);
     }
     pendingFactoryProof = null;
     if (factoryReuseCheck && factoryAgentMode === "adaptive" && factoryFreshFile && supervisorAction

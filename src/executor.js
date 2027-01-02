@@ -22,6 +22,7 @@ import { clipReadObservation, textRows } from "./read-observation.js";
 const CONTEXT_AFTER_EDIT = 4;
 import { classifyCrashSanitizer, classifyMissingLocalNodeTool, classifyNetworkFetch, classifyOfflineInstall, stripSanitizerNoise } from "./offline-install.js";
 import { runnerMismatchSteer } from "./logic/test-runner-steer.js";
+import { compactSampleEcho } from "./logic/python-call-samples.js";
 import { killSignalNote, cgroupMemoryLimit, emptyInputNote } from "./logic/kill-signal.js";
 
 // Only annotate commands slow enough to matter. A per-command stamp on every
@@ -1732,6 +1733,7 @@ export function oversizedReaResult(output, tool, max = REA_RESULT_MAX) {
 }
 
 function clipShellObservation(s, command) {
+  s = compactSampleEcho(command, s);
   if (s.length <= OBS_MAX) return s;
   if (!isTestCommand(command)) return clipText(s);
   return digestTestOutput(s);

@@ -6206,13 +6206,13 @@ async function runAgentCore({
     // the one thing that says "you have edited without running anything" is
     // gated on a command the benchmark deliberately does not provide.
     //
-    // The harness cannot run the tests here. It can say so, once per streak, and
-    // the task text names the repo's runner.
+    // A runner might be supplied in the task, available only in the
+    // project, or absent altogether. Ask for evidence once per streak.
     if ((blindTrigger || staleTrigger) && !verificationScript && !unverifiedEditSteerGiven
         && !interrupted && !result.done && !result.scopedVerify) {
-      result.observation += `\n[auto-verify] You have made ${blindEditStreak} edit(s) and gone ${turnsSinceVerify} turn(s) without running anything.`
-        + " No verify command is configured for this run, so nothing is checking your work but you."
-        + " Run the project's own tests for the code you changed — the task names the runner — and read the result before editing further.";
+      result.observation += `\n[auto-verify] You have made ${blindEditStreak} edit(s) since the last recognized check.`
+        + " No verify command is configured. Run the project's own tests when available and any checks the user requested."
+        + " If there is no suite, use one focused check of the changed behavior. Inspect the result.";
       unverifiedEditSteerGiven = true;
       metrics.unverifiedEditSteers = (metrics.unverifiedEditSteers ?? 0) + 1;
       onEvent({ type: "unverified_edit_steer", edits: blindEditStreak, turns: turnsSinceVerify });

@@ -55,6 +55,24 @@ describe("editing with no verify command configured", () => {
     assert.match(note, /Run the project's own tests/);
   });
 
+  it("does not invent a named runner or deny earlier diagnostics", async (t) => {
+    const dir = workspace(t);
+    const result = await runAgent({
+      workspace: dir, task: "Adjust a.js.", maxTurns: 4,
+      model: model([
+        act({ a: "shell", c: "printf 'diagnostic\\n'" }),
+        act({ a: "write_file", p: "a.js", content: "module.exports = 3;\n" }),
+      ]),
+      useGrammar: false, grounding: false, interactive: false, shellSandbox: "host",
+      autoVerifyBlindEdits: 1,
+    });
+    const note = result.turns.map(x => x.observation).find(x => x?.includes("[auto-verify]"));
+    assert.equal(steered(result), 1);
+    assert.match(note, /when available/);
+    assert.match(note, /one focused check/);
+    assert.doesNotMatch(note, /task names|without running anything|nothing is checking/);
+  });
+
   it("stays quiet when a verify command exists", async (t) => {
     // There the real auto-verify runs the command and reports a verdict; two
     // annotations for the same condition would be noise.

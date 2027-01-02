@@ -220,12 +220,6 @@ const invalidModelLimit = ["context-window", "max-output-tokens"].find((option) 
 if (args._[0] !== "exec" && invalidModelLimit) {
   fail(`--${invalidModelLimit} requires a positive integer`);
 }
-// A saved OpenAI-API config (`bantam doctor --api-url …`) is the persistent
-// fallback for cliModelOptions when no --api-url flag/env is given.
-const savedApi = loadApiConfig();
-if (savedApi?.presets) {
-  cliModelOptions.__presets = savedApi.presets;
-}
 // "web" is the loopback-only shortcut. Keep "serve" for explicit LAN use.
 const browserChat = args._[0] === "web";
 const cmd = browserChat ? "serve" : args._[0];
@@ -235,6 +229,65 @@ if (cmd === undefined || ["chat", "serve", "runs"].includes(cmd)) {
     if (!["home", "project"].includes(location)) fail("--chat-storage requires home or project");
     process.env.BANTAM_CHAT_STORAGE = location;
   }
+}
+// Review and export local evidence without starting model discovery.
+// Flush large reports and previews before closing a pipe.
+async function finishLocalOutput() {
+  await new Promise(resolve => process.stdout.write("", resolve));
+  process.exit(0);
+}
+if (cmd === "runs") {
+  if (args.help) {
+    console.log("usage: bantam runs [workspace] [--chat-storage home|project]");
+    await finishLocalOutput();
+  }
+  const { listRunArtifacts, formatRunsListing } = await import("../src/run-listing.js");
+  const where = typeof args._[1] === "string" ? path.resolve(args._[1]) : process.cwd();
+  if (process.env.BANTAM_CHAT_STORAGE === "home") {
+    if (!fs.existsSync(where)) fail("runs: no such workspace");
+    console.log(path.join(chatStorage(where), "runs"));
+  }
+  console.log(formatRunsListing(listRunArtifacts(where)));
+  await finishLocalOutput();
+} else if (cmd === "runlens") {
+  // Summarize a saved run artifact (`--save-run` output): header, action histogram,
+  // turn timeline, gate rejections, verify verdict. `--json` for machine output.
+  const artifactPath = args._[1];
+  if (!artifactPath || args.help) {
+    console.log("usage: bantam runlens <run-artifact.json> [--json]");
+    process.exit(args.help ? 0 : 2);
+  }
+  const { analyze, formatReport } = await import("../src/logic/runlens.js");
+  let artifact;
+  try {
+    artifact = await readJsonFile(path.resolve(artifactPath));
+  } catch (e) {
+    console.error(`runlens: cannot read ${artifactPath}: ${e.message}`);
+    process.exit(2);
+  }
+  process.stdout.write(`${args.json ? JSON.stringify(analyze(artifact), null, 2) : formatReport(artifact)}\n`);
+  await finishLocalOutput();
+} else if (cmd === "save-examples") {
+  const { saveExamples, usage } = await import("../src/save-examples.js");
+  if (args.help) {
+    console.log(usage);
+  } else {
+    try {
+      const result = saveExamples(args);
+      if (result.preview) process.stdout.write(result.preview);
+      else console.log(result.message);
+    } catch (error) {
+      fail("save-examples: " + error.message);
+    }
+  }
+  await finishLocalOutput();
+}
+
+// A saved OpenAI-API config (`bantam doctor --api-url …`) is the persistent
+// fallback for cliModelOptions when no --api-url flag/env is given.
+const savedApi = loadApiConfig();
+if (savedApi?.presets) {
+  cliModelOptions.__presets = savedApi.presets;
 }
 if (args.commonplace && args['no-commonplace']) { console.error('Choose --commonplace or --no-commonplace'); process.exit(2); }
 if (args.commonplace) process.env.BANTAM_COMMONPLACE = '1';
@@ -1871,33 +1924,6 @@ if (cmd === undefined || cmd === "chat") {
   console.log(`forecast: NOT sound — ${forecast.objections.length} structural objection(s) would survive a finish:\n`);
   for (const o of forecast.objections) console.log(`  [${o.kind}] ${o.message}`);
   process.exit(1);
-} else if (cmd === "runs") {
-  // Browse the evidence shelf: every chat request and --save-run artifact here.
-  //   bantam runs [workspace]
-  const { listRunArtifacts, formatRunsListing } = await import("../src/run-listing.js");
-  const where = typeof args._[1] === "string" ? path.resolve(args._[1]) : process.cwd();
-  if (process.env.BANTAM_CHAT_STORAGE === "home")
-    console.log(path.join(chatStorage(where), "runs"));
-  console.log(formatRunsListing(listRunArtifacts(where)));
-  process.exit(0);
-} else if (cmd === "runlens") {
-  // Summarize a saved run artifact (`--save-run` output): header, action histogram,
-  // turn timeline, gate rejections, verify verdict. `--json` for machine output.
-  const artifactPath = args._[1];
-  if (!artifactPath || args.help) {
-    console.log("usage: bantam runlens <run-artifact.json> [--json]");
-    process.exit(artifactPath ? 0 : 2);
-  }
-  const { analyze, formatReport } = await import("../src/logic/runlens.js");
-  let artifact;
-  try {
-    artifact = await readJsonFile(path.resolve(artifactPath));
-  } catch (e) {
-    console.error(`runlens: cannot read ${artifactPath}: ${e.message}`);
-    process.exit(2);
-  }
-  process.stdout.write(`${args.json ? JSON.stringify(analyze(artifact), null, 2) : formatReport(artifact)}\n`);
-  process.exit(0);
 } else if (cmd === "compare") {
   // User-initiated three/four-way: fire one task at bantam-dev + bantam-regular +
   // claude-code + codex, grade each, and compile one summary with any
@@ -7108,6 +7134,7 @@ bantam bench [fixtureDir ...] [--repeat N]     reliability: grammar ON vs OFF, m
 bantam runs [workspace] [--chat-storage home|project]   list saved runs, newest first
 bantam runlens <artifact.json> [--json]
                                   digest one run artifact: header, cache reuse, action histogram, timeline, gate rejections
+bantam save-examples <module.py> ... [--out test_examples.py]   preview or save Python tests
 bantam skills                     list the learned-skills library
 bantam web [--workspace .] [--port 4173] [--chat-storage home|project]    Serve chat on this computer
 bantam health [--endpoint http://localhost:8085]

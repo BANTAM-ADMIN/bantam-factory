@@ -330,7 +330,7 @@ export class ModelClient {
     }
     if (opts.actTemperature !== undefined || envActTemperature?.trim()) this.pinned.add("actTemperature");
     this.cachePrompt = opts.cachePrompt ?? true;
-    this.contextPreflightTimeoutMs = opts.contextPreflightTimeoutMs ?? 5000;
+    this.contextPreflightTimeoutMs = opts.contextPreflightTimeoutMs;
     // Opt-in chat transport (see src/chat-transport.js). `null` means the byte-
     // fidelity gate has not run yet; it runs once, on the first request, and a
     // failure pins this to false for the session.
@@ -603,6 +603,16 @@ export class ModelClient {
 
   // Learn the usable window from the actual selected runtime's receipt rather
   // than guessing from a model name or applying the local-model history cap.
+  // A loopback worker may be waking after lending its GPU to a render.
+  // Match the Factory bound, keep explicit overrides, and follow endpoint
+  // changes without increasing the remote default or resending a request.
+  get contextPreflightTimeoutMs() {
+    return this.configuredPreflightTimeoutMs
+      ?? (localModelEndpoint(this) ? Math.min(30_000, this.timeoutMs) : 5000);
+  }
+
+  set contextPreflightTimeoutMs(ms) { this.configuredPreflightTimeoutMs = ms; }
+
   get contextWindowTokens() {
     if (this.codex) return this.codexRuntime?.contextWindowFor?.(this.modelName) ?? null;
     // An OpenAI-compatible server states its own window on /v1/models; health()

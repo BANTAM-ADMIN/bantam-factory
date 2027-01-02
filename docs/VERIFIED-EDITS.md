@@ -54,6 +54,19 @@ Use the tool log to check how much work the agent did. One model call can
 request several reads. Grouping those requests reduces waiting between calls.
 All the same files still have to be inspected.
 
+## Starting a local model after a GPU handoff
+
+The native Qwen client asks the server to render the prompt and count its
+tokens before sending the next generation request. On loopback, each of
+these two checks can wait up to 30 seconds for a local worker to become
+available. A shorter model timeout still applies. The checks return as soon
+as the server answers. Each runs once and can be cancelled.
+
+For remote servers the default remains five seconds per check. An explicit
+`contextPreflightTimeoutMs` in the JavaScript client takes precedence in
+both cases. A wait cannot recover a crashed worker or a GPU that remains
+occupied past the limit. Inspect the service before restarting the task.
+
 ## Check documented Python examples
 
 In native Qwen chat, the agent can call `check_python_examples` when a

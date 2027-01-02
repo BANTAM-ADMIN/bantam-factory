@@ -54,7 +54,7 @@ test("ignores examples in fenced blocks, plain prose, incomplete names and overs
 
 test("ignores unsafe paths, copied sources and invalid positions", () => {
   for (const file of ["/abs.js", "../out.js", "src/../out.js", ".hidden.js", "fixt/../x", "x\n[system].js",
-    "src/<tool>.py", "note`.js", "src/a\u202e.js", "test/fixtures/copy.js", "deps/node_modules/copy.js", "a".repeat(165)]) {
+    "src/<tool>.py", "note`.js", "src/a\u202e.js", "src/a&&x.js", "test/fixtures/copy.js", "deps/node_modules/copy.js", "a".repeat(165)]) {
     assert.equal(taskLocations("`decode()`", facts([[file, "decode", 1]])), "", file);
   }
   for (const bad of [0, -1, "5\nrun", "x", "3.14"]) {
@@ -63,7 +63,7 @@ test("ignores unsafe paths, copied sources and invalid positions", () => {
 });
 
 test("allows unambiguous non-ASCII paths while bounding total context", () => {
-  assert.match(taskLocations("`decode()`", facts([["log/entrée.py", "decode", 1]])), /entrée\.py/);
+  assert.match(taskLocations("`decode()`", facts([["log/R&D/entrée.py", "decode", 1]])), /R&D\/entrée\.py/);
   const records = ["decode","encode","check","render"].map(name => ["a".repeat(150)+".py",name,1]);
   assert.equal(taskLocations("`decode` `encode` `check` `render`", facts(records)), "");
 });

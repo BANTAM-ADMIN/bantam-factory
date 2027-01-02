@@ -19,7 +19,7 @@ export function taskLocations(task, ground) {
       if (files.length !== 1) continue;
       const rel = files[0][0];
       if (typeof rel !== "string" || rel.length > 160 || isFrozenCopyPath(rel)
-          || !/^[\p{L}\p{M}\p{N}_ -][\p{L}\p{M}\p{N}_ ()/.-]*$/u.test(rel)
+          || !/^[\p{L}\p{M}\p{N}_-][\p{L}\p{M}\p{N}_ &()/.-]*$/u.test(rel) || rel.includes("&&")
           || rel.split("/").some(s => !s || s.startsWith(".") || s.trim() !== s)) continue;
       const rows = ground.db.query("defined_at", rel, name, "?");
       if (rows.length !== 1 || !/^[1-9]\d{0,8}$/.test(rows[0][2])) continue;

@@ -148,3 +148,10 @@ These bounded reminders are a chance to repair the work. A final answer,
 an exit code and a passing project test each tell you something different.
 For a release, verify the saved artifact independently and keep the result
 with the version you tested.
+
+### Testing the edited code
+
+Use the real module when you check a change. After an edit, Bantam can
+remind you to import it when an inline Python or Node command defines a
+named function. Independent test helpers are useful for computing expected
+results. The reminder is advisory and leaves the check and its result intact.

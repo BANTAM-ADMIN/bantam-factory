@@ -9,19 +9,41 @@
 // complete implementation in ONE write, the complete suite in ONE write,
 // one representation shared end to end (the suite imports the
 // implementation's own constants), verify when the seam is complete.
-const INLINE_EXEC_RE = /\b(?:python3?\s+-c|node\s+(?:-e|--eval))\b/;
+import { codePositions } from "../collateral.js";
+import { shellSegments, splitShellWords } from "../shell-lex.js";
+
+// Scan the inline source only. A shell comment, a later argument or prose
+// such as "test each function against its examples" is common in real checks.
+function definesInlineFunction(segment) {
+  const words = splitShellWords(segment);
+  let i = 0;
+  while (/^[A-Za-z_]\w*=/.test(words[i] ?? "")) i++;
+  const exe = words[i]?.split("/").at(-1);
+  const flag = words[i + 1];
+  const source = words[i + 2];
+  if (!source) return false;
+  let declaration;
+  if (/^python3?$/.test(exe) && flag === "-c") {
+    declaration = /\bdef\s+[A-Za-z_]\w*\s*\(/g;
+  } else if (exe === "node" && (flag === "-e" || flag === "--eval")) {
+    declaration = /\bfunction(?:\s*\*\s*|\s+)[A-Za-z_$][\w$]*\s*\(/g;
+  } else {
+    return false;
+  }
+  const code = codePositions(source);
+  for (const match of source.matchAll(declaration)) {
+    if (code[match.index]) return true;
+  }
+  return false;
+}
 
 export function importDontRetypeSteer(command, { editedSourceFiles = 0, priorSteers = 0 } = {}) {
-  if (priorSteers >= 2) return null;
+  if (!editedSourceFiles || priorSteers >= 2) return null;
   const c = String(command ?? "");
-  if (!INLINE_EXEC_RE.test(c)) return null;
-  if (!/\bdef\s+\w+|\bfunction\s+\w+/.test(c)) return null;
-  if (!editedSourceFiles) return null;
-  return "[probe-discipline] This probe re-TYPES definitions inline instead of importing the module you have "
-    + "been editing. A retyped copy is evidence about the copy, not the workspace — the two diverge from the "
-    + "first edit. Import the real module (e.g. `python -c \"import mod; ...\"`) so the probe tests the bytes "
-    + "that the suite will judge.";
+  if (!/\b(?:def|function)\b/.test(c) || !shellSegments(c).some(definesInlineFunction)) return null;
+  return "[probe-discipline] If the inline function recreates edited behavior, import the real module and test it directly. Independent test helpers are fine.";
 }
+
 
 export function greenfieldBuildShapeNote(task, workspaceFiles = []) {
   const t = String(task ?? "");

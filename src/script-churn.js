@@ -71,14 +71,14 @@ export function throwawayFamily(path) {
 /**
  * Call once per turn with the action. Tracks distinct numbered throwaway scripts
  * per family; when one family passes the threshold, returns a steer to consolidate.
- * Only `write_file` creating a NEW numbered script counts (re-writing the same
- * path does not inflate the count).
+ * A path contributes once. A single invocation checking an entire family
+ * of numbered modules is already batched and is excluded.
  */
 export function assessScriptChurn(action, state, defaults = CHURN_DEFAULTS) {
   const quiet = { steer: false };
   if (!action) return quiet;
 
-  // A loop whoseevery iteration ends in the model LOOKING at something cannot be
+  // A loop whose every iteration ends in the model LOOKING at something cannot be
   // scripted away — the decision is perception. gcode-to-text (2026-08-21) wrote
   // render_v1 … render_v11, each rendering a toolpath and each followed by
   // `view_image text_v<n>.png`. The generic "write one script that runs the whole
@@ -98,26 +98,29 @@ export function assessScriptChurn(action, state, defaults = CHURN_DEFAULTS) {
     state.visual = true;
   }
 
-  // Gather every throwaway-numbered file this action mentions — in its path
-  // (write_file/replace) AND anywhere in its shell command (create, run, cat, ...).
-  const mentions = [];
-  if (typeof action.p === "string") mentions.push(...throwawayMentions(action.p));
-  if (typeof action.c === "string") mentions.push(...throwawayMentions(action.c));
-  if (!mentions.length) return quiet;
-
-  let fam = null;
+  // Looking at existing files is not evidence of creating new scripts.
+  // A batch check can also pass dozens of numbered sources as arguments.
+  // Ignore that family for this invocation without consuming its next fire
+  // or losing prior evidence. Small increments still count (e.g. 4 -> 6).
+  let mentions;
+  if (action.a === "write_file") mentions = throwawayMentions(action.p);
+  else if (action.a === "shell") mentions = throwawayMentions(action.c);
+  else return quiet;
+  const batch = new Map();
   for (const { family, key } of mentions) {
-    fam = family;
-    let set = state.families.get(family);
-    if (!set) { set = new Set(); state.families.set(family, set); }
-    set.add(key);
+    if (!batch.has(family)) batch.set(family, new Set());
+    batch.get(family).add(key);
   }
-  // Fire on the family that has accumulated the most (in case several appear).
-  let biggest = null;
-  for (const [f, set] of state.families) {
-    if (!biggest || set.size > state.families.get(biggest).size) biggest = f;
+  let fam = null;
+  for (const [family, keys] of batch) {
+    if (keys.size > 1 && keys.size >= defaults.familyThreshold) continue;
+    const paths = state.families.get(family) ?? new Set();
+    const count = paths.size;
+    for (const key of keys) paths.add(key);
+    state.families.set(family, paths);
+    if (paths.size > count && (!fam || paths.size > state.families.get(fam).size)) fam = family;
   }
-  fam = biggest;
+  if (!fam) return quiet;
   const set = state.families.get(fam);
   if (set.size < defaults.familyThreshold || state.fires >= defaults.maxFires) return quiet;
   // Fire on CROSSING the threshold, not on landing exactly on it.
@@ -147,11 +150,9 @@ export function assessScriptChurn(action, state, defaults = CHURN_DEFAULTS) {
     family: fam,
     count: set.size,
     message:
-      `\n\n[churn] You have created ${set.size} throwaway scripts named ${fam}1, ${fam}2, … — a new one almost every turn. `
-      + `That is hand-cranking an iteration one model-turn at a time, and it will exhaust your turn budget before it converges. `
-      + `STOP making numbered scripts. Write ONE script that runs the whole loop itself: it tries each candidate, checks the `
-      + `result, and either prints the answer or reports what it learned — all in a single execution. Then you read its output in ONE turn. `
-      + `Reserve your turns for decisions the script cannot make, not for cranking a loop a computer can run.`
+      `\n\n[churn] You have used ${set.size} numbered scripts with the stem "${fam}" across several turns. `
+      + `If they are successive attempts at the same job, write ONE script that runs the whole loop, `
+      + `checks each result and reports the findings in one turn. Keep independent project files separate.`
       + (state.visual
         ? `\n[churn/visual] Each of your iterations ends with YOU looking at an image, so the per-iteration decision is `
           + `perception and no script can make it — but that does not mean one turn per attempt. BATCH THE LOOK: generate `

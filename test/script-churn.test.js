@@ -224,3 +224,31 @@ test("a visual loop is recognised from the scripts, not just from a view_image a
   assert.ok(computeMsg);
   assert.doesNotMatch(computeMsg, /\[churn\/visual\]/, "a compute loop keeps the plain advice");
 });
+
+test("one batched check of numbered inputs does not spend a churn warning", () => {
+  const s = createChurnState();
+  const paths = Array.from({length: 12}, (_,i)=>"units/chapter_"+(i+1)+".py");
+  for (const p of paths) {
+    for (const a of ["read_file", "replace", "search"]) assert.equal(assessScriptChurn({a,p},s).steer,false);
+  }
+  for (let i=0; i<6; ++i) {
+    assert.equal(assessScriptChurn({a:"shell", c:"python3 review.py "+paths.join(" ")},s).steer,false);
+  }
+  assert.equal(s.families.size,0);
+  assert.equal(s.fires,0);
+  for (let i=0; i<5; ++i) {
+    const r = assessScriptChurn({a:"shell", c:"python3 trial"+i+".py "+paths.join(" ")},s);
+    assert.equal(r.steer,i===4);
+  }
+  assert.equal(s.families.get("trial").size,5);
+  assert.equal(s.families.has("chapter"),false);
+});
+
+test("a batch leaves an in-progress family counter intact", () => {
+  const s=createChurnState();
+  for(let i=1;i<5;i++) assessScriptChurn({a:"write_file",p:"run"+i+".sh"},s);
+  assert.equal(assessScriptChurn({a:"shell",c:"bash build.sh run1.sh run2.sh run3.sh run4.sh run5.sh"},s).steer,false);
+  const next=assessScriptChurn({a:"shell",c:"bash run5.sh"},s);
+  assert.equal(next.steer,true);
+  assert.equal(next.count,5);
+});

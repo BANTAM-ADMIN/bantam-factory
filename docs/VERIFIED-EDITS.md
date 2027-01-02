@@ -62,6 +62,17 @@ Python sources. This shortcut requires the shell tool, offline Docker and
 Python 3 in the image. It sends an ordinary shell action through the existing
 executor. It does not grant a new permission.
 
+For a series of successful Python patches, the model can see a reminder
+to run the example check once after the edits. This reminder appears only
+when the check and the shell are both available. It does not run a test or
+establish that any behavior passed.
+
+If no verification command is configured, the agent looks for a project
+suite or a check the user specified. In a project without a suite, it can
+exercise the changed behavior directly. Review the command and result in
+the log. Avoid running the same examples again by hand unless you need to
+investigate a failure or test another case.
+
 A small module might contain this example.
 
 ```python

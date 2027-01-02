@@ -22,6 +22,7 @@ import { openWorkerControl } from "../src/foreman-worker-control.js";
 import { ModelClient, detectEndpoint } from "../src/model.js";
 import { DEFAULT_SANDBOX_IMAGE } from "../src/executor.js";
 import { elideMiddle, visibleWidth, wrapPlain } from "../src/logic/first-screen.js";
+import { workflowCommand } from "../src/saved-workflows.js";
 import { palette, sessionBanner, answerHeading, answerLine, completeCommand, commandAlias } from "../src/logic/chat-display.js";
 import { detectCodex } from "../src/logic/codex-detect.js";
 import { loadConnection, saveConnection, clearConnection, confirmCodexConsent, discoverOpenAiServers } from '../src/first-run.js';
@@ -4620,6 +4621,10 @@ async function repl() {
       } else emit("  Finish or stop this request before changing swarm mode.");
       return;
     }
+    if (running && tty && /^[:/]workflow(?:\s|$)/i.test(s.trim())) {
+      emit("  Finish this request before using a saved workflow.");
+      return;
+    }
     if (running && tty && handleMaxTurnsCommand(s)) return;
     if (running && tty && /^:compact(?:\s|$)/i.test(s)) {
       pending.push(s);
@@ -5900,7 +5905,12 @@ async function repl() {
       continue;
     }
 
-    const selfImproveRequest = parseSelfImproveRequest(request);
+    // Expand only at the model boundary. Saved text cannot re-enter local
+    // command routing or invoke a second saved workflow.
+    const workflow = workflowCommand(request);
+    if (workflow?.message) { emit(workflow.message); continue; }
+    if (workflow?.request) request = workflow.request;
+    const selfImproveRequest = workflow ? null : parseSelfImproveRequest(request);
     if (selfImproveRequest?.help) {
       console.log(selfImproveUsage());
       continue;

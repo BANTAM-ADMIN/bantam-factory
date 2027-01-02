@@ -32,6 +32,11 @@ bantamfactory web         # Print a private browser link on this computer
   CLI session, including approval prompts. It loads its terminal assets on demand.
   If you open it before sending a message, choose **Connect** to start the CLI.
 
+[Save a workflow](docs/SAVED-WORKFLOWS.md) with `/workflow save review Summarize the requested file without editing it.`
+In the terminal, `/workflow run review README.md` starts the task.
+In the browser, **Workflows** puts the instructions in your composer for review.
+Listing or saving a workflow uses no model calls. Use `/quit` to leave terminal chat.
+
 Replies stream by default in both views. On a native Qwen4 chat, you can
 read the draft as the answer arrives. The terminal shows the latest lines
 above your input. The browser displays the growing answer in the current

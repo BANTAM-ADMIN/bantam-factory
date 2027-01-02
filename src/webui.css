@@ -1812,3 +1812,63 @@ dialog::backdrop {
 .memory-receipt.unavailable {
   color: var(--red);
 }
+
+.workflow-dialog {
+  width: 510px;
+}
+.workflow-dialog .dialog-heading {
+  margin-bottom: 12px;
+  align-items: flex-start;
+}
+.workflow-dialog textarea {
+  resize: vertical;
+  min-height: 110px;
+  line-height: 1.6;
+}
+.workflow-dialog textarea[readonly] {
+  border-color: #3c4455;
+  background: var(--bg);
+}
+.workflow-dialog textarea:focus {
+  outline: 2px solid var(--accent);
+}
+.workflow-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 15px;
+}
+#workflowRemove {
+  color: var(--red);
+  margin-right: auto;
+}
+#workflowStatus {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.6;
+  margin: 9px 0;
+}
+#workflowStatus.error {
+  color: var(--red);
+}
+.workflow-actions .primary {
+  background: var(--accent);
+  color: #211b12;
+  border: 0;
+  font-weight: 700;
+}
+.workflow-actions .primary:hover {
+  background: #ffca7f;
+}
+@media(max-width: 570px) {
+  #workflowBtn span { display: none; }
+  #workflowBtn { padding: 10px; }
+  #workflowBtn svg { width: 19px; height: 19px; }
+  .workflow-dialog { padding: 18px; }
+  .workflow-actions .button { padding: 8px 10px; }
+}
+@media(max-width: 370px) {
+  #composerTools span { display: none; }
+  #composerTools svg { width: 19px; height: 19px; }
+}

@@ -12,6 +12,7 @@ import http from "node:http";
 import os from "node:os";
 import fs from "node:fs";
 import { randomBytes } from "node:crypto";
+import { workflowStore, expandWorkflow } from "./saved-workflows.js";
 import { createWebChats } from "./web-chats.js";
 import { createWebIntegrations } from "./web-integrations.js";
 import {
@@ -25,6 +26,7 @@ const WEB_VERSION = JSON.parse(
   fs.readFileSync(new URL("../package.json", import.meta.url), "utf8"),
 ).version;
 const WEB_ASSETS = new Map([
+  ["web-workflows.js", [new URL("./web-workflows.js", import.meta.url), "text/javascript"]],
   ["webui.js", [new URL("./webui.js", import.meta.url), "text/javascript"]],
   ["xterm.js", [new URL("./web-assets/xterm.js", import.meta.url), "text/javascript"]],
   ["addon-fit.js", [new URL("./web-assets/addon-fit.js", import.meta.url), "text/javascript"]],
@@ -91,6 +93,7 @@ export function createBantamServer({
   listDir,
   setWorkspace,
   webSession = null,
+  workflows = null,
   maxBody = 200_000,
 }) {
   let busy = false;
@@ -186,6 +189,50 @@ export function createBantamServer({
     } catch (error) {
       res.writeHead(404, { "content-type": "application/json" });
       return res.end(JSON.stringify({ error: error.message }));
+    }
+    if (p === "/api/workflows") {
+      const reply = (status, data) => {
+        if (res.writableEnded) return;
+        res.writeHead(status, {
+          "content-type": "application/json",
+          "cache-control": "no-store",
+        });
+        res.end(JSON.stringify(data));
+      };
+      if (!webSession) return reply(503, { error: "Start the chat host first." });
+      const failed = (e) => reply(400, { error: e.code ? "Cannot open saved workflows." : e.message });
+      if (req.method === "GET") {
+        try { return reply(200, { names: (workflows ?? workflowStore()).list() }); }
+        catch (e) { return failed(e); }
+      }
+      if (req.method !== "POST") return reply(405, { error: "Use GET or POST." });
+      if (!/^application\/json(?:\s*;|$)/i.test(req.headers["content-type"] ?? ""))
+        return reply(415, { error: "Expected JSON." });
+      const chunks = [];
+      let bytes = 0;
+      req.on("data", chunk => {
+        bytes += chunk.length;
+        if (bytes > 65536) return reply(413, { error: "Workflow request too large." });
+        chunks.push(chunk);
+      });
+      req.on("end", () => {
+        if (res.writableEnded) return;
+        try {
+          const { action, name, text, input = "" } = JSON.parse(Buffer.concat(chunks).toString("utf8")) ?? {};
+          const store = workflows ?? workflowStore();
+          if (action === "save") return reply(201, store.save(name, text));
+          if (action === "remove") return reply(200, store.remove(name));
+          if (action === "show" && typeof input === "string") {
+            const item = store.show(name);
+            return reply(200, { ...item, draft: expandWorkflow(item, input) });
+          }
+          reply(400, { error: "Select a workflow action." });
+        } catch (e) {
+          if (e instanceof SyntaxError) return reply(400, { error: "Invalid JSON." });
+          failed(e);
+        }
+      });
+      return;
     }
     if (p === "/api/chats" || p.startsWith("/api/chats/")) {
       const json = (status, value) => {

@@ -10,15 +10,17 @@ export const palette = {
 
 const clean = (s) => stripVTControlCharacters(String(s ?? ""))
   .replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, " ");
-const shortcuts = [":help", ":model", ":swarm", ":stream", ":usage", ":context", ":compact", ":modes", ":max-turns"];
+const shortcuts = [":help", ":model", ":swarm", ":stream", ":usage", ":context", ":compact", ":modes", ":max-turns", ":workflow"];
 export function completeCommand(text) {
   if (!/^[:/][\w-]*$/.test(text)) return [[], text];
-  const results = shortcuts.map(cmd => text[0] + cmd.slice(1)).filter(cmd => cmd.startsWith(text));
+  const commands = text.startsWith("/") ? [...shortcuts, ":quit", ":exit"] : shortcuts;
+  const results = commands.map(cmd => text[0] + cmd.slice(1)).filter(cmd => cmd.startsWith(text));
   return [results, text];
 }
 
 // Match a whole command name. Preserve paths, code and arbitrary requests.
 export function commandAlias(line) {
+  if (/^\/(?:quit|exit)$/i.test(line)) return ":q";
   const first = /^\/([\w-]+)(?=\s|$)/.exec(line);
   if (!first || !shortcuts.includes(":" + first[1])) return line;
   return ":" + line.slice(1);

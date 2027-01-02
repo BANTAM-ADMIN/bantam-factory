@@ -95,3 +95,24 @@ test("wired: a run that thrashes on replace gets the audit in its observation", 
   assert.match(String(result.turns[1].observation), /\[context-audit\] 2 consecutive edits to target\.js/);
   assert.equal(result.metrics.contextAudits, 1);
 });
+
+test("slow applied edits retain the clock and the next warning for a genuine problem", () => {
+  const s = new ContextAuditSentinel({ maxWallAudits: 1 });
+  let now = 0;
+  const tick = (ms, event = {}) => s.note({ ...event, now: (now += ms) });
+  for (let i = 0; i < 6; i++) assert.equal(tick(3000), null);
+  const action = { a: "patch", edits: [{ p: "a.txt" }, { p: "b.txt" }] };
+  assert.equal(tick(45000, { action, editOutcome: { applied: true, paths: ["a.txt", "b.txt"] } }), null);
+  assert.equal(tick(3000), null, "the patch interval ended with its own turn");
+  assert.equal(tick(50000, { action: R, observation: OK }), null, "archived successful edit");
+  assert.match(tick(40000, { action: R, observation: FAIL }), /That turn took 40s/);
+  assert.match(tick(3000, { action: R, observation: FAIL }), /2 consecutive edits/);
+});
+
+test("a typed failure takes priority over apparently successful prose", () => {
+  const s = new ContextAuditSentinel();
+  for (let i = 1; i <= 6; i++) s.note({ now: i * 3000 });
+  const action = { a: "write_file", p: "report.md" };
+  const note = s.note({ action, editOutcome: { applied: false, reason: "other" }, observation: "wrote report.md", now: 58000 });
+  assert.match(note, /That turn took 40s/);
+});

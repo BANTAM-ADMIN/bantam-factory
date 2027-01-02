@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1112 1254" role="img" aria-labelledby="title">
+  <title id="title">Bantam in stride</title>
+  <defs>
+    <linearGradient id="feather" x2=".7" y2="1">
+      <stop stop-color="#fff2d2"/><stop offset="1" stop-color="#ffe3b6"/>
+    </linearGradient>
+    <linearGradient id="comb" x2=".1" y2="1">
+      <stop stop-color="#ff5244"/><stop offset=".52" stop-color="#fb3c36"/><stop offset="1" stop-color="#c91d26"/>
+    </linearGradient>
+    <linearGradient id="wing" x2=".42" y2="1">
+      <stop stop-color="#ff9a25"/><stop offset="1" stop-color="#f5741e"/>
+    </linearGradient>
+  </defs>
+  <g stroke="#09152a" stroke-width="16" stroke-linejoin="round" stroke-linecap="round">
+    <path fill="url(#wing)" d="M506 1016L438 1146C360 1146 344 1224 370 1216C477 1194 561 1256 596 1219C682 1229 632 1112 505 1161L584 1053Z"/>
+    <path fill="#09152a" stroke="none" d="M518 1166Q579 1168 582 1217L597 1218Q590 1168 518 1166"/>
+    <path fill="url(#wing)" d="M795 952Q869 998 908 1060C975 940 1067 970 1072 1021Q1074 1042 1055 1052C1048 1089 992 1058 944 1126C905 1181 875 1208 861 1172C849 1135 884 1100 793 1067L731 1023Z"/>
+    <path fill="#09152a" stroke="none" d="M893 1097Q898 1059 913 1034L923 1047ZM948 1052C987 997 1058 1002 1063 1051L1049 1058C1051 1014 995 1007 948 1052M698 1046L796 1096Q837 1013 885 1002L796 971Z"/>
+    <path fill="#00485c" d="M521 773C536 494 367 278 165 381C63 433 9 563 54 665C199 474 348 604 398 757Z"/>
+    <path fill="#12bebc" stroke="none" d="M54 641C10 353 389 237 485 555C379 367 88 397 54 641"/>
+    <path fill="#061e35" stroke="none" d="M55 653C182 492 376 464 468 757L401 767Q268 448 55 653"/>
+    <path fill="#00485c" d="M475 772C379 498 5 638 165 923C181 827 294 740 411 852Z"/>
+    <path fill="#11bfbd" stroke="none" d="M138 854C79 631 316 543 444 724C359 635 170 673 138 854"/>
+    <path fill="url(#comb)" d="M893 340C933 100 604-69 543 86Q532 110 570 158C318 40 246 297 466 287C362 365 447 438 548 380L680 328Z"/>
+    <path fill="#b81e25" stroke="none" d="M397 267Q523 178 674 255Q612 174 578 156L554 111C605 192 777 175 875 321L646 331L499 383Q451 399 438 377Q502 315 648 309Q532 222 397 267"/>
+    <path fill="url(#feather)" d="M605 677Q664 630 684 601Q630 612 585 562Q607 560 632 551Q556 547 525 458Q551 474 590 472C591 285 781 201 886 334L894 292C1010 383 938 488 954 562C961 656 1078 702 1051 817Q1030 786 1020 780Q1040 861 980 914L972 865C948 1022 705 1096 550 1014L490 822Z"/>
+    <path fill="#ebc494" stroke="none" d="M559 505Q612 539 689 514L643 573Q697 586 747 564Q705 629 657 645L696 596L717 590Q647 605 602 567L649 542Q591 544 559 505M687 1028C869 950 982 907 948 774Q985 825 987 883L969 854C940 1000 779 1050 687 1028"/>
+    <path fill="#09152a" stroke="none" d="M541 472Q607 481 690 440Q628 494 541 472M718 363C747 289 863 350 904 401Q750 313 718 363"/>
+    <ellipse cx="839" cy="425" rx="42" ry="62" transform="rotate(-14 839 425)" fill="#08162c" stroke="none"/>
+    <ellipse cx="830" cy="398" rx="14" ry="17" fill="#fff" stroke="none"/>
+    <path fill="url(#comb)" stroke-width="13" d="M926 497C815 646 994 706 968 607C1004 705 1066 631 987 558L954 501Z"/>
+    <path fill="#ffb21f" stroke-width="10" d="M885 484C946 439 898 408 970 412Q1020 420 1045 465L1016 472C973 541 913 521 885 484Z"/>
+    <path stroke="none" fill="#ffdf6a" d="M916 451C941 391 1000 426 1021 446Q953 410 916 451"/>
+    <path stroke="none" fill="#d86216" d="M892 487Q954 518 1006 477Q953 544 892 487"/>
+    <path fill="#09152a" stroke="none" d="M882 481C929 500 1017 461 1046 463L1018 475Q936 506 882 481"/>
+    <path fill="#00485c" d="M480 922C423 1083 564 1154 783 987L708 1048C793 1034 832 928 850 863C776 963 660 901 622 852Z"/>
+    <path stroke="none" fill="#00485c" d="M704 1017Q800 992 852 852Q787 938 689 889Z"/>
+    <path fill="url(#wing)" stroke-width="14" d="M360 931C328 918 441 665 650 656C840 645 853 731 778 839C714 935 544 987 437 975C397 969 445 929 448 929Q391 948 360 931Z"/>
+    <path fill="#cf5012" stroke="none" d="M429 820L457 903Q584 848 671 760L492 813ZM466 971Q602 965 644 940Q693 895 712 835C635 911 537 960 466 971"/>
+    <path fill="#ffda60" stroke="none" d="M421 797L463 751Q475 778 494 804Q585 790 677 756Q587 843 460 874Q432 842 421 797Z"/>
+  </g>
+</svg>

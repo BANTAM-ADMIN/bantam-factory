@@ -3,6 +3,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { stripVTControlCharacters } from "node:util";
+import { chatChanges } from "./chat-changes.js";
 import { chatStorage } from "./chat-storage.js";
 export function cleanWebOutput(value, request = "") {
   // Readline paints a temporary answer above the prompt, then moves
@@ -54,9 +55,13 @@ export async function canonicalWebAnswer(workspace, request, since) {
         continue;
       // A stopped run may have no final model summary. Keep its real
       // disposition, leaving prose to the terminal fallback in that case.
-      if (value.summary || value.error ||
-          ["interrupted", "blocked", "stopped", "error"].includes(value.disposition))
+      if (
+        value.summary || value.error ||
+        ["interrupted", "blocked", "stopped", "error"].includes(value.disposition)
+      ) {
+        const files = chatChanges(value.turns);
         return {
+          ...(files.length ? { files } : {}),
           text: value.summary || value.error || "",
           status: value.error ? "error" : value.disposition || "done",
           // Reuse existing telemetry. Never forward prompts, commands or raw
@@ -89,6 +94,7 @@ export async function canonicalWebAnswer(workspace, request, since) {
               }
             : {}),
         };
+      }
     } catch {}
   }
   return null;

@@ -15,11 +15,13 @@ test("workspace inspection reads real files and blocks traversal and symlink esc
   const root = path.join(base, "workspace");
   fs.mkdirSync(root);
   fs.mkdirSync(path.join(root, "images"));
+  fs.mkdirSync(path.join(root, ".bantam"));
   fs.writeFileSync(path.join(root, "hello.txt"), "Hello, factory.");
   fs.writeFileSync(path.join(base, "outside.txt"), "private");
   fs.symlinkSync(path.join(base, "outside.txt"), path.join(root, "escape.txt"));
   const listing = listWorkspaceFiles(root, ".");
   assert.equal(listing.entries[0].name, "images");
+  assert.equal(listing.entries.some((entry) => entry.name === ".bantam"), false);
   assert.equal(
     listing.entries.some((e) => e.name === "escape.txt"),
     false,

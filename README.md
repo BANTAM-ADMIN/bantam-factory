@@ -22,20 +22,31 @@ bantamfactory             # Terminal chat
 bantamfactory web         # Print a private browser link on this computer
 ```
 
-- **Terminal** · Check your workspace, model, sandbox and test command at a glance.
-  Type `/help` or `:help` for commands. Tab completes shortcuts such as `/model`,
-  `/usage`, `/context` and `/swarm`. Ctrl-C interrupts a task. To bring back the
-  end-of-reply crow, use `:rooster on` or start with `--rooster`.
-- **Browser** · Open the printed URL and keep it private. Pick the project folder,
-  edit a suggested request, or use Ctrl-K (⌘K on macOS) to search commands.
-  Expand **Activity** for details. **Terminal** opens the same browser chat's
-  CLI session, including approval prompts. It loads its terminal assets on demand.
-  If you open it before sending a message, choose **Connect** to start the CLI.
+Choose the folder at the top, then type what you want Bantam to do.
+After an edit, select **Open** under the reply to inspect the current file.
+Use **Files** to browse the project. **Ask about this file** adds a removable
+reference to your next message. Nothing is sent until you ask a question.
 
-[Save a workflow](docs/SAVED-WORKFLOWS.md) with `/workflow save review Summarize the requested file without editing it.`
+- **Terminal** — Click a file or press Tab to move into the side pane.
+  Use the arrow keys and Enter to open it. Press Enter again to ask about it.
+  Esc returns to chat. Drag the divider to resize the panes. F1 shows your model,
+  folder, sandbox and test command. F2 toggles Files and F3 opens recent chats.
+  Ctrl-O changes folders, Ctrl-N starts a new chat and Ctrl-C stops a task.
+  On small screens the side pane takes the full width.
+- **Browser** — The **…** menu holds **Saved prompts**, **Commands** and
+  **Open terminal**. Ctrl-K (⌘K on macOS) also opens the commands list. Expand
+  **Activity** under a reply for details. The embedded terminal connects to
+  this browser chat's CLI session, including approval prompts.
+- **Keyboard and scripts** — Type `/help` for commands. Tab completes shortcuts
+  such as `/model` and `/usage`. Alt-Enter adds a line. Use `/quit` to exit.
+  For the original scrolling terminal, run `BANTAM_TERMINAL=plain bantamfactory`.
+  Piped sessions keep their line-oriented output. `NO_COLOR=1` keeps the
+  interactive layout in monochrome.
+
+[Save a reusable prompt](docs/SAVED-WORKFLOWS.md) with `/workflow save review Summarize the requested file without editing it.`
 In the terminal, `/workflow run review README.md` starts the task.
-In the browser, **Workflows** puts the instructions in your composer for review.
-Listing or saving a workflow uses no model calls. Use `/quit` to leave terminal chat.
+In the browser, **Saved prompts** puts the instructions in your draft for review.
+Saving and listing prompts use no model calls.
 
 Replies stream by default in both views. On a native Qwen4 chat, you can
 read the draft as the answer arrives. The terminal shows the latest lines

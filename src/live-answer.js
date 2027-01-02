@@ -6,7 +6,7 @@ import { wrapPlain } from "./logic/first-screen.js";
 import { answerLine } from "./logic/chat-display.js";
 import { answerDecoder } from "./logic/answer-draft.js";
 
-export function liveAnswer({ rl, output, prompt, paint, now = Date.now, web = process.env.BANTAM_WEB_DRAFTS === "1" }) {
+export function liveAnswer({ rl, output, prompt, paint, onDraft, now = Date.now, web = process.env.BANTAM_WEB_DRAFTS === "1" }) {
   let decode = answerDecoder(), previous = "", lastAt = 0, prefix = "", sent = "";
   let firstDraftAt = null;
   const writeDelta = (text) => {
@@ -23,7 +23,8 @@ export function liveAnswer({ rl, output, prompt, paint, now = Date.now, web = pr
   const reset = () => {
     if (!prefix) return;
     prefix = "";
-    redrawInput(rl, prompt());
+    if (onDraft) onDraft("");
+    else redrawInput(rl, prompt());
   };
   const clear = (drop = true) => {
     decode = answerDecoder();
@@ -40,6 +41,12 @@ export function liveAnswer({ rl, output, prompt, paint, now = Date.now, web = pr
     if (prefix && at - lastAt < 50) return;
     lastAt = at;
     writeDelta(text);
+    if (onDraft) {
+      prefix = "active";
+      onDraft(text);
+      if (firstDraftAt === null && /\S/.test(text)) firstDraftAt = at;
+      return;
+    }
     const width = Math.max(8, Math.min(100, (output.columns || 80) - 5));
     const rows = Math.max(1, Math.min(8, (output.rows || 24) - 6));
     const safe = text.slice(-width * (rows + 1))

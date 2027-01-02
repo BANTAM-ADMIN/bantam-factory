@@ -41,6 +41,7 @@ const WEB_ASSETS = new Map([
     "barlow-condensed-800.ttf",
     "bantam-mark.svg",
     "bantam-mark-original.svg",
+    "bantam.svg",
   ].map((name) => [
     name,
     [

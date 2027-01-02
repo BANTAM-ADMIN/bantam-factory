@@ -28,7 +28,8 @@ export function listWorkspaceFiles(root, relative) {
   const entries = fs
     .readdirSync(file.target, { withFileTypes: true })
     .filter(
-      (entry) => ![".git", "node_modules", "__pycache__"].includes(entry.name),
+      (entry) => ![".git", ".bantam", "node_modules", "__pycache__"].includes(entry.name) &&
+        !/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/u.test(entry.name),
     )
     .flatMap((entry) => {
       try {

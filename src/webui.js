@@ -93,7 +93,7 @@ function clearPendingSend(pending) {
   } catch {}
 }
 const COMMANDS = [
-  ["Chat", "Saved workflows", ":workflow"],
+  ["Chat", "Saved prompts", ":workflow"],
   ["Swarm", "Worker status", ":swarm status"],
   ["Swarm", "Use parallel workers", ":swarm"],
   ["Swarm", "Stop using workers", ":swarm off"],
@@ -221,6 +221,8 @@ function showView(next, { navigate = true } = {}) {
     next;
   if (!["chat", "integrations", "factory"].includes(next)) next = "chat";
   view = next;
+  $("backToChat").hidden = next === "chat";
+  if (next !== "chat") $("filesDialog").close();
   document
     .querySelectorAll("main>section")
     .forEach((el) => (el.hidden = el.id !== "view-" + next));
@@ -250,6 +252,7 @@ function renderHistory() {
   $("history").replaceChildren();
   const query = $("chatFilter").value.trim().toLowerCase();
   for (const chat of chats) {
+    if (chat.title === "New chat" && !chat.running && !chat.messageCount) continue;
     if (query && !chat.title.toLowerCase().includes(query)) continue;
     const link = document.createElement("a");
     link.className = "chat-link" + (chat.id === chatId ? " active" : "");
@@ -266,6 +269,8 @@ function renderHistory() {
     $("history").append(link);
   }
   $("emptyHistory").hidden = !query || !!$("history").childElementCount;
+  document.querySelector(".recent-heading").hidden =
+    !query && !$("history").childElementCount && $("chatFilter").hidden;
 }
 async function refreshChats() {
   const result = await api("chats");
@@ -392,7 +397,8 @@ function updateState(next) {
   if (next.chatId) chatId = next.chatId;
   if (next.chat) {
     const existing = chats.findIndex((item) => item.id === next.chat.id);
-    const changed = existing < 0 || chats[existing].title !== next.chat.title;
+    const changed = existing < 0 || chats[existing].title !== next.chat.title ||
+      !!chats[existing].messageCount !== !!next.chat.messageCount;
     if (existing >= 0) chats[existing] = next.chat;
     else chats.unshift(next.chat);
     if (changed) renderHistory();
@@ -428,9 +434,8 @@ function updateWelcome() {
   const empty = messages.size === 0;
   $("welcome").hidden = !empty;
   $("view-chat").classList.toggle("fresh", empty);
-  $("starters").hidden = !empty || !!$("task").value.trim() || !!attachments.length;
   $("sendBtn").disabled =
-    sending || !online || (!$("task").value.trim() && !attachments.length);
+    sending || !online || (!$("task").value.trim() && !attachments.some(item => item.image));
 }
 function inlineMarkdown(value) {
   let text = esc(value);
@@ -499,7 +504,7 @@ function markdown(value) {
 function decorateAnswer(el, message) {
   const head = document.createElement("div");
   head.className = "answer-heading";
-  head.innerHTML = '<img alt="" width="21" height="21" src="/assets/bantam-mark-original.svg"/>Bantam';
+  head.innerHTML = '<img alt="" width="21" height="21" src="/assets/bantam-mark.svg"/>Bantam';
   el.prepend(head);
   if (message.status === "working") return;
   const info = document.createElement("span");
@@ -514,8 +519,15 @@ function decorateAnswer(el, message) {
     if (metrics?.verification && (!stop || metrics.verification !== "pass")) parts.push({pass:"Checks passed", fail:"Check failed", unverified:"Unverified"}[metrics.verification]);
     const elapsed = timed ? timing.replyMs : metrics?.durationMs;
     if (Number.isFinite(elapsed)) parts.push((elapsed / 1000).toFixed(1) + " s");
-    if (metrics?.turns) parts.push(metrics.turns + (metrics.turns === 1 ? " turn" : " turns"));
-    if (metrics?.calls) parts.push(metrics.calls + (metrics.calls === 1 ? " call" : " calls"));
+    const usage = [];
+    if (metrics?.turns) usage.push(metrics.turns + (metrics.turns === 1 ? " turn" : " turns"));
+    if (metrics?.calls) usage.push(metrics.calls + (metrics.calls === 1 ? " call" : " calls"));
+    if (usage.length) {
+      const note = document.createElement("div");
+      note.className = "response-timing";
+      note.textContent = usage.join("  ·  ");
+      el.querySelector("details summary")?.after(note);
+    }
   }
   info.textContent = parts.filter(Boolean).join("  ·  ");
   if (stop || ["fail","unverified"].includes(metrics?.verification)) info.className = "attention";
@@ -547,6 +559,35 @@ function decorateAnswer(el, message) {
     }
   };
   if (message.text) head.append(copy);
+}
+function showChanges(el, files) {
+  if (!Array.isArray(files) || !files.length) return;
+  const wrap = document.createElement("div");
+  wrap.className = "changed-files";
+  const title = document.createElement("div");
+  title.textContent = files.length === 1 ? "1 file changed" : files.length + " files changed";
+  wrap.append(title);
+  function add(start, end) {
+    for (const file of files.slice(start, end)) {
+      const item = document.createElement(file.removed ? "span" : "button");
+      item.className = "change-item";
+      item.innerHTML = icon("code") + "<b></b><span></span>";
+      item.querySelector("b").textContent = file.path;
+      item.title = file.path;
+      item.lastChild.textContent = file.removed ? "Removed" : "Open";
+      if (!file.removed) item.onclick = () => openFiles(file.path);
+      wrap.append(item);
+    }
+  }
+  add(0, 4);
+  if (files.length > 4) {
+    const more = document.createElement("button");
+    more.className = "text-button";
+    more.textContent = "Show " + (files.length - 4) + " more";
+    more.onclick = () => { more.remove(); add(4, files.length); };
+    wrap.append(more);
+  }
+  el.querySelector(".message-body").after(wrap);
 }
 function messageView(message) {
   // Adopt the server's message IDs without inserting a second copy of the
@@ -620,7 +661,10 @@ function messageView(message) {
           (message.activity ? "<pre>" + esc(message.activity) + "</pre>" : "") +
           "</details>"
         : "");
-  if (message.role === "assistant") decorateAnswer(el, message);
+  if (message.role === "assistant") {
+    decorateAnswer(el, message);
+    showChanges(el, message.files);
+  }
   if (message.status === "working") {
     const detail = el.querySelector("details");
     detail.ontoggle = () => { if (detail.open) refreshActivity(); };
@@ -893,7 +937,7 @@ async function submit(event) {
     else openCommands();
     return;
   }
-  if ((!draft && !attachments.length) || sending) return;
+  if ((!draft && !attachments.some(item => item.image)) || sending) return;
   const text = [
     draft,
     ...attachments.map(
@@ -1472,7 +1516,18 @@ async function inspectRecord(id, type) {
     $("recordBody").textContent = error.message;
   }
 }
+const taskHint = $("task").placeholder;
+function fileInDraft() { return filePath && attachments.some(a => a.path === filePath); }
+function showFileButton() {
+  const picked = fileInDraft();
+  $("useFile").querySelector("span").textContent = picked ? "Added to message" : "Ask about this file";
+  $("useFile").disabled = !fileBlob || !!picked;
+}
 function renderAttachments() {
+  const selected = attachments.filter(item => !item.image);
+  $("task").placeholder = selected.length === 1 ? "What should Bantam do with this file?"
+    : selected.length ? "What should Bantam do with these files?" : taskHint;
+  showFileButton();
   $("attachments").hidden = !attachments.length;
   $("attachments").innerHTML = attachments
     .map(
@@ -1480,8 +1535,8 @@ function renderAttachments() {
         '<div class="attachment">' +
         (item.preview
           ? '<img src="' + item.preview + '" alt="">'
-          : icon("folder")) +
-        "<span>" +
+          : icon("code")) +
+        '<span title="' + esc(item.path) + '">' +
         esc(item.name) +
         '</span><button type="button" data-remove-attachment="' +
         index +
@@ -1523,8 +1578,8 @@ function setWorkspaceLabel(path) {
   $("workspaceName").textContent =
     path.replace(/\/$/, "").split("/").at(-1) || path || "Workspace";
   $("workspaceName").title = path;
-  $("welcomeProject").textContent = $("workspaceName").textContent;
-  $("welcomeFolder").title = path;
+  $("folderBtn").title = "Change folder · " + path;
+  $("folderBtn").setAttribute("aria-label", "Change folder, currently " + path);
 }
 let pickDir = null,
   pickerRequest = 0;
@@ -1538,6 +1593,7 @@ async function browseWorkspace(dir) {
       "ls" + (dir ? "?dir=" + encodeURIComponent(dir) : ""),
     );
     if (request !== pickerRequest) return;
+    if (data.error) throw Error(data.error);
     pickDir = data.dir;
     $("manualPath").value = data.dir;
     $("pickerPath").textContent = data.dir;
@@ -1552,7 +1608,8 @@ async function browseWorkspace(dir) {
     };
     if (data.parent) entry("Parent folder", data.parent, true);
     for (const file of data.entries || []) entry(file.name, file.path);
-    $("pickUse").disabled = !!state.running;
+    $("pickUse").disabled = false;
+    $("pickUse").textContent = state.running && pickDir !== state.workspace ? "Switch folders" : "Use this folder";
   } catch (error) {
     if (request === pickerRequest)
       $("folderEntries").innerHTML =
@@ -1560,10 +1617,18 @@ async function browseWorkspace(dir) {
   }
 }
 function openWorkspace() {
-  if (state.running) {
-    toast("End this session before changing its workspace.", true);
+  if (chats.some(chat => chat.running && chat.id !== chatId)) {
+    toast("Another chat is open. End that session from its chat options to change folders.", true);
     return;
   }
+  if (state.running && (!state.ready || state.mode !== "chat" || state.prompt)) {
+    toast("Finish or stop the current task before changing folders.");
+    return;
+  }
+  $("pickNote").textContent = state.running
+    ? "Changing folders ends this session. Your previous chat stays in its original folder."
+    : "Bantam can read and change files in the folder you choose.";
+  $("filesDialog").close();
   $("pickerDialog").showModal();
   browseWorkspace();
 }
@@ -1590,7 +1655,7 @@ async function browseFiles(path = ".") {
     if (request !== fileRequest) return;
     fileDirectory = data.path;
     fileParent = data.parent;
-    $("filesPath").textContent = data.path;
+    $("filesPath").textContent = data.path === "." ? $("workspaceName").textContent : data.path;
     $("filesBack").disabled = !fileParent;
     $("fileEntries").replaceChildren();
     for (const file of data.entries) {
@@ -1617,6 +1682,8 @@ async function browseFiles(path = ".") {
 async function previewFile(path) {
   const request = ++fileRequest;
   releaseFile();
+  filePath = null;
+  fileBlob = null;
   $("fileEntries").hidden = true;
   $("filePreview").hidden = false;
   $("previewImage").hidden = true;
@@ -1642,6 +1709,7 @@ async function previewFile(path) {
       $("previewText").hidden = true;
     } else {
       const text = await blob.slice(0, 200000).text();
+      if (request !== fileRequest) return;
       $("previewText").textContent = text.includes("\0")
         ? "Download this binary file to inspect it."
         : text +
@@ -1649,15 +1717,23 @@ async function previewFile(path) {
             ? "\n\nPreview limited to 200 KB. Download for the complete file."
             : "");
     }
-    $("fileDownload").disabled = $("useFile").disabled = false;
+    $("fileDownload").disabled = false;
+    showFileButton();
   } catch (error) {
-    $("previewText").textContent = error.message;
+    if (request === fileRequest) $("previewText").textContent = error.message;
   }
 }
-function openFiles() {
-  closeDialogs();
-  $("filesDialog").showModal();
-  browseFiles();
+function openFiles(path) {
+  const dialog = $("filesDialog");
+  if (!dialog.open) {
+    if (matchMedia("(min-width: 1000px)").matches) dialog.show();
+    else dialog.showModal();
+    $("filesShortcut").setAttribute("aria-expanded","true");
+  }
+  if (typeof path === "string" && path.length) {
+    fileDirectory = path.includes("/") ? path.slice(0,path.lastIndexOf("/")) : ".";
+    previewFile(path);
+  } else browseFiles();
 }
 function download(blob, name) {
   const url = URL.createObjectURL(blob);
@@ -1680,6 +1756,7 @@ document.addEventListener("click", (event) => {
     return;
   }
   if (target.dataset.view) {
+    $("optionsDialog").close();
     showView(target.dataset.view);
     return;
   }
@@ -1762,16 +1839,10 @@ $("collapsePanel").onclick = () => {
   storage.set("collapsed", collapsed ? "yes" : "no");
   panel(collapsed);
 };
-$("filesShortcut").onclick = () => { sidebar(false); openFiles(); };
-$("terminalShortcut").onclick = openTerminal;
-$("welcomeFolder").onclick = openWorkspace;
-$("starters").onclick = (event) => {
-  const draft = event.target.closest("button")?.dataset.draft;
-  const input = $("task");
-  if (!draft || input.value.trim()) return;
-  input.value = draft;
-  input.dispatchEvent(new Event("input"));
-  input.focus();
+$("filesShortcut").onclick = () => {
+  sidebar(false);
+  if ($("filesDialog").open) $("filesDialog").close();
+  else openFiles();
 };
 $("searchChats").onclick = () => {
   const input = $("chatFilter");
@@ -1788,6 +1859,7 @@ $("menuBtn").onclick = () => sidebar(!$("sidebar").classList.contains("open"));
 $("sidebarScrim").onclick = () => sidebar(false);
 $("newChat").onclick = newChat;
 $("modelBtn").onclick = () => {
+  sidebar(false);
   $("modelDialog").showModal();
 };
 $("moreBtn").onclick = () => {
@@ -1854,11 +1926,11 @@ async function openWorkflows(draft) {
     if ($("task").value.trim() === draft) return editor.shortcut(draft);
   } catch {
     workflowUI = undefined;
-    toast("Could not open workflows. Reload the console and try again.", true);
+    toast("Could not open saved prompts. Reload the page and try again.", true);
   }
 }
 $("workflowBtn").onclick = () => openWorkflows();
-$("composerTools").onclick = $("otherTools").onclick = openCommands;
+$("otherTools").onclick = openCommands;
 $("stopBtn").onclick = stop;
 $("noticeAction").onclick = openTerminal;
 $("saveSettings").onclick = async () => {
@@ -1966,23 +2038,58 @@ $("pathForm").onsubmit = (event) => {
 $("pickUse").onclick = async () => {
   if (!pickDir) return;
   try {
-    const data = await api("workspace", { dir: pickDir });
+    const target = pickDir;
+    if (target === state.workspace) {
+      $("pickerDialog").close();
+      $("task").focus();
+      return;
+    }
+    if (sending || connecting) throw Error("Finish the current task before changing folders.");
+    $("pickUse").disabled = true;
+    if (state.running) {
+      if (!state.ready || state.mode !== "chat" || state.prompt || sending)
+        throw Error("Finish the current task before changing folders.");
+      await api("session/stop", {});
+      await untilStopped();
+    }
+    const data = await api("workspace", { dir: target });
     if (!data.ok) throw Error(data.error);
-    state.workspace = data.path || pickDir;
+    // A transcript, its event stream and every file reference belong to the
+    // previous project. Even an empty chat must start with a fresh subscription.
+    events?.close();
+    events = null;
+    lastEvent = 0;
+    currentGeneration = -1;
+    chatId = "";
+    attachments = [];
+    fileDirectory = ".";
+    fileParent = filePath = fileBlob = null;
+    $("task").value = "";
+    pendingMessages.clear();
+    messages.clear();
+    $("messages").replaceChildren();
+    renderAttachments();
+    state.workspace = data.path || target;
     setWorkspaceLabel(state.workspace);
     $("pickerDialog").close();
-    chatId = "";
+    showView("chat");
     await load();
+    $("task").value = storage.get("draft." + chatId);
+    resizeComposer();
+    $("task").focus();
   } catch (error) {
     toast(error.message, true);
-  }
+  } finally { $("pickUse").disabled = !pickDir; }
 };
 $("filesBack").onclick = () =>
   browseFiles(
     filePath || !$("filePreview").hidden ? fileDirectory : fileParent || ".",
   );
-$("filesRefresh").onclick = () => browseFiles(fileDirectory);
+$("filesRefresh").onclick = () => filePath ? previewFile(filePath) : browseFiles(fileDirectory);
 $("filesDialog").addEventListener("close", () => {
+  if ($("filesDialog").open) return;
+  $("filesShortcut").setAttribute("aria-expanded","false");
+  fileBlob = filePath = null;
   fileRequest++;
   releaseFile();
 });
@@ -1994,13 +2101,13 @@ $("fileDownload").onclick = () => {
     );
 };
 $("useFile").onclick = () => {
-  if (!filePath) return;
+  if (!filePath || fileInDraft() || !fileBlob) return;
   attachments.push({
     path: filePath,
     name: filePath.split("/").at(-1),
     image: false,
   });
-  $("filesDialog").close();
+  if ($("filesDialog").matches(":modal")) $("filesDialog").close();
   showView("chat");
   renderAttachments();
   $("task").focus();
@@ -2023,7 +2130,10 @@ document.addEventListener("keydown", (event) => {
     event.preventDefault();
     openCommands();
   }
-  if (event.key === "Escape") sidebar(false);
+  if (event.key === "Escape") {
+    sidebar(false);
+    if (!document.querySelector("dialog:modal")) $("filesDialog").close();
+  }
 });
 window.addEventListener("hashchange", () => showView(location.hash.slice(1)));
 window.addEventListener("online", load);

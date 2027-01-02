@@ -28,9 +28,8 @@ and help. Finish the current task before starting another workflow.
 ## Review it in the browser
 
 1. Start `bantamfactory web` and open the private link it prints.
-2. Select **Workflows** next to **Commands**. On a narrow screen, use the
-   branching arrow icon or type `/workflow` in the composer.
-3. Pick **review**, or choose **New workflow** to enter instructions.
+2. Open **… → Saved prompts** or type `/workflow` in the composer.
+3. Pick **review**, or choose **New prompt** to enter instructions.
    **Save** stores a new name. **Save a copy** lets you revise the prompt
    under a different name.
 4. Select **Use in chat**. If the composer already contains a draft,

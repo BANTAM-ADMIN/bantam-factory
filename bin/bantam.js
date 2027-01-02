@@ -1534,8 +1534,12 @@ const activeModelLocation = usingCodex
 // this line would only put grey metadata above the logo. Every other command
 // (run/exec/eval, a pipe, --ascii) still gets it — that is where the
 // "what is actually serving" question matters for comparable eval numbers.
-const interactiveCard = (cmd === undefined || cmd === "chat") && Boolean(process.stdin.isTTY && process.stdout.isTTY) && USE_COLOR && !process.env.BANTAM_ASCII_BANNER;
-if (!interactiveCard) process.stderr.write(`model: ${activeModelId || "unknown"} @ ${activeModelLocation}\n`);
+const chatCommand = cmd === undefined || cmd === "chat";
+const terminalUI = chatCommand && process.stdin.isTTY && process.stdout.isTTY
+  ? await import("../src/terminal/workspace.js") : null;
+const splitChat = terminalUI?.useWorkspace(process.stdin, process.stdout, process.env);
+const interactiveCard = !splitChat && chatCommand && Boolean(process.stdin.isTTY && process.stdout.isTTY) && USE_COLOR && !process.env.BANTAM_ASCII_BANNER;
+if (!interactiveCard && !splitChat) process.stderr.write(`model: ${activeModelId || "unknown"} @ ${activeModelLocation}\n`);
 // Context mode, resolved once and pushed back into the environment that
 // src/agent.js reads per turn — so `:context` mid-session takes effect on the
 // very next turn without threading a new parameter through the whole loop.
@@ -1843,12 +1847,21 @@ function startupModeEntries() {
   });
 }
 
-if ((cmd === undefined || cmd === "chat") && !interactiveCard) {
+if (chatCommand && !interactiveCard && !splitChat) {
   process.stderr.write(`${renderModeLine(startupModeEntries())}\n`);
 }
 
-if (cmd === undefined || cmd === "chat") {
-  await repl();
+if (chatCommand) {
+  let next = { workspace: args.workspace || "." };
+  while (next) {
+    let screen;
+    try {
+      next = await repl(next, splitChat ? workspace => {
+        screen = terminalUI.openWorkspace({ workspace, color: USE_COLOR });
+        return screen;
+      } : null);
+    } finally { screen?.close(); }
+  }
 } else if (cmd === "self-improve") {
   process.exit(await selfImproveCommand({ modelClient: model }));
 } else if (cmd === "escalate") {
@@ -4292,7 +4305,7 @@ function makeInteractiveLogger(emit, activity = {}) {
       // Quiet by default; edits get plume, shell/query get beak — so changes and commands scan.
       if (line) {
         const col = EDIT_VERBS.has(a.a) ? C.plume : (a.a === "shell" || a.a === "query") ? C.beak : C.dim;
-        if (interactiveCard) {
+        if (interactiveCard || splitChat) {
           const tag = EDIT_VERBS.has(a.a) ? "◆" : a.a === "shell" ? "›" : "·";
           const safe = safeShellOutput(line).replace(/[\r\n]/g, " ");
           // Show the full shell command, including flags in the middle.
@@ -4358,9 +4371,11 @@ function makeInteractiveLogger(emit, activity = {}) {
         for (const l of wrapped.slice(1)) out(`    ${dim(l)}`);
       }
     } else if (e.type === "verification") {
+      if (splitChat) return; // The result includes a single authoritative summary.
       const label = e.verification.status === "pass" ? "passed" : e.verification.status;
       out(`  ${dim(`verifier ${label}`)}`);
     } else if (e.type === "grounding_progress") {
+    if (splitChat) return;
     // Live single-line bar: on a big repository the index build blocked the
     // first request invisibly and chat felt unresponsive (2026-08-18).
     const width = 24;
@@ -4368,6 +4383,10 @@ function makeInteractiveLogger(emit, activity = {}) {
     process.stderr.write(`\r  \u{1F9ED} indexing code KB  [${"#".repeat(filled)}${"-".repeat(width - filled)}] ${e.done.toLocaleString()}/${e.total.toLocaleString()} files`);
     if (e.done >= e.total) process.stderr.write("\r\u001b[2K");
   } else if (e.type === "grounding_state") {
+    if (splitChat) {
+      if (e.tooLarge) out(noteKbTooLarge(e));
+      return;
+    }
     if (interactiveCard && !e.tooLarge) {
       if (e.enabled) out(`  ${dim("· Index ready  " + e.files.toLocaleString() + " files")}`);
       return;
@@ -4402,8 +4421,9 @@ function makeInteractiveLogger(emit, activity = {}) {
 // Interactive REPL — the default `bantam` experience. You type a request, it works on the
 // current directory (workspace persists across requests, and a short session log gives it
 // memory of what it already did), it shows what it's doing, then waits for the next request.
-async function repl() {
-  const workspace = path.resolve(args.workspace || ".");
+async function repl(start, openScreen) {
+  const workspace = path.resolve(start.workspace);
+  let restart = null;
   if (args.verify === true) fail("--verify requires a command");
   const chatCache = { file: path.join(prepareChatStorage(workspace), "kb-cache.json") };
   let verificationScript = typeof args.verify === "string" ? args.verify : null;
@@ -4412,11 +4432,14 @@ async function repl() {
     const remedy = model.apiMode
       ? "Check the API URL, key, and model name (or pass --endpoint URL for a local server)."
       : "Start your llama.cpp server (or pass --endpoint URL) and try again.";
-    console.error(`Can't reach the model at ${target}.\n${remedy}`);
+    globalThis.console.error(`Can't reach the model at ${target}.\n${remedy}`);
     process.exit(1);
   }
   const tty = Boolean(process.stdin.isTTY && process.stdout.isTTY);
-  const rl = readline.createInterface({ input: process.stdin, output: process.stdout, ...(tty ? { completer: completeCommand } : {}) });
+  const screen = openScreen?.(workspace);
+  const console = screen?.console ?? globalThis.console;
+  const rl = screen?.rl ?? readline.createInterface({ input: process.stdin, output: process.stdout, ...(tty ? { completer: completeCommand } : {}) });
+  const report = text => screen ? screen.note(text) : process.stdout.write(text);
   let swarmInfo = null;
   let swarmLimit = null;
   let swarmWave = null;
@@ -4556,7 +4579,10 @@ async function repl() {
   const emit = (text) => {
     draft?.reset();
     lastOutputAt = Date.now();
-    if (running && tty) {
+    if (screen) {
+      if (operatorQuestion) screen.prompt(text);
+      else screen.note(text);
+    } else if (running && tty) {
       emitAboveInput(rl, process.stdout, text);
     } else {
       process.stdout.write(text + "\n");
@@ -4736,7 +4762,10 @@ async function repl() {
       q.resolve(routed.value);
       return;
     }
-    paste.push(line);
+    // The workspace collects bracketed paste in the editor. A deliberate Enter
+    // can begin work immediately. Line-oriented clients still batch rapid input.
+    if (screen) handleInputLine(screen.submitted(line).trim());
+    else paste.push(line);
   });
   rl.on("SIGINT", () => {
     paste.clear();
@@ -4760,7 +4789,7 @@ async function repl() {
     if (resolveRequest) { const r = resolveRequest; resolveRequest = null; r(null); }
   });
 
-  console.log(renderBanner({
+  if (!screen) console.log(renderBanner({
     auto: Boolean(autoVerifyNote),
     profileName: model.codex ? `codex/${model.modelName}` : (model.apiMode ? model.modelName : model.profileName),
     workspace,
@@ -4769,7 +4798,7 @@ async function repl() {
     servedModel: activeModelId,
     servedAt: activeModelLocation,
   }));
-  if (autoVerifyNote && !interactiveCard) console.log(autoVerifyNote);
+  if (autoVerifyNote && !interactiveCard && !screen) console.log(autoVerifyNote);
   // Under the card: only the modes that are OFF their default, in `:modes`
   // vocabulary, fitted to the terminal. The full seven-entry line wrapped into
   // three grey rows at 80 columns; `:modes` still has the whole table. Context
@@ -4781,7 +4810,7 @@ async function repl() {
 
   // Standing operator preferences (~/.bantam/profile.md; BANTAM_PROFILE=0 off).
   const operatorProfile = loadOperatorProfile();
-  if (operatorProfile) {
+  if (operatorProfile && !screen) {
     const home = os.homedir();
     const shown = home && operatorProfile.file.startsWith(home) ? "~" + operatorProfile.file.slice(home.length) : operatorProfile.file;
     console.log(paint("2", `  profile: ${shown}`));
@@ -4813,8 +4842,19 @@ async function repl() {
   }
   const sessionLog = [];
   let compactedThrough = 0;
-  // Offer saved project-local chat context before starting a fresh conversation.
-  if (tty) {
+  // The split view offers history alongside a live prompt. Restoring context
+  // follows the same path as the classic picker and always starts a fresh loop.
+  function resumeRun(chosen) {
+    const artifact = chosen.artifact;
+    sessionLog.push({ request: artifact.request, summary: artifact.summary || artifact.disposition || "previous run" });
+    for (const turn of artifact.turns) {
+      if (turn?.request && turn.request !== artifact.request) sessionLog.push({ request: turn.request, summary: turn.summary || "prior turn" });
+    }
+    if (screen) screen.restore(chosen);
+    else console.log(`Resuming context from ${path.basename(chosen.path)}.\n`);
+  }
+  if (screen && start.run) resumeRun(start.run);
+  if (tty && !screen) {
     const savedRuns = listSavedChatRuns(workspace);
     const pageSize = 3;
     const runColors = [C.comb, C.plume, C.beak, C.good, "38;2;190;130;225", "38;2;100;180;220"];
@@ -4845,14 +4885,7 @@ async function repl() {
           chosen = savedRuns[selected - 1];
         }
       }
-      if (chosen) {
-        const artifact = chosen.artifact;
-        sessionLog.push({ request: artifact.request, summary: artifact.summary || artifact.disposition || "previous run" });
-        for (const turn of artifact.turns) {
-          if (turn?.request && turn.request !== artifact.request) sessionLog.push({ request: turn.request, summary: turn.summary || "prior turn" });
-        }
-        console.log(`Resuming context from ${path.basename(chosen.path)}.\n`);
-      }
+      if (chosen) resumeRun(chosen);
     }
   }
   let lastProposedNext = null;   // the agent's own Next proposal, made pressable
@@ -4966,10 +4999,12 @@ async function repl() {
 
   const wizardPrompt = async (label) => {
     const previous = rl.getPrompt();
+    wizard = label;
     rl.setPrompt(`${paint("1", label)} ${paint(C.plume, "❯")} `);
     try {
       return await nextRequest();
     } finally {
+      wizard = "";
       rl.setPrompt(previous);
     }
   };
@@ -4992,7 +5027,8 @@ async function repl() {
     await model.releasePrimary?.();
     let key = preset.key || process.env.BANTAM_API_KEY || process.env.DEEPSEEK_API_KEY || null;
     if (!key) {
-      key = await promptHidden(`API key for ${name} (hidden, used for this session): `);
+      const label = `API key for ${name} (hidden, used for this session): `;
+      key = screen ? await screen.secret(label) : await promptHidden(label);
       if (!key) {
         console.log(`  ${name} was not enabled because no API key was provided.`);
         return false;
@@ -5185,7 +5221,7 @@ async function repl() {
         await handleJevCommand('setup', { model, ask: async question => { console.log(question); return wizardPrompt('jev'); } });
       }
       try {
-        await (await import('../src/diffusiongemma-primary.js')).selectDiffusionGemma(model, { out: text => process.stdout.write(text) });
+        await (await import('../src/diffusiongemma-primary.js')).selectDiffusionGemma(model, { out: report });
         saveModelPreference({ kind: 'diffusiongemma', name: 'diffusiongemma' });
         const budget = model.contextBudget;
         console.log(`  Lean working context: compact near ${budget.compactAtTokens} input tokens; up to ${budget.generationTokens} for thinking + output. Best for chat and short tasks.`);
@@ -5202,7 +5238,7 @@ async function repl() {
       console.log(`  Now using ${target.label} @ ${target.endpoint}.`);
       return;
     }
-    const ok = await switchToModel(model, target, { out: (s) => process.stdout.write(s) });
+    const ok = await switchToModel(model, target, { out: report });
     if (!ok) console.log("  Switch failed (couldn't start the server).");
     else {
       model.applyDetectedLocalProfile(await fetchModelId(model.endpoint, 2500).catch(() => null));
@@ -5303,9 +5339,37 @@ async function repl() {
     return true;
   }
 
+  let waitingForChat = false, wizard = "";
+  screen?.bind(() => {
+    const shell = process.env.BANTAM_SHELL_SANDBOX ?? "docker";
+    const net = envTruthy("BANTAM_SHELL_NETWORK") || Boolean(args["dangerously-allow-net"]);
+    const name = model.modelName && model.modelName !== "local" ? model.modelName : activeModelId;
+    const mode = shell !== "docker" ? "Host shell" : net ? "Network on" : envTruthy("BANTAM_ALLOW_INSTALLS") ? "Installs on" : "";
+    return {
+      idle: waitingForChat && !!resolveRequest && !imageInput.awaiting,
+      model: mode ? mode + " · " + name : name,
+      working: running ? stripAnsi(runningPrompt()).replace(/^bantam\s+/, "").replace(/❯\s*$/, "") : "",
+      ask: operatorQuestion ? "Approval needed" : wizard,
+      info: [
+        ["Folder", workspace], ["Model", name], ["Shell", mode || "Docker · offline"],
+        ["Verification", verificationScript || "No automatic check"],
+        ["Streaming", streamMode ? "On" : "Off"], ["Context", contextModeFromEnv(process.env)],
+        ["Bantam Factory", PKG_VERSION],
+      ],
+    };
+  }, options => {
+    if (!waitingForChat || !resolveRequest || running || operatorQuestion || pending.length || imageInput.awaiting) return false;
+    restart = options;
+    const resolve = resolveRequest;
+    resolveRequest = null;
+    resolve(null);
+    return true;
+  });
   if (startInSwarm) pending.unshift(":swarm");
   for (;;) {
+    waitingForChat = true;
     const raw = await nextRequest();
+    waitingForChat = false;
     if (raw === null) break;                    // EOF / Ctrl-C at the prompt
     let request = tty ? commandAlias(String(raw).trim()) : String(raw).trim();
     if (!request) continue;
@@ -5500,7 +5564,7 @@ async function repl() {
       // rung between the free claim-class offer and a paid :research errand.
       const q = request.replace(/^:probe\b\s*/i, "").trim() || lastUserQuestion;
       if (!q) { console.log("  Usage: :probe [question] — redecodes the question locally k times and reports whether its fact atoms hold still (knowledge) or scatter (guess). No quota spent."); continue; }
-      process.stdout.write("  🎲 probing stability (5 local redecodes at sampling temperature)…\n");
+      report("  🎲 probing stability (5 local redecodes at sampling temperature)…\n");
       try {
         const samples = await sampleAnswers({ endpoint: model.endpoint, question: q });
         console.log(`  ${renderStabilityReport(stabilityReport(samples)).split("\n").join("\n  ")}`);
@@ -5939,7 +6003,8 @@ async function repl() {
       roosterOn = arg === "on" ? true : arg === "off" ? false : !roosterOn;
       animateAfterReply = roosterOn;
       console.log(paint("2", `  rooster ${roosterOn ? "on — he'll crow when work lands" : "off — plain status, no crow"}`));
-      if (roosterOn && tty && USE_COLOR) await roosterCrow();
+      if (screen && roosterOn) screen.crow();
+      else if (roosterOn && tty && USE_COLOR) await roosterCrow();
       continue;
     }
 
@@ -5966,7 +6031,7 @@ async function repl() {
         const ans = await nextRequest();               // read y/N as the next line
         if (ans === null) break;
         if (/^\s*y/i.test(String(ans))) {
-          await switchToModel(model, vm, { out: (s) => process.stdout.write(s) });
+          await switchToModel(model, vm, { out: report });
         } else {
           emit(paint("2", "  continuing without vision."));
         }
@@ -6033,7 +6098,8 @@ async function repl() {
     // second so the session visibly breathes between output lines.
     const spin = tty ? setInterval(() => {
       if (operatorQuestion) return; // never paint over the question
-      if (!draft?.active) redrawInput(rl, runningPrompt());
+      if (screen) screen.invalidate();
+      else if (!draft?.active) redrawInput(rl, runningPrompt());
     }, 250) : null;
     let res = null, trioOutcome = null, teamOutcome = null, selfImproveResult = null, err = null;
     let answerStarted = false, inCodeFence = false;
@@ -6051,7 +6117,7 @@ async function repl() {
       return inCodeFence ? safeShellOutput(line) : answerLine(line, paint);
     };
     draft = tty && streamMode
-      ? liveAnswer({ rl, output: process.stdout, prompt: runningPrompt, paint })
+      ? liveAnswer({ rl, output: process.stdout, prompt: runningPrompt, paint, onDraft: screen?.draft })
       : null;
     // Every chat request leaves the same evidence a headless --save-run does
     // (.bantam/runs/<stamp>-chat-rN.json, prompt bytes included) — the operator's
@@ -6115,11 +6181,12 @@ async function repl() {
             chatGround = loadGroundingCache(workspace, chatCache);
             if (chatGround) {
               const r = reconcileGrounding(chatGround);
-              process.stderr.write(`  \u{1F9ED} code KB: restored ${chatGround.factIndex?.records?.size ?? 0} files from cache in ${Date.now() - t0}ms${r.changed?.length ? ` (${r.changed.length} refreshed)` : ""}\n`);
+              if (!screen) process.stderr.write(`  \u{1F9ED} code KB: restored ${chatGround.factIndex?.records?.size ?? 0} files from cache in ${Date.now() - t0}ms${r.changed?.length ? ` (${r.changed.length} refreshed)` : ""}\n`);
               if (r.changed?.length) saveGroundingCache(chatGround, chatCache);
             } else {
               const width = 24;
               chatGround = buildGrounding(workspace, { onProgress: ({ done, total }) => {
+                if (screen) return;
                 const filled = Math.max(0, Math.min(width, Math.round((done / Math.max(1, total)) * width)));
                 process.stderr.write(`\r  \u{1F9ED} indexing code KB  [${"#".repeat(filled)}${"-".repeat(width - filled)}] ${done.toLocaleString()}/${total.toLocaleString()} files`);
                 if (done >= total) process.stderr.write("\r\u001b[2K");
@@ -6137,7 +6204,7 @@ async function repl() {
           } else {
             const r = reconcileGrounding(chatGround);
             if (r.changed?.length) {
-              process.stderr.write(`  \u{1F9ED} code KB: refreshed ${r.changed.length} changed file(s) in ${r.ms}ms\n`);
+              if (!screen) process.stderr.write(`  \u{1F9ED} code KB: refreshed ${r.changed.length} changed file(s) in ${r.ms}ms\n`);
               saveGroundingCache(chatGround, chatCache); // save-on-reconcile: crash-safe, exit job becomes a touch
             }
           }
@@ -6360,8 +6427,10 @@ async function repl() {
       if (spin) {
         clearInterval(spin);
         rl.setPrompt(idlePrompt());          // back to the calm prompt before the result prints
-        readline.cursorTo(process.stdout, 0);
-        readline.clearLine(process.stdout, 0);
+        if (!screen) {
+          readline.cursorTo(process.stdout, 0);
+          readline.clearLine(process.stdout, 0);
+        }
       }
       activeRunController = null;
       swarmWave = null;
@@ -6472,7 +6541,10 @@ async function repl() {
       ? `, first draft ${(firstDraftMs / 1000).toFixed(2)}s` : "";
     const meta = res ? paint("2", `(${count(res.metrics.turns, "turn")}${modelCalls}, ${secs}s${draftTime}${reuse ? `, ${reuse}` : ""}${modeNote}${sessionNote})`) : "";
     const verdict = res ? classifyInteractiveResult(res) : null;
-    if (animateAfterReply && verdict && (verdict.kind === "success" || verdict.kind === "response")) await roosterCrow();
+    if (animateAfterReply && verdict && (verdict.kind === "success" || verdict.kind === "response")) {
+      if (screen) screen.crow();
+      else await roosterCrow();
+    }
     if (err) {
       console.log(`\n${paint("31", "✗")} ${err.message}\n`);
     } else if (verdict.kind === "interrupted") {
@@ -6501,8 +6573,11 @@ async function repl() {
       sessionLog.push({ request, summary: `${String(res.summary || "work completed").replace(/\s+/g, " ").slice(0, 180)} (configured verifier was inconclusive)` });
     } else if (verdict.kind === "response" && res.summary) {
       startAnswer();
-      const lines = wrapForTerminal(res.summary, 4, 100).map(l => l ? "  " + displayLine(l) : l);
-      console.log(`${interactiveCard ? "" : "\n"}${lines.join("\n")}\n  ${meta}\n`);
+      if (screen) screen.reply(res.summary, usageDisplayEnabled ? meta : secs + "s");
+      else {
+        const lines = wrapForTerminal(res.summary, 4, 100).map(l => l ? "  " + displayLine(l) : l);
+        console.log(`${interactiveCard ? "" : "\n"}${lines.join("\n")}\n  ${meta}\n`);
+      }
       const reply = String(res.summary);
       sessionLog.push({ request, summary: reply.replace(/\s+/g, " ").slice(0, 220),
         ...(reply.length <= 900 && { chatReply: reply }) });
@@ -6544,7 +6619,8 @@ async function repl() {
       sessionLog.push({ request, summary: `${summary.replace(/\s+/g, " ").slice(0, 200)} (done with caveats)`, fullSummary: fullSummary.slice(0, 900) });
     } else {
       const verified = verdict.externallyVerified ? ` ${paint("2", "· verifier passed")}` : "";
-      console.log(`\n${paint("32", "✓")} ${res.summary || "done"}${verified} ${meta}`);
+      if (screen) screen.reply(res.summary || "Done", usageDisplayEnabled ? meta : secs + "s");
+      else console.log(`\n${paint("32", "✓")} ${res.summary || "done"}${verified} ${meta}`);
       // Show it working. Praise in the operator's real sessions follows
       // demonstrations, not claims ("dial it in and test it out. Show me it
       // working"). The receipt is the run's own last deliverable output; when
@@ -6563,6 +6639,7 @@ async function repl() {
       console.log("");
       sessionLog.push({ request, summary: String(res.summary || "done").replace(/\s+/g, " ").slice(0, 220), fullSummary: String(res.summary || "done").slice(0, 900) });
     }
+    screen?.finished(res);
     if (res && sessionLog.length) sessionLog.at(-1).pendingOutputCheckpoint = res.pendingOutputCheckpoint ?? null;
     // closed means stdin ended (EOF or Ctrl-C at idle) — but a PIPED session
     // delivers all its lines up front and hits EOF immediately, so requests the
@@ -6576,7 +6653,7 @@ async function repl() {
   await imageJobs.close();
   teamSession?.close();
   trioSession?.close();
-  await model.close();
+  if (!restart) await model.close();
   rl.close();
   // The closing touch (operator order): reconcile whatever changed during the
   // session into the saved KB so the NEXT session restores instantly.
@@ -6584,10 +6661,11 @@ async function repl() {
     try {
       const r = reconcileGrounding(chatGround);
       saveGroundingCache(chatGround, chatCache);
-      if (r.changed?.length) process.stderr.write(`  \u{1F9ED} code KB saved (${r.changed.length} late change(s) folded in)\n`);
+      if (!screen && r.changed?.length) process.stderr.write(`  \u{1F9ED} code KB saved (${r.changed.length} late change(s) folded in)\n`);
     } catch { /* a failed save costs a rebuild, never a broken exit */ }
   }
-  console.log("bye");
+  if (!screen) console.log("bye");
+  return restart;
 }
 
 async function selfImproveCommand({ modelClient, forcePlan = false } = {}) {

@@ -35,8 +35,12 @@ export class ContextAuditSentinel {
   }
 
   note({ action = {}, observation = "", editOutcome = null, now = 0 } = {}) {
-    const editNote = this._noteEdit(action, editOutcome ?? legacyEditOutcome(action, String(observation ?? "")));
-    const wallNote = this._noteWall(now);
+    const outcome = editOutcome ?? legacyEditOutcome(action, String(observation ?? ""));
+    const editNote = this._noteEdit(action, outcome);
+    // A large edit can take longer to generate than several reads. Record
+    // its duration without using a warning when the edit actually applied.
+    const applied = isEditAction(action) && outcome.applied === true;
+    const wallNote = this._noteWall(now, !applied);
     // An edit-divergence audit outranks a wall audit on the same turn: it
     // names the exact file to re-read instead of a general re-grounding.
     return editNote ?? wallNote;
@@ -65,7 +69,7 @@ export class ContextAuditSentinel {
     return note;
   }
 
-  _noteWall(now) {
+  _noteWall(now, allowNotice) {
     if (!Number.isFinite(now) || now <= 0) return null;
     const last = this._lastNoteAt;
     this._lastNoteAt = now;
@@ -74,7 +78,7 @@ export class ContextAuditSentinel {
     const walls = this._turnWalls;
     // Median of PRIOR turns only, and only once there is a baseline to trust.
     let fired = null;
-    if (walls.length >= 4 && this._wallAudits < this.maxWallAudits) {
+    if (allowNotice && walls.length >= 4 && this._wallAudits < this.maxWallAudits) {
       const sorted = [...walls].sort((a, b) => a - b);
       const median = sorted[Math.floor(sorted.length / 2)];
       const limit = Math.max(this.wallFloorMs, this.wallFactor * median);

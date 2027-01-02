@@ -155,3 +155,14 @@ Use the real module when you check a change. After an edit, Bantam can
 remind you to import it when an inline Python or Node command defines a
 named function. Independent test helpers are useful for computing expected
 results. The reminder is advisory and leaves the check and its result intact.
+
+### When a step writes files
+
+A data export can change a workspace while leaving all source files intact.
+Bantam reports created files and asks for a separate check of the saved
+result. A command that changes the tracked workspace cannot certify its
+own output. Operator-declared report directories keep their existing rules.
+
+Long edits still count toward elapsed time. When the editor confirms a
+successful change, elapsed time alone no longer triggers an instruction to
+reread the file. Repeated missing or ambiguous targets still prompt a reread.

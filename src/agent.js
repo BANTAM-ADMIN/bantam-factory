@@ -3906,6 +3906,8 @@ async function runAgentCore({
           || lineEditRecoveryTurn || recoveryEvidence || pendingExternalChanges.size || metrics.invalid) });
       const examples = !focusJs && !append && nativeVerbs.includes("shell")
         ? pythonExamplePaths(task, turns, exec) : null;
+      const batchReads = patchActionPolicy.reason === "auto-independent-multifile"
+        && !focusJs && !append && nativeVerbs.includes("inspect") && nativeVerbs.includes("read_file");
       const out = proposal ?? await safeComplete(
         () => {
           const built = gaugeExtensionPrefix(buildPrompt({ nativeTools: nativeActions && !pendingWrite, diffusionTools: model.diffusionGemma === true, compactRules, readObservationMaxChars, fullReadContext, instructionScopeText, refreshedReads, freezeNewest: preservePromptAttempts, pendingPromptPrelude: promptPrelude, pendingPromptAttempts: promptAttempts, onRenderedObservation: recordReadDelivery, task, env, maxTurns, profileText, sandboxedShell, turns: capTurns(historyForPrompt), assistantPrefill, historyPrefill: bareHistory ? bareTurnPrefill : model.historyPrefill, skillsText: extensionTrajectory ? extensionHeadSkillsText : skillsText, planText: extensionTrajectory ? extensionHeadPlanText : planText, contractText: taskContractText, extensionTrajectory, extensionWorkingSet, outputTokenCap: modelOutputTokenCap(model, { action: true }), reasoningEffort, reanchorText, finalReanchorText: finalDecisionReanchor, openFilesText, openPaths, readPaths: completeReadPaths, interactive, toolsText, commonplaceText: commonplaceTool?.startupContext, actionFeatures: baseActionFeatures, unslimPaths: echoedPaths, repoContextTurn: repositoryTurnId, repoContextQuery: repositoryText ? repositoryState?.query : "", repositoryHeadText: extensionTrajectory ? (extensionHeadRepositoryText ?? "") : "", template: promptTemplate, thinkEnabled, slimSuccessfulShellActions: successfulShellReplaySlim, immutableHistory, everSlimmedPaths, preserveSlimmedControlAnnotations, renderCache: extensionTrajectory ? turnRenderCache : null }));
@@ -3920,7 +3922,8 @@ async function runAgentCore({
             focusJs,
             ...(append && { append }),
             ...(queueFirst && { fileMode: allowDrafts && legalTurnVerbs.includes("write_batch") ? "draft" : "review" }),
-            verbs: examples ? [...nativeVerbs, "check_python_examples"] : nativeVerbs,
+            verbs: [...nativeVerbs, ...(batchReads ? ["read_files"] : []),
+              ...(examples ? ["check_python_examples"] : [])],
             ...(examples && { examples }),
             sharedMenu: Boolean(factoryAgentMode),
             leanSchema: factoryAgentMode === "adaptive" && attempt === 0 && !verificationWorkflow && !currentFailure

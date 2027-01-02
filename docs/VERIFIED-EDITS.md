@@ -24,6 +24,25 @@ For a single symbol rename, specify the project boundary, references to
 migrate and behavior to preserve. Review the diff for unrelated changes and
 look for leftover references. Run the tests that exercise the changed paths.
 
+## Read related files together
+
+For a task with several independent changes, native Qwen can request up to
+six small text files at a time with `read_files` when both `inspect` and
+`read_file` are available. Each path still goes through the normal checks
+for workspace access, file size and visible lines. To follow up on a large
+file, request only the next unread range. Use `inspect` when the next step
+combines different kinds of lookups.
+
+A simple model request such as `head -n 8 src/cart.py` or `cat README.md`
+can use the same file reader. The result is a numbered preview. There is
+no shell exit status and the preview cannot count as a test. This shortcut
+is limited to one plain relative path. Pipelines, redirections and commands
+with additional arguments retain the usual shell rules.
+
+Use the tool log to check how much work the agent did. One model call can
+request several reads. Grouping those requests reduces waiting between calls.
+All the same files still have to be inspected.
+
 ## Check documented Python examples
 
 In native Qwen chat, the agent can call `check_python_examples` when a
@@ -53,6 +72,10 @@ excluded or rejected. A module with no supported examples fails the check.
 The command reports the number of examples it ran and any unsupported calls
 it recognized. A passing subset can miss a bug. Run the requested project
 suite and test boundary conditions separately.
+
+The model sees the check result, including errors and skipped examples.
+Bantam omits the repeated checker source from the model’s view when it
+exactly matches the command. The original command stays in the run log.
 
 ## Verify the saved result
 

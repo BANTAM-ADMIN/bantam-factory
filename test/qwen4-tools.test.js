@@ -298,3 +298,62 @@ test('the workspace shell describes legal previews only when direct reading is a
   assert.match(hint(['shell', 'read_file']), /workspace root.*read_file/);
   assert.doesNotMatch(hint(['shell']), /read_file/);
 });
+
+test('one simple native text preview is a scoped file read, never shell evidence', () => {
+  const translate = (command, allowed = verbs) => JSON.parse(qwen4ToolAction(reply(['shell', { command }]), allowed));
+  assert.deepEqual(translate('cat lib/item-2.txt'), {a:'read_file', p:'lib/item-2.txt'});
+  for (const [command, limit] of [
+    ['head log',10], ['head -n 7 log',7], ['head -n30 log',30], ['head -200 log',200],
+  ]) assert.deepEqual(translate(command), {a:'read_file', p:'log', start:1, limit});
+  assert.deepEqual(translate('cat ./a'), {a:'read_file',p:'./a'});
+  assert.deepEqual(translate('head log',['shell']),{a:'shell',c:'head log'});
+  assert.equal(qwen4ToolAction(reply(['shell',{command:'cat a'}]),['read_file']), '');
+  for (const command of [
+    'cat a b','cat /etc/file','cat ../a','cat a/../file','cat .hidden','cat a/.hidden',
+    'cat -A a','cat -- a','cat $FILE','cat *','cat log | wc -l','cat log && exit','cat a; echo ok',
+    'cat a\npwd', 'cat a\n', 'head -2 file > out','head -n 0 file','head -201 file','head -c5 file',
+    'head --bytes=5 file', 'tail -n5 file', 'grep -r x lib', 'cat a\\ b', 'cat <log', 'cat file\0',
+  ]) assert.deepEqual(translate(command), {a:'shell', c:command}, command);
+  assert.equal(qwen4ToolAction(reply(['shell',{command:'cat a'}],['read_file',{path:'b'}]),verbs),'');
+  assert.deepEqual(JSON.parse(qwen4ToolAction(reply(['shell',{command:'cat a', extra:1}]),verbs)),{a:'shell',c:'cat a'});
+});
+
+test('compact whole-file reads respect both masks and translate to ordinary inspect', () => {
+  const base=['read_file','inspect','read_files'];
+  const data = paths => reply(['read_files',{paths}]);
+  const available = allowed => qwen4Tools(allowed).find(t=>t.function.name==='read_files');
+  const { maxItems }=available(base).function.parameters.properties.paths;
+  assert.ok(maxItems>0 && maxItems<=6);
+  const paths=Array.from({length:maxItems},(_,i)=>'modules/file '+i+'.js');
+  assert.deepEqual(parseAction(qwen4ToolAction(data(paths),base)).action,
+    {a:'inspect',ops:paths.map(p=>({a:'read_file',p}))});
+  assert.match(qwen4ToolMessages(prompt,base)[0].content,/Use read_files with up to/);
+  for (const verb of base) {
+    const limited=base.filter(v=>v!==verb);
+    assert.equal(available(limited),undefined);
+    assert.equal(qwen4ToolAction(data(paths),limited),'');
+  }
+  for (const bad of [[],['x','x'],[...paths,'too many'],[{}],[null],[''],[' '],['abc\0def'],'x'])
+    assert.equal(qwen4ToolAction(data(bad),base),'');
+  assert.equal(qwen4ToolAction(reply(['read_files',{paths,other:true}]),base),'');
+  assert.equal(qwen4ToolAction(reply(['read_files',{paths}],['read_file',{path:'a'}]),base),'');
+});
+
+test('native example checks keep the actual result and elide only the exact script echo', () => {
+  const client = new ModelClient({profile:'qwen4-native', endpoint:'http://127.0.0.1:8080', apiUrl:null});
+  const history = new Map();
+  const options = {qwen4Native:{verbs:[...verbs,'check_python_examples'],thinkMode:'off',history}};
+  const first=prompt.slice(0,prompt.indexOf('<think></think>'))+'<think>';
+  const action=JSON.stringify({a:'shell',c:'long example checker'});
+  const message={role:'assistant',tool_calls:[{id:'receipt',type:'function',function:{name:'check_python_examples',arguments:'{}'}}]};
+  history.set(client.buildRequest(first,options).qwen4Prefix,{action,message});
+  function content(echo){
+    const next=prompt.replace('{"a":"read_file","p":"x"}',action)
+      .replace('x contains data','$ '+echo+'\nexit 1\nAssertionError: case failed');
+    return JSON.parse(client.buildRequest(next,options).body).messages.find(m=>m.role==='tool').content;
+  }
+  assert.match(content('long example checker'),/\$ check_python_examples\nexit 1\nAssertionError: case failed/);
+  assert.match(content('other command'),/\$ other command/);
+  message.tool_calls[0].function.name='shell';
+  assert.match(content('long example checker'),/\$ long example checker/);
+});

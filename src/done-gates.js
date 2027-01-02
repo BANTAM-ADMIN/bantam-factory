@@ -44,7 +44,7 @@ export const DONE_GATES = [
     // First, because nothing downstream matters if the working tree is untouched.
     name: "empty_done",
     max: 2,
-    evaluate: (c) => emptyDoneObjection(c.turns, c.count("empty_done"), { task: c.task }),
+    evaluate: (c) => emptyDoneObjection(c.turns, c.count("empty_done"), { task: c.task, workspace: c.workspace }),
   },
   {
     // Right after empty_done and before anything that inspects the WORK: a stub

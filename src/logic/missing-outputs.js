@@ -125,6 +125,9 @@ function outputScopes(sentence) {
 // output requests such as "labels.csv should be written" and output lists.
 function inputOperand(scope, start, link) {
   const lead = scope.slice(0, start).slice(-240);
+  // A leading source also precedes the output verb in "From X, create Y".
+  // An input must never count as evidence of a requested shell output.
+  if (/^\s*(?:(?:please|first)\s+)?(?:from|using|read|load|parse)\s+(?:(?:the|input|source|file|supplied|provided)\s+)*['`"(]*$/i.test(lead)) return true;
   // Run a supplied program, then save its output. An output verb later
   // in this instruction cannot make the executable another deliverable.
   if (/\b(?:run|execute|invoke)\s+[`"']?(?:(?:python(?:[23](?:\.\d+)?)?|node|ruby|bash|sh|deno(?:\s+run)?)\s+(?:-[a-zA-Z]+\s+)*)?[`"']?$/i.test(lead)) return true;
@@ -215,15 +218,49 @@ function candidates(p, workspace) {
   return out;
 }
 
-/**
- * Returns "missing" | "empty" | "untouched" | null.
- *
- * "untouched" is the case query-optimize (2026-08-21) exposed: the grader reads
- * /app/my-sql-query.sql, the image SHIPS that path as a stub, and the run was
- * developing in sol.sql. The file exists and is non-empty, so an existence check
- * passes while the deliverable was never written. A required output older than
- * the run that was asked to produce it is not a deliverable.
- */
+// Only a real current workspace file can establish authorship. A tool's text,
+// a matching basename, or the contents of an old read are insufficient.
+function matchesFileReceipt(turn, target, samePath) {
+  const fingerprints = turn.workspaceCoherence?.fingerprints;
+  if (!fingerprints || typeof fingerprints !== "object" || Array.isArray(fingerprints)) return false;
+  const matching = Object.entries(fingerprints).filter(([file]) => samePath(file));
+  if (matching.length !== 1 || !/^file:\d+:\d+:[a-f0-9]{64}$/.test(matching[0][1])) return false;
+  const stat = fs.lstatSync(target);
+  if (!stat.isFile() || stat.size === 0 || stat.size > 64 * 1024 * 1024) return false;
+  const bytes = fs.readFileSync(target);
+  const current = `file:${stat.mode}:${bytes.length}:${crypto.createHash("sha256").update(bytes).digest("hex")}`;
+  return current === matching[0][1];
+}
+
+// Count a named shell output for the empty-work gate. Command success is
+// evidence of authorship here, never a passing verification. A shell edit
+// invalidates prior checks by design. Its original completion is still known.
+export function hasCurrentShellOutput(turns, task, workspace) {
+  if (!workspace || !Array.isArray(turns) || !turns.some(t => t?.shellChangedPaths?.length)) return false;
+  try {
+    const root = fs.realpathSync(workspace);
+    for (const file of requiredOutputPaths(task)) {
+      const rel = file.replace(/^\/(?:app|workspace)\//, "");
+      if (!rel || path.isAbsolute(rel) || rel.split(/[\\/]/).includes("..")) continue;
+      const target = path.resolve(root, rel);
+      const samePath = name => typeof name === "string" && name.length > 0
+        && path.resolve(root, name) === target;
+      for (let i = turns.length - 1; i >= 0; i--) {
+        const turn = turns[i];
+        if (turn?.workspaceCoherence?.pendingPaths?.some(samePath)) break;
+        if (!turn?.shellChangedPaths?.some(samePath)) continue;
+        const exec = turn.shellExecution;
+        if (exec?.exitCode !== 0 || exec.error || exec.blocked || exec.timedOut || exec.interrupted
+            || exec.bufferExceeded || exec.workspaceReadOnly || turn.controllerStop
+            || turn.shellScopeRollback?.violations?.length || turn.shellScopeRollback?.restored?.some(samePath)) break;
+        if (fs.realpathSync(target) === target && matchesFileReceipt(turn, target, samePath)) return true;
+        break;
+      }
+    }
+  } catch { /* Missing or uninspectable files cannot establish a current write. */ }
+  return false;
+}
+
 // Resume starts a new wall clock, not a new authorship history. Reuse the
 // controller's successful edit outcome plus its SAME-turn byte fingerprint;
 // an action, a claimed write, or a later read snapshot does not establish this.
@@ -245,20 +282,21 @@ function recordedCurrentEdit(turns, full, workspace) {
       if (edit.applied !== true || edit.reason !== "applied" || turn.editApplied === false
           || turn.controllerStop || turn.shellScopeRollback?.violations?.length
           || edit.invalidated || edit.blocked) return false;
-      const fingerprints = turn.workspaceCoherence?.fingerprints;
-      if (!fingerprints || typeof fingerprints !== "object" || Array.isArray(fingerprints)) return false;
-      const matching = Object.entries(fingerprints).filter(([file]) => samePath(file));
-      if (matching.length !== 1 || !/^file:\d+:\d+:[a-f0-9]{64}$/.test(matching[0][1])) return false;
-      const stat = fs.lstatSync(target);
-      if (!stat.isFile() || stat.size === 0 || stat.size > 64 * 1024 * 1024) return false;
-      const bytes = fs.readFileSync(target);
-      const current = `file:${stat.mode}:${bytes.length}:${crypto.createHash("sha256").update(bytes).digest("hex")}`;
-      return current === matching[0][1];
+      return matchesFileReceipt(turn, target, samePath);
     }
   } catch { /* Unknown provenance cannot waive the old-mtime finding. */ }
   return false;
 }
 
+/**
+ * Returns "missing" | "empty" | "untouched" | null.
+ *
+ * "untouched" is the case query-optimize (2026-08-21) exposed: the grader reads
+ * /app/my-sql-query.sql, the image SHIPS that path as a stub, and the run was
+ * developing in sol.sql. The file exists and is non-empty, so an existence check
+ * passes while the deliverable was never written. A required output older than
+ * the run that was asked to produce it is not a deliverable.
+ */
 function problem(p, workspace, runStartedAt, turns) {
   try {
     let sawEmpty = false;

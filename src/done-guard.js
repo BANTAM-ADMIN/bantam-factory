@@ -19,6 +19,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { editPaths, turnEditApplied } from "./edit-actions.js";
 import { isDeliverableRun, isInlineEvalProbe, isTestCommand } from "./logic/deliverable-signals.js";
+import { hasCurrentShellOutput } from "./logic/missing-outputs.js";
 import { extractTaskOutputPaths, sameArtifactPath } from "./progress-awareness.js";
 
 // Documentation files cannot be "exercised" by running anything; edits to them
@@ -222,8 +223,14 @@ export function emptyDoneObjection(turns, alreadyRejected = 0, opts = {}) {
   if (alreadyRejected >= maxRejections) return null;      // never trap forever
   if (!BUILD_TASK_RE.test(String(task))) return null;      // a read-only ask may end with no edits
   if ((turns || []).some((tn) => turnEditedSource(tn))) return null;
+  if (hasCurrentShellOutput(turns, task, opts.workspace)) return null;
+  // Keep the narrower historical heuristic for callers without receipts.
   const targets = extractTaskOutputPaths(task);
   if ((turns ?? []).some(t => t.shellChangedPaths?.some(p => targets.some(target => sameArtifactPath(p, target))))) return null;
+  if (turns?.some(t => t.shellChangedPaths?.length)) {
+    return "A shell command changed the workspace, but there is no confirmed edit to a requested deliverable. "
+      + "Check the requested output path and contents. Correct any missing work, then verify the result.";
+  }
 
   return "You called done, and this run has not written a single byte to the workspace. Not one edit has "
     + "landed on disk. Whatever you believe you implemented, it does not exist — you have been reading and "

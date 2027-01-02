@@ -118,3 +118,38 @@ test("a late map survives eviction and never enters the original assignment", as
   }
   assert.match(later,/query from turn 2[\s\S]*DETAIL_MODULE/);
 });
+
+test("a map lookup keeps the native server's call ID on the next decision", async t => {
+  const { ModelClient } = await import("../src/model.js");
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "bantam-native-brief-"));
+  t.after(() => fs.rmSync(workspace, {recursive:true, force:true}));
+  fs.writeFileSync(path.join(workspace, "entry.js"), "export const title = 'sky';\n");
+  const model = new ModelClient({profile:"qwen4-native", endpoint:"http://127.0.0.1:19418",
+    apiUrl:null, contextWindow:8192, nPredict:512, cachePrompt:true});
+  t.after(() => model.close());
+  const requests = [];
+  model.complete = async (input, options) => {
+    const native = { ...options.qwen4Native, menu:"Fixture tool menu" };
+    const req = model.buildRequest(input, {qwen4Native:native});
+    requests.push(JSON.parse(req.body).messages);
+    let content = JSON.stringify({a:"done", summary:"Inspected the project."});
+    if (requests.length === 1) {
+      content = JSON.stringify({a:"query", q:"map brief"});
+      const message = {role:"assistant", content:"", tool_calls:[{type:"function",id:"opaque-1",
+        function:{name:"query",arguments:JSON.stringify({query:"map brief"})}}]};
+      native.history.set(req.qwen4Prefix,{action:content,message,menu:native.menu});
+    }
+    return {content, tokens:4, stoppedEos:true, timings:{}};
+  };
+  const map = {name:"map",description:"fixture",verbs:["brief"],answer:()=>"INDEX_ENTRY_849"};
+  await runAgent({workspace,model,task:"Inspect the entry file.",maxTurns:2,interactive:false,
+    grounding:true,useGrammar:true,shellSandbox:"host",promptTrajectory:"extension",
+    extraTools:[map],preGate:false,completionAudit:false,progressAwareness:false,regressionGuard:false});
+  assert.equal(requests.length,2);
+  const [before,after] = requests;
+  assert.deepEqual(after.slice(0,before.length),before);
+  const tool = after.find(m=>m.role==="tool");
+  assert.equal(tool.tool_call_id,"opaque-1");
+  assert.match(tool.content,/INDEX_ENTRY_849/);
+  assert.equal((JSON.stringify(after).match(/INDEX_ENTRY_849/g)??[]).length,1);
+});

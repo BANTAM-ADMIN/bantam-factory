@@ -166,3 +166,20 @@ own output. Operator-declared report directories keep their existing rules.
 Long edits still count toward elapsed time. When the editor confirms a
 successful change, elapsed time alone no longer triggers an instruction to
 reread the file. Repeated missing or ambiguous targets still prompt a reread.
+
+## Context during a long edit
+
+With native Qwen tools on a compatible local server, Bantam can put the
+initial tool definitions before the assignment. The server can reuse those
+tokens across requests. Each job still receives its own instructions,
+repository information and tool results.
+
+When the agent asks for a project map partway through an edit, the reply
+stays at that point in the conversation. A changed map is shown when it
+becomes available. Bantam keeps the earlier messages and tool call IDs
+stable where possible. If a query falls out of the history window, Bantam
+restores the current map.
+
+Look at the fresh input count on the next request to measure the effect.
+The server can still discard cached input, and a smaller request does not
+guarantee a faster or more accurate result.

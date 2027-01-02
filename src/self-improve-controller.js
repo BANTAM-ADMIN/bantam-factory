@@ -1013,6 +1013,12 @@ export async function runManagedVerifier(workspace, script, {
     status = result.code === 0 ? "pass" : "fail";
   }
   const tests = parseTestCounts(script, output);
+  // A pipeline or a custom wrapper can exit successfully after the test
+  // runner cancelled work. Keep the exit code and the test result distinct.
+  if (status === "pass" && tests?.cancelled > 0) {
+    status = "fail";
+    reason = "test run reported cancelled tests";
+  }
   const verification = {
     status,
     reason,
@@ -1537,7 +1543,7 @@ function normalizeImplementationVerification(verification, verifier = "npm test"
   return {
     ...verification,
     tests: parseTestCounts(verifier, output),
-    output,
+    output: verification.output ?? output,
   };
 }
 
@@ -1559,6 +1565,12 @@ function requireGreenVerification(verification, label) {
     throw new Error(`${label} verification ended without trustworthy process evidence`);
   }
   const tests = verification.tests;
+  // A supplied pass/fail pair cannot override cancellation evidence.
+  if ([tests?.cancelled, tests?.canceled, verification.cancelled, verification.canceled]
+      .some(value => Number(value) > 0)
+      || tapCancellations(verification.output) || tapCancellations(verification.detail)) {
+    throw new Error(`${label} verifier reported cancelled tests`);
+  }
   if (!tests || !Number.isFinite(Number(tests.passed)) || !Number.isFinite(Number(tests.failed))) {
     throw new Error(`${label} verifier did not report trustworthy test counts`);
   }
@@ -1570,6 +1582,16 @@ function requireGreenVerification(verification, label) {
   }
 }
 
+// Restrict this to top-level reporter lines. An earlier cancelled suite
+// still matters if another suite later reports zero in the same command.
+function tapCancellations(output) {
+  let count = 0;
+  for (const match of String(output ?? "").matchAll(/^(?:#|ℹ)[ \t]+cancell?ed[ \t]+(\d+)[ \t]*\r?$/gmi)) {
+    count += Number.parseInt(match[1], 10);
+  }
+  return count;
+}
+
 function parseTestCounts(command, output) {
   const text = String(output ?? "");
   // Canonical reporter summaries are authoritative. ObservationParser's
@@ -1577,8 +1599,10 @@ function parseTestCounts(command, output) {
   // collapse a full nested TAP run to "1 passed".
   const tapPass = lastIntegerMatch(text, /^# pass\s+(\d+)\s*$/gmi);
   const tapFail = lastIntegerMatch(text, /^# fail\s+(\d+)\s*$/gmi);
-  if (tapPass !== null || tapFail !== null) {
-    return normalizedTestCounts(tapPass ?? 0, tapFail ?? 0);
+  const cancelled = tapCancellations(text);
+  if (tapPass !== null || tapFail !== null || cancelled) {
+    const counts = normalizedTestCounts(tapPass ?? 0, tapFail ?? 0);
+    return cancelled ? { ...counts, cancelled } : counts;
   }
   const pytestPass = lastIntegerMatch(text, /(?:^|\s)(\d+)\s+passed\b/gmi);
   const pytestFail = lastIntegerMatch(text, /(?:^|\s)(\d+)\s+failed\b/gmi);

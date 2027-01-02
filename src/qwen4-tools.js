@@ -65,7 +65,18 @@ function translateFields(fields, source, verb, toNative) {
 // identified sections. A clipped or ambiguous batch keeps its aggregate receipt.
 function nativeObservations(message, action, content) {
   const calls = message.tool_calls;
-  if (calls.length === 1) return [{role: 'tool', tool_call_id: calls[0].id, content}];
+  if (calls.length === 1) {
+    // The runner's source is part of the persisted shell record. Only elide
+    // that exact echo in the model view for our no-argument native checker.
+    // Preserve the cwd, status, skipped cases, output and any failure detail.
+    if (calls[0].function?.name === 'check_python_examples' && action.a === 'shell' && action.c) {
+      const prefix = '<observation>\n$ ' + action.c + '\n';
+      if (content.startsWith(prefix)) {
+        content = '<observation>\n$ check_python_examples\n' + content.slice(prefix.length);
+      }
+    }
+    return [{role:'tool', tool_call_id:calls[0].id, content}];
+  }
   if (action.a !== 'inspect' || action.ops.length !== calls.length) return null;
   const envelope = /^\s*<observation>\n([\s\S]*)\n<\/observation>\s*$/.exec(content);
   if (!envelope) return null;
@@ -163,6 +174,8 @@ function qwen4SelectionRule(allowed, fileMode) {
       : "For independent files use parallel_files in review mode only.");
   else if (allowed.includes('delegate'))
     instructions.push("For independent tasks, use delegate first. After the reports arrive, check them and finish the work yourself.");
+  else if (allowed.includes('read_files') && permitsList(allowed))
+    instructions.push('Use read_files with up to ' + fileListLimit + ' paths for each group of small files. Use inspect for mixed operations.');
   else if (allowed.includes('inspect') && reads.length)
     instructions.push("For independent reads, call inspect once with ops drawn from: " + reads.join(", ") + ".");
   if (allowed.includes('patch') && allowed.includes('replace') && !fileMode && allowed.includes('check_python_examples'))
@@ -216,6 +229,19 @@ async function renderMenu(endpoint, verbs, cache, key, lean, focusJs, append, fi
   }
 }
 
+// Compact spelling for a list of independent whole-file reads. The parser,
+// executor and read ledger still see the original inspect operations.
+const fileListLimit = Math.min(6, INSPECT_MAX_OPS);
+const fileListTool = {
+  type:'function', function:{
+    name:'read_files', description:'Read several small text files in the workspace. Supply the paths once, in order.',
+    parameters:{ type:'object', required:['paths'], additionalProperties:false, properties:{
+      paths:{ type:'array', minItems:1, maxItems:fileListLimit, items:{type:'string',minLength:1} },
+    }},
+  },
+};
+const permitsList = verbs => verbs.includes('inspect') && verbs.includes('read_file');
+
 export function qwen4Tools(allowed, lean = false, focusJs = false, append = false, fileMode = null) {
   if (append) return !focusJs && allowed.includes('replace') ? [{ type: 'function', function: {
     name: 'append_javascript',
@@ -231,7 +257,9 @@ export function qwen4Tools(allowed, lean = false, focusJs = false, append = fals
   }}] : [];
   const canInspect = actionDefinitionsInGroup('readOnly').some(definition => allowed.includes(definition.verb));
   return allowed.filter(verb => (verb !== 'inspect' || canInspect)
+    && (verb !== 'read_files' || permitsList(allowed))
     && (verb !== 'check_python_examples' || allowed.includes('shell'))).map(verb => {
+    if (verb === 'read_files') return fileListTool;
     if (verb === 'check_python_examples') return examplesTool;
     const definition = actionDefinition(verb);
     // A correction bundle is optional and only useful during repair. Keep
@@ -305,6 +333,15 @@ export function qwen4ToolAction(data, allowed, focusJs = false, append = null, e
     if (verb === 'shell' && calls.length === 1 && allowed.includes('read_file') && Object.keys(args).length === 1) {
       const preview = previewAction(args.command);
       if (preview) return JSON.stringify(preview);
+    }
+    if (verb === 'read_files') {
+      const paths = args.paths;
+      if (calls.length !== 1 || !permitsList(allowed) || Object.keys(args).length !== 1
+          || !Array.isArray(paths) || !paths.length || paths.length > fileListLimit
+          || new Set(paths).size !== paths.length
+          || !paths.every(p => typeof p === 'string' && p.trim() && p.length <= 1024
+            && p.isWellFormed() && !/[\x00-\x1f\x7f]/.test(p))) return '';
+      return JSON.stringify({a:'inspect', ops:paths.map(p=>({a:'read_file',p}))});
     }
     if (verb === 'check_python_examples') {
       if (!allowed.includes('shell') || calls.length !== 1 || Object.keys(args).length) return '';

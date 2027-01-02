@@ -104,7 +104,7 @@ function originalExampleRequest(messages, task) {
   const users = messages.filter(m => m.role === 'user');
   const text = 'Task: ' + task;
   if (users.length !== 1 || (users[0].content !== text && !users[0].content.startsWith(text + '\n\n'))) return null;
-  return { role: 'user', content: 'Review the original request. Complete any remaining checks. When ready, use done with the requested answer in summary and no other text.\n\n' + text };
+  return { role: 'user', content: 'Check the request below for remaining requirements. Keep the final response concise and put the entire answer in done.summary. Respect the requested format and details. Do not repeat completed edits.\n\n' + text };
 }
 
 // The executor labels each read in an inspect batch. Reattach only uniquely

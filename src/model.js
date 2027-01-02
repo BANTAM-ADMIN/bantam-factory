@@ -603,6 +603,16 @@ export class ModelClient {
 
   // Learn the usable window from the actual selected runtime's receipt rather
   // than guessing from a model name or applying the local-model history cap.
+  // A loopback worker may be waking after lending its GPU to a render.
+  // Match the Factory bound, keep explicit overrides, and follow endpoint
+  // changes without increasing the remote default or resending a request.
+  get contextPreflightTimeoutMs() {
+    return this.configuredPreflightTimeoutMs
+      ?? (localModelEndpoint(this) ? Math.min(30_000, this.timeoutMs) : 5000);
+  }
+
+  set contextPreflightTimeoutMs(ms) { this.configuredPreflightTimeoutMs = ms; }
+
   get contextWindowTokens() {
     if (this.codex) return this.codexRuntime?.contextWindowFor?.(this.modelName) ?? null;
     // An OpenAI-compatible server states its own window on /v1/models; health()
@@ -645,17 +655,12 @@ export class ModelClient {
     const window = this.contextWindowTokens;
     if (!window || this._qwen4ContextUnsupported === this.endpoint) return;
     const { messages, tools, tool_choice, parallel_tool_calls, chat_template_kwargs, reasoning_effort, max_tokens: outputTokens } = JSON.parse(request.body);
-    // A local worker can be waking up after lending its GPU to a render.
-    // Allow the same bounded wait as Factory on the original request. Keep
-    // the remote limit and explicit overrides, even after endpoint changes.
-    const preflightMs = this.contextPreflightTimeoutMs
-      ?? (localModelEndpoint(this) ? Math.min(30_000, this.timeoutMs) : 5000);
     const post = async (route, payload) => {
       const response = await fetch(this.endpoint + route, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify(payload),
-        signal: AbortSignal.any([AbortSignal.timeout(preflightMs), ...(signal ? [signal] : [])]),
+        signal: AbortSignal.any([AbortSignal.timeout(this.contextPreflightTimeoutMs), ...(signal ? [signal] : [])]),
       });
       if (response.status === 404 || response.status === 405 || response.status === 501) {
         this._qwen4ContextUnsupported = this.endpoint;

@@ -32,6 +32,7 @@ test('native prompt checks allow local wake time only on loopback and honor shor
     [client(t,'https://localhost.example.org'),5000],
     [client(t,'https://api.example.org',{contextPreflightTimeoutMs:7500}),7500],
   ]) {
+    assert.equal(instance.contextPreflightTimeoutMs, limit);
     times.length = 0;
     routes.length = 0;
     const d = await instance._checkQwen4Context(request);
@@ -44,6 +45,8 @@ test('native prompt checks allow local wake time only on loopback and honor shor
   times.length = 0;
   await c._checkQwen4Context(request);
   assert.deepEqual(times,[5000,5000]);
+  c.contextPreflightTimeoutMs = 8000;
+  assert.equal(c.contextPreflightTimeoutMs,8000);
 });
 
 test('cancelling native preflight stops the active check without a retry or generation', async t => {

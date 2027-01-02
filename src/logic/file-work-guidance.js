@@ -1,3 +1,12 @@
+// Optional advice after the first successful edit. Never substitute a
+// generated probe for an existing check or affect verification credit.
+export function focusedCheckHint(task, path) {
+  if (typeof task !== "string" || !task.trim() || task.length > 12000
+      || typeof path !== "string" || !/\.(?:py|json)$/.test(path)) return "";
+  if (/\b(?:docstrings?|doctests?|worked examples?|print\w*|display|terminal|shell|command\w*|execute|run|tests?|testing|pytest|unittest|do not (?:check|verify)|skip (?:checks?|verification)|no (?:checks?|verification))\b/i.test(task)) return "";
+  return "For a custom check, assert expected results directly so a mismatch fails on the first run. Shell starts in the workspace root. Use relative paths.";
+}
+
 // Only offer a terse default for a straightforward batch repair. Extra
 // checks, deliverables and reply constraints take precedence. Inspect the
 // original task only, never command output, examples or project files.

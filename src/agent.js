@@ -186,7 +186,7 @@ import { decidePatchAction } from "./patch-policy.js";
 import { decideFileOperations } from "./file-op-policy.js";
 import { parseAction } from "./actions.js";
 import { pythonExamplePaths } from "./logic/python-examples.js";
-import { exampleReplyStyle } from "./logic/file-work-guidance.js";
+import { exampleReplyStyle, focusedCheckHint } from "./logic/file-work-guidance.js";
 import { editMadeNoChange, editPaths, editSucceeded, isEditAction, isSourcePath, shellWritesSourceFile, turnEditApplied } from "./edit-actions.js";
 import { namedDeliverables, assessDeliverable, createDeliverableState } from "./deliverable.js";
 import { assessScaffold, createScaffoldState, workspaceOracleExists } from "./scaffold-gate.js";
@@ -5014,6 +5014,12 @@ async function runAgentCore({
     const directEditSucceeded = !gateRejection && !interactiveStop && !duplicate && !groundReject
       && (result.editOutcome ? result.editOutcome.applied : editSucceeded(action, result.observation));
     const directEditPaths = directEditSucceeded ? editPaths(action) : [];
+    if (directEditPaths.length === 1 && !editedPathsThisRun.size && nativeActions && !interactive
+        && !factoryAgentMode && !verificationScript && !currentFailure && sandboxedShell && !shellNetwork
+        && legalTurnVerbs.includes("shell") && ["write_file", "replace", "edit_lines"].includes(action.a)) {
+      const checkHint = focusedCheckHint(task, directEditPaths[0]);
+      if (checkHint) result.observation += "\n[verification] " + checkHint;
+    }
     if (activeOutputCheckpoint?.target && directEditPaths.includes(activeOutputCheckpoint.target)) {
       onEvent({ type: 'output_checkpoint_committed', id: activeOutputCheckpoint.id, target: activeOutputCheckpoint.target });
       activeOutputCheckpoint = null; outputCheckpointGuidance = '';

@@ -1026,6 +1026,78 @@ describe("governed self-improvement controller", () => {
     );
   });
 
+  it("a shell with exit zero cannot turn a cancelled TAP session green", async () => {
+    const result = await runManagedVerifier(
+      workspace(),
+      "printf '# tests 5\\n# pass 2\\n# fail 0\\n# cancelled 3\\n# skipped 0\\n'",
+      { shellSandbox: "host" },
+    );
+    assert.equal(result.exitCode, 0);
+    assert.equal(result.status, "fail");
+    assert.deepEqual(result.tests, { passed: 2, failed: 0, cancelled: 3 });
+    assert.match(result.reason, /cancelled/);
+  });
+
+  it("retains the cancellation count from a real Node test process", async () => {
+    const root = workspace();
+    fs.writeFileSync(path.join(root, "test", "unfinished.test.js"), [
+      'import { test } from "node:test";',
+      'test("finishes", () => {});',
+      'test("unresolved", () => new Promise(() => {}));',
+    ].join("\n"));
+    const result = await runManagedVerifier(root,
+      "node --test --test-reporter=tap test/unfinished.test.js", { shellSandbox: "host" });
+    assert.notEqual(result.exitCode, 0);
+    assert.equal(result.status, "fail");
+    assert.equal(result.tests.passed, 1);
+    assert.equal(result.tests.cancelled, 1);
+  });
+
+  it("zero cancellations and skipped cases do not erase real passes", async () => {
+    const result = await runManagedVerifier(
+      workspace(),
+      "printf '# tests 4\\n# pass 3\\n# fail 0\\n# cancelled 0\\n# skipped 1\\n'",
+      { shellSandbox: "host" },
+    );
+    assert.equal(result.status, "pass");
+    assert.deepEqual(result.tests, { passed: 3, failed: 0 });
+  });
+
+  for (const [where, evidence] of [
+    ["test counts", { tests: { passed: 2, failed: 0, cancelled: 1 } }],
+    ["outer flag", { canceled: true }],
+    ["TAP output", { output: "# pass 2\r\n# fail 0\r\n# cancelled 1\r\n" }],
+    ["reporter detail", { detail: "# pass 2\n# fail 0\n# canceled 1\n" }],
+    ["earlier suite", { output: "# pass 1\n# fail 0\n# cancelled 1\n# pass 2\n# fail 0\n# cancelled 0\n" }],
+  ]) {
+    it("rejects a claimed pass with cancellation evidence in " + where, async () => {
+      const root = workspace();
+      let started = false;
+      await assert.rejects(runGovernedSelfImprove({
+        workspace: root, candidateId: "dependency-impact", verificationScript: "npm test",
+        implement: async context => { started = true; return implementCompletion(context); },
+        verify: async () => ({ ...green(), ...evidence }),
+        env: {},
+      }), /baseline.*cancelled/);
+      assert.equal(started, false);
+    });
+  }
+
+  it("rejects cancellations during implementation even before a candidate is built", async () => {
+    const root = workspace();
+    const phases = [];
+    await assert.rejects(runGovernedSelfImprove({
+      workspace: root, candidateId: "dependency-impact", verificationScript: "npm test",
+      implement: async context => ({
+        ...implementCompletion(context),
+        verification: { status: "pass", detail: "# tests 3\n# pass 2\n# fail 0\n# cancelled 1\n" },
+      }),
+      verify: async (_target, _script, {phase}) => { phases.push(phase); return green(); },
+      env: {},
+    }), /implementation.*cancelled/);
+    assert.deepEqual(phases, ["baseline"]);
+  });
+
   it("parses real Node TAP counts for the managed verifier", async () => {
     const root = workspace();
     const result = await runManagedVerifier(root, "node --test test/*.test.js", {

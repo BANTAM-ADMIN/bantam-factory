@@ -75,3 +75,33 @@ test("transcribing a formula-defined table draws ship-the-generator (card 4 T1: 
   assert.equal(shipTheGeneratorSteer("Fix the boundary bug.", bigLiteral, { priorSteers: 0 }), null, "no formula context, no steer");
   assert.equal(shipTheGeneratorSteer(task, bigLiteral, { priorSteers: 1 }), null, "single-fire");
 });
+
+test("the import hint ignores examples, comments and quoted commands", () => {
+  for (const command of [
+    `cd lib && python3 -c "import calc\n# Test each function against its spec.\nprint(calc.sum([1,2]))"`,
+    `python -c 'import calc\n# def build(v): return v\nprint(calc.build(1))'`,
+    `python3 -c '"""Example:\ndef f(x): return x\n"""\nimport calc'`,
+    `python -c 'print("def double(value):")'`,
+    `node --eval '/* function fake(x) {} */ require("./calc.js")'`,
+    `node -e '// function fake(x) {}\nconsole.log(1)'`,
+    `node -e 'console.log("function sample(x)")'`,
+    `echo "python -c 'def fake(x): return x'"`,
+    `node demo.js -e 'function fake(x) {}'`,
+    `python3 -c 'import test' 'def fake(x): pass'`,
+    `python3 -c 'import test' # function foo()`,
+  ]) assert.equal(importDontRetypeSteer(command, { editedSourceFiles: 2 }), null, command);
+});
+
+test("the import hint stays conditional for inline helpers and finds executable definitions", () => {
+  for (const command of [
+    `cd src && python3 -c 'import model\n# test helper\ndef check(x): return x'`,
+    `PYTHONDONTWRITEBYTECODE=1 /usr/bin/python3 -c 'async def simulated(): pass'`,
+    `node --eval 'async function summarize(x) { return x }'`,
+    `node -e 'function* sequence() { yield 3 }'`,
+    `node -e '/* function fake(x) */ function real(x) { return x }'`,
+  ]) {
+    const hint = importDontRetypeSteer(command, { editedSourceFiles: 1 });
+    assert.match(hint, /if .*import the real module/i, command);
+    assert.doesNotMatch(hint, /re-types/i);
+  }
+});

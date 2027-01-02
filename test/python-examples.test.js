@@ -73,6 +73,7 @@ test("literal examples compare real return values without evaluating docstring c
   const pass = run();
   assert.equal(pass.status, 0, pass.stderr);
   assert.match(pass.stdout, /Checked 4 literal examples in 2 edited modules. Skipped 1/);
+  assert.doesNotMatch(pass.stdout, /parameterized check passed/);
   assert.ok(!fs.existsSync(path.join(cwd, "sentinel")));
   write("b.py", 'def present(x):\n    """present({}) is False"""\n    return 0\n');
   assert.match(run().stderr, /AssertionError: b.py present/);
@@ -81,4 +82,26 @@ test("literal examples compare real return values without evaluating docstring c
   fs.unlinkSync(path.join(cwd, "b.py"));
   fs.symlinkSync("a.py", path.join(cwd, "b.py"));
   assert.match(run().stderr, /unsupported example path/);
+});
+
+test("the batch result describes only completed examples and detects early exits", t => {
+  if (spawnSync("python3", ["-V"]).status !== 0) return t.skip("Python unavailable");
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "bantam-batch-"));
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+  const run = () => spawnSync("/bin/sh", ["-c", pythonExampleCommand(["a.py", "b.py"])], {cwd, encoding:"utf8"});
+  const code = 'def inc(x):\n    """inc(2) == 3"""\n    return x + 1\n';
+  fs.writeFileSync(path.join(cwd, "a.py"), "import sys\ndel sys.argv[1:]\n" + code);
+  const target = path.join(cwd, "b.py");
+  fs.writeFileSync(target, code);
+  const pass = run();
+  assert.equal(pass.status, 0, pass.stderr);
+  assert.match(pass.stdout, /Checked 2 literal examples in 2 edited modules\. Skipped 0/);
+  assert.match(pass.stdout, /parameterized check passed for these examples.*other required tests/);
+  for (const broken of [code + "raise SystemExit(0)\n", code.replace("return x + 1", "raise SystemExit(0)")]) {
+    fs.writeFileSync(target, broken);
+    const fail = run();
+    assert.notEqual(fail.status, 0);
+    assert.match(fail.stderr, /example run exited early in b\.py/);
+    assert.doesNotMatch(fail.stdout, /parameterized check passed/);
+  }
 });

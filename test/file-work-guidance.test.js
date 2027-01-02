@@ -1,6 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { exampleReplyStyle, fileWorkGuidance } from "../src/logic/file-work-guidance.js";
+import { exampleReplyStyle, fileWorkGuidance, focusedCheckHint } from "../src/logic/file-work-guidance.js";
+
+test("small reference inputs apply to assertions as well as timing", () => {
+  const task = "Optimize prices.py and preserve its behavior. Verify with Python.";
+  assert.match(fileWorkGuidance(task), /both assertions and timing/);
+  assert.match(focusedCheckHint(task, "prices.py"), /even equality assertions/);
+  assert.doesNotMatch(focusedCheckHint(task, "prices.json"), /slow original/);
+  assert.equal(focusedCheckHint(task + " Run pytest.", "prices.py"), "");
+  assert.equal(focusedCheckHint(task + " No shell commands.", "prices.py"), "");
+});
 
 test("only suggest counts for simple repairs without additional instructions", () => {
   const batch = "Correct the files to satisfy their docstring examples.";
@@ -80,4 +89,36 @@ test("source and revision guidance requires a concrete settings task", () => {
     "Configure the current parameters.",
     "Update settings in the manual.",
   ]) assert.equal(fileWorkGuidance(request), "");
+});
+
+test("budget reference checks without narrowing the original input domain", () => {
+  const req = "Speed up invoice.py while preserving output.";
+  for (const t of [
+    req, "In Python optimise the parser without changing behaviour.",
+    "Make a.py faster. Keep results unchanged.", "Reduce latency in test.py with identical semantics.",
+  ]) {
+    const advice = fileWorkGuidance(t);
+    assert.match(advice, /small varied cases/);
+    assert.match(advice, /unhashable/);
+    assert.match(advice, /Unless requested/);
+    assert.match(advice, /same workload/);
+  }
+  for (const t of [
+    "Optimize query.go and preserve behavior.", "Optimize invoice.py for size.",
+    "Audit invoice.py and preserve results.", "In Python speed up deployment.",
+    "Do not optimize a.py. Describe the same return values.",
+    "Skip tests. " + req, "No execution. " + req, req + " Do not run the code.",
+    "Avoid benchmarking. " + req, "x".repeat(11999) + " " + req,
+  ]) assert.equal(fileWorkGuidance(t), "", t);
+});
+
+test("equivalence checks favor the smallest reproducer before timing", () => {
+  const text = "Speed up totals.py without changing its behavior. Verify with Python.";
+  const note = fileWorkGuidance(text);
+  assert.match(note, /small varied cases/);
+  assert.match(note, /removing elements while the discrepancy persists/);
+  assert.match(note, /rerun before timing/);
+  for (const option of ["Never run tests.", "Skip benchmarking.", "No shell commands."]) {
+    assert.equal(fileWorkGuidance(option + " " + text), "");
+  }
 });

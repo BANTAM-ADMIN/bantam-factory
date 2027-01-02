@@ -188,6 +188,7 @@ import { parseAction } from "./actions.js";
 import { pythonExamplePaths } from "./logic/python-examples.js";
 import { exampleReplyStyle, focusedCheckHint } from "./logic/file-work-guidance.js";
 import { canReplyDirectly, isWordingRequest } from "./logic/chat-reply.js";
+import { sampleStage, savedSample } from "./logic/python-call-samples.js";
 import { editMadeNoChange, editPaths, editSucceeded, isEditAction, isSourcePath, shellWritesSourceFile, turnEditApplied } from "./edit-actions.js";
 import { namedDeliverables, assessDeliverable, createDeliverableState } from "./deliverable.js";
 import { assessScaffold, createScaffoldState, workspaceOracleExists } from "./scaffold-gate.js";
@@ -2148,6 +2149,7 @@ async function runAgentCore({
     }
   }
   let workspaceEditGeneration = restoredWorkspaceGeneration(turns);
+  let callSample = null;
   const verificationObservedPaths = new Set(turns.flatMap(turn => [
     ...(turnEditApplied(turn) ? editPaths(turn.action ?? turn.parsedAction) : []),
     ...(turn.shellChangedPaths ?? []),
@@ -3935,6 +3937,8 @@ async function runAgentCore({
         && !pendingWrite && !pendingConfirmation && !currentFailure && !attempt
         && !verificationWorkflow && !workspaceEditGeneration && !pendingExternalChanges.size
         && !recoveryEvidence && !metrics.invalid && canReplyDirectly(nativeVerbs, turns);
+      const sample = !focusJs && !append && !examples && nativeVerbs.includes("shell")
+        ? sampleStage(task, turns, exec, { resumed: resumingContext, edited: workspaceEditGeneration > 0, saved: callSample }) : null;
       const batchReads = patchActionPolicy.reason === "auto-independent-multifile"
         && !focusJs && !append && nativeVerbs.includes("inspect") && nativeVerbs.includes("read_file");
       const out = proposal ?? await safeComplete(
@@ -3953,7 +3957,8 @@ async function runAgentCore({
             ...(queueFirst && { fileMode: allowDrafts && legalTurnVerbs.includes("write_batch") ? "draft" : "review" }),
             ...(directReply && { directReply }),
             verbs: [...(directReply ? nativeVerbs.filter(v => v !== "done") : nativeVerbs), ...(batchReads ? ["read_files"] : []),
-              ...(examples ? ["check_python_examples"] : [])],
+              ...(examples ? ["check_python_examples"] : []), ...(sample ? [sample.name] : [])],
+            ...(sample && { sample }),
             ...(examples && { examples, ...(!interactive && { exampleReply: exampleReplyStyle(task), exampleTask: task }) }),
             // Keep the initial server-rendered tool list before a changing
             // assignment for standalone tasks too. The renderer keeps later
@@ -5216,6 +5221,10 @@ async function runAgentCore({
       generation: workspaceEditGeneration,
       invalidated: shellChangedWorkspace || Boolean(result.shellScopeRollback?.violations?.length),
     });
+    if (action.a === "shell" && shellReceipt && !shellReceipt.invalidated && !callSample
+        && !resumingContext && !workspaceEditGeneration && action.c === result.shellExecution?.command) {
+      callSample = savedSample(result.shellExecution, exec);
+    }
     pendingFactoryProof = null;
     if (factoryReuseCheck && factoryAgentMode === "adaptive" && factoryFreshFile && supervisorAction
         && action.a === "shell" && action.c === verificationScript

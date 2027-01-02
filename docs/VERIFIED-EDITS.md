@@ -149,6 +149,45 @@ The model sees the check result, including errors and skipped examples.
 Bantam omits the repeated checker source from the model’s view when it
 exactly matches the command. The original command stays in the run log.
 
+## Keep the same behavior while speeding up Python
+
+Tell Bantam which behavior matters and how to test it. For example, in
+a workspace with a pure function that counts changes in a list of scores,
+try this request.
+
+> Speed up `count_changes` in `scores.py` while keeping the same behavior.
+> Verify with Python. Check repeated scores and an empty list. Run the
+> existing tests too.
+
+In a fresh native Qwen session with the offline Docker shell, the model
+can choose two extra actions for this kind of request.
+
+1. Before editing, `sample_integer_function` imports the original module
+   and records up to 24 results. The model supplies a short list. The
+   helper tries variations including empty, repeated and reordered inputs.
+2. After an edit, `compare_integer_function` runs the edited module in a
+   new process on the same accepted inputs. It reports the first changed
+   result, starting with short lists. After a correction the model can
+   repeat the comparison.
+
+Both actions use the ordinary shell permissions and run project code.
+Only use them on modules that are safe to import and deterministic functions
+that are safe to call on the generated inputs. The helper accepts a simple
+Python filename at the workspace root and a public function taking a list
+of integers or fixed-width integer tuples. It allows up to two extra integer
+arguments. The result must be a boolean or an integer that JavaScript can
+represent exactly within its safe range.
+
+The helper skips cases where the original raised an exception. Test any
+required error behavior separately. If a previously accepted call raises
+an exception, changes its input or returns a different value or type, the
+comparison fails. The snapshot is local to the current run. It cannot
+replace a requested test suite or demonstrate equivalence on all inputs.
+
+Time both implementations on the same small input first. If the original
+is very slow, stress the new implementation separately and report its
+elapsed time. Claim a speedup only for inputs measured on both versions.
+
 ## Check each stage of a frequency count
 
 For a report of the most frequent categories, this command groups equal

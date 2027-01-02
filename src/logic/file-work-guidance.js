@@ -1,9 +1,28 @@
+// Both the timing advice and the optional offline checker rely on the
+// original request. A tool result cannot opt a project into either one.
+function preservePythonBehavior(task) {
+  return typeof task === "string" && task.length <= 12000 && /\bpython3?\b|\.py\b/i.test(task)
+    && /\b(?:optimi[sz]e|speed up|make (?:[\w.-]+ ){0,3}faster|reduce (?:runtime|latency))\b/i.test(task)
+    && /\b(?:identical|unchanged|preserv\w*|equivalent|same|without changing)\b/i.test(task)
+    && /\b(?:outputs?|behaviou?r|results?|return values?|semantics)\b/i.test(task)
+    && !/\b(?:do not|don['’]t|never|skip|no|without|avoid)\s+(?:\w+\s+){0,3}(?:optimi[sz]\w*|profil\w*|execut\w*|run\w*|benchmar\w*|test\w*|verif\w*|import\w*|check\w*|python3?|shell|tools?)\b/i.test(task);
+}
+
+export function pythonComparisonRequest(task) {
+  return preservePythonBehavior(task) && /\b(?:test|verify|check)\b[^\n.]{0,50}\bpython3?\b/i.test(task);
+}
+
 // Optional advice after the first successful edit. Never substitute a
 // generated probe for an existing check or affect verification credit.
 export function focusedCheckHint(task, path) {
   if (typeof task !== "string" || !task.trim() || task.length > 12000
       || typeof path !== "string" || !/\.(?:py|json)$/.test(path)) return "";
   if (/\b(?:docstrings?|doctests?|worked examples?|print\w*|display|terminal|shell|command\w*|execute|run|tests?|testing|pytest|unittest|do not (?:check|verify)|skip (?:checks?|verification)|no (?:checks?|verification))\b/i.test(task)) return "";
+  if (path.endsWith(".py") && pythonComparisonRequest(task)) {
+    return "Shell starts in the workspace root. Use relative paths. Import the edited function and assert expected results. "
+      + "Unless requested, use tiny inputs for every call to the slow original, even equality assertions. "
+      + "For a large test, run just the optimized version.";
+  }
   return "For a custom check, assert expected results directly so a mismatch fails on the first run. Shell starts in the workspace root. Use relative paths.";
 }
 
@@ -45,6 +64,15 @@ export function fileWorkGuidance(task) {
       && /\b(?:current|latest|effective|active|superseded|deprecated|obsolete|historical|version|revision)\b/i.test(text)) {
     return "Locate the requested settings in the documentation before editing. When permitted, search that directory for a shared phrase or key names together. "
       + "Read surrounding lines where needed, reconcile versions and confirm a source for every value. Honor any required full reads. Check the result against the requested revision.";
+  }
+  // An expensive reference is useful for small comparisons. Avoid spending
+  // minutes on a quadratic stress test just to show that it is slow.
+  if (preservePythonBehavior(task)) {
+    return "Keep the original input domain. If introducing hashing, handle previously accepted unhashable values too. "
+      + "When testing, assert agreement with the original on small varied cases. Include degenerate records, duplicates and unusual ordering. "
+      + "On a mismatch, shrink one failing input by removing elements while the discrepancy persists. Fix and rerun before timing. "
+      + "Unless requested, call the original only on tiny inputs (e.g. 128 records) for both assertions and timing. "
+      + "Stress only the optimized code. Claim a speedup only for the same workload.";
   }
   if (!/\b(?:run|execute|write|save|create|generate|produce|export|output)\b/i.test(text)) return "";
   const stages = text.match(/^\s*\d+[.)]\s+\S+/gm);

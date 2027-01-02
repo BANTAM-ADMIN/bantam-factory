@@ -1,6 +1,7 @@
 // Translate the existing, turn-specific Bantam protocol at the llama.cpp boundary.
 // Execution, validation, edit scope and verification remain owned by the agent.
 import { examplesTool, pythonExampleCommand } from './logic/python-examples.js';
+import { compareCalls, recordCalls, sampleTool, sampleCommand } from './logic/python-call-samples.js';
 import { createHash } from 'node:crypto';
 import { actionDefinition, actionDefinitionsInGroup, INSPECT_MAX_OPS } from './action-protocol.js';
 import { decomposeRenderedPrompt } from './chat-transport.js';
@@ -67,10 +68,10 @@ function translateFields(fields, source, verb, toNative) {
 // command. Only shorten it if the entire result is still present in the tail,
 // and clipping the exact recorded command and that result reproduces it.
 // This never changes the shell log or interprets the command's outcome.
-function checkerObservation(content, command) {
+function checkerObservation(content, command, name = 'check_python_examples') {
   const open = '<observation>\n';
   const prefix = '$ ' + command + '\n';
-  const label = open + '$ check_python_examples\n';
+  const label = open + '$ ' + name + '\n';
   if (content.startsWith(open + prefix)) return label + content.slice(open.length + prefix.length);
   if (!content.startsWith(open)) return content;
   const end = content.lastIndexOf('\n</observation>');
@@ -113,10 +114,11 @@ function nativeObservations({ message, examplesOffered }, action, content, allow
   const calls = message.tool_calls;
   if (calls.length === 1) {
     // The runner's source is part of the persisted shell record. Only elide
-    // that exact echo in the model view for our no-argument native checker.
+    // that exact echo in the model view for the built-in Python checkers.
     // Preserve the cwd, status, skipped cases, output and any failure detail.
-    if (calls[0].function?.name === 'check_python_examples' && action.a === 'shell' && action.c) {
-      content = checkerObservation(content, action.c);
+    const name = calls[0].function?.name;
+    if (['check_python_examples', recordCalls, compareCalls].includes(name) && action.a === 'shell' && action.c) {
+      content = checkerObservation(content, action.c, name);
     }
     // Remember capability at the time of this call, never infer it from
     // project text or from a different turn's tool list. A single menu can
@@ -264,6 +266,10 @@ function qwen4SelectionRule(allowed, fileMode, directReply) {
     instructions.push("Batch independent replacements in one patch of up to 16 edits. Use short, unique original text in each file.");
   if (allowed.includes('check_python_examples') && allowed.includes('shell'))
     instructions.push("After all edits, call check_python_examples once for the documented cases. Run any required suite too. Summarize the outcome briefly.");
+  if (allowed.includes('shell') && allowed.includes(recordCalls))
+    instructions.push("If optimizing a pure function returning an integer or boolean from a list of integers or integer tuples, call sample_integer_function before editing. Use a few distinct values.");
+  if (allowed.includes('shell') && allowed.includes(compareCalls))
+    instructions.push("After editing, call compare_integer_function. Fix any changed output and verify the actual function. Avoid large runs of the original unless requested.");
   if (allowed.includes('query')) instructions.push("Call query on its own turn.");
   if (allowed.includes('parallel_files') && allowed.includes('shell'))
     instructions.push("Run the requested check directly in the workspace. Omit cd.");
@@ -342,9 +348,10 @@ export function qwen4Tools(allowed, lean = false, focusJs = false, append = fals
   return allowed.filter(verb => (verb !== 'inspect' || canInspect)
     && (!plain || verb !== 'respond')
     && (verb !== 'read_files' || permitsList(allowed))
-    && (verb !== 'check_python_examples' || allowed.includes('shell'))).map(verb => {
+    && (!['check_python_examples', recordCalls, compareCalls].includes(verb) || allowed.includes('shell'))).map(verb => {
     if (verb === 'read_files') return fileListTool;
     if (verb === 'check_python_examples') return examplesTool;
+    if (verb === recordCalls || verb === compareCalls) return sampleTool(verb);
     const definition = actionDefinition(verb);
     // A correction bundle is optional and only useful during repair. Keep
     // the original schema for recovery, including nested assertion evidence.
@@ -371,7 +378,7 @@ function previewAction(command) {
   return limit <= 200 ? { ...read, start:1, limit } : null;
 }
 
-export function qwen4ToolAction(data, allowed, focusJs = false, append = null, examples = null) {
+export function qwen4ToolAction(data, allowed, focusJs = false, append = null, examples = null, sample = null) {
   const message = data.choices?.[0]?.message;
   if (data.choices?.[0]?.finish_reason === 'length') return '';
   const calls = message?.tool_calls ?? [];
@@ -426,6 +433,11 @@ export function qwen4ToolAction(data, allowed, focusJs = false, append = null, e
           || !paths.every(p => typeof p === 'string' && p.trim() && p.length <= 1024
             && p.isWellFormed() && !/[\x00-\x1f\x7f]/.test(p))) return '';
       return JSON.stringify({a:'inspect', ops:paths.map(p=>({a:'read_file',p}))});
+    }
+    if (verb === recordCalls || verb === compareCalls) {
+      if (!allowed.includes('shell') || calls.length !== 1) return '';
+      const command = sampleCommand(verb, args, sample);
+      return command ? JSON.stringify({ a: 'shell', c: command }) : '';
     }
     if (verb === 'check_python_examples') {
       if (!allowed.includes('shell') || calls.length !== 1 || Object.keys(args).length) return '';

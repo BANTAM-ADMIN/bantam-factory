@@ -64,4 +64,3 @@ test("the same six-exchange window is used and recent role edits alter the recei
   history[4]=pair("Updated","Now");
   assert.notEqual(request(setup(history)).prefix,prefix);
 });
-

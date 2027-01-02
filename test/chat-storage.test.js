@@ -56,4 +56,3 @@ test("home storage keeps local conversations outside the project and resolves al
   assert.deepEqual(fs.readdirSync(a),[]);
   assert.deepEqual(fs.readdirSync(b),[]);
 });
-

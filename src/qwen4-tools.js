@@ -79,8 +79,20 @@ function nativeObservations({ message, examplesOffered }, action, content, allow
     // Remember capability at the time of this call, never infer it from
     // project text or from a different turn's tool list. A single menu can
     // otherwise be several edit batches away from the point of verification.
-    if (examplesOffered && allowed?.includes('check_python_examples') && allowed.includes('shell')
-        && action.a === 'patch' && calls[0].function?.name === 'patch'
+    const canCheck = examplesOffered && allowed?.includes('check_python_examples') && allowed.includes('shell');
+    if (canCheck && action.a === 'shell' && calls[0].function?.name === 'shell'
+        && /^(?:cd[ \t]+[-\w./]+[ \t]*&&[ \t]*)?python3?[ \t]+-c[ \t]/.test(action.c)) {
+      // Preserve the entire failure. A failed check never becomes a success
+      // or an implicit retry. NameError can also come from the edited code.
+      const rejected = /^<observation>\nERROR: shell already runs in workspace:/.test(content);
+      const echo = '<observation>\n$ ' + action.c + '\n';
+      const missing = content.startsWith(echo)
+        && /\nexit [1-9]\d*\n[\s\S]*\nNameError: name ['"][^'"\n]+['"] is not defined\b/.test(content.slice(echo.length));
+      if (rejected || missing) {
+        content = content.replace(/\n<\/observation>(\s*)$/, '\n[verification] For documented cases, check_python_examples loads the edited modules directly. Each shell starts a fresh process. Include any imports needed by a custom check.\n</observation>$1');
+      }
+    }
+    if (canCheck && action.a === 'patch' && calls[0].function?.name === 'patch'
         && /^<observation>\npatched \d+ edits? across \d+ files?: /.test(content)
         && Array.isArray(action.edits) && action.edits.some(e => typeof e?.p === 'string' && e.p.endsWith('.py'))) {
       content = content.replace(/\n<\/observation>(\s*)$/, '\n[verification] When the edits are complete, use check_python_examples once for all edited modules.\n</observation>$1');

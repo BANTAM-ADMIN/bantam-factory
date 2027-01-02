@@ -397,3 +397,36 @@ test('successful native Python patch receipts remind the agent only about a stil
   const notes = await client.complete(first,opts);
   assert.doesNotMatch(view('patched 1 edit across 1 file: notes.txt',actions,notes.content),hint);
 });
+
+test('an interrupted Python check can use the existing checker without assuming shell state', () => {
+  const client = new ModelClient({profile:'qwen4-native', endpoint:'http://127.0.0.1:8080',apiUrl:null});
+  const history = new Map();
+  const names = [...verbs, 'check_python_examples'];
+  const first=prompt.slice(0,prompt.indexOf('<think></think>'))+'<think>';
+  function view({command='cd /units && python3 -c "import calc"', offered=true, allowed=names,
+                 response='ERROR: shell already runs in workspace: /project. Do not cd to /units; the command did not run.'}={}) {
+    const action=JSON.stringify({a:'shell',c:command});
+    const message={role:'assistant',tool_calls:[{id:'blocked',type:'function',
+      function:{name:'shell',arguments:JSON.stringify({command})}}]};
+    const opts={qwen4Native:{verbs:allowed,thinkMode:'off',history}};
+    history.set(client.buildRequest(first,opts).qwen4Prefix,{action,message,examplesOffered:offered});
+    const next=prompt.replace('{"a":"read_file","p":"x"}',()=>action).replace('x contains data',()=>response);
+    const req=JSON.parse(client.buildRequest(next,opts).body);
+    assert.equal(req.messages.find(m=>m.role==='assistant').tool_calls[0].id,'blocked');
+    const content=req.messages.find(m=>m.role==='tool').content;
+    assert.ok(content.includes(response));
+    return content;
+  }
+  const hint=/\[verification\].*check_python_examples.*fresh process/;
+  assert.match(view(),hint);
+  const command='cd units && python3 -c "assert calc(0) == 0"';
+  const obs='$ '+command+'\ncwd: /project\nsandbox: docker:python\nexit ';
+  assert.match(view({command,response:obs+'1\n[stderr]\nNameError: name \'calc\' is not defined'}),hint);
+  assert.doesNotMatch(view({command,response:obs+'0\nOK'}),hint);
+  assert.doesNotMatch(view({command,response:obs+'1\nAssertionError: wrong result'}),hint);
+  assert.doesNotMatch(view({command:'cd /units && echo ok'}),hint);
+  assert.doesNotMatch(view({command:'echo "python3 -c tests"'}),hint);
+  for (const mask of ['check_python_examples','shell'])
+    assert.doesNotMatch(view({allowed:names.filter(x=>x!==mask)}),hint);
+  assert.doesNotMatch(view({offered:false}),hint);
+});

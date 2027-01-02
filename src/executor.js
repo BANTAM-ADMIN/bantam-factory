@@ -2682,7 +2682,19 @@ function shellCwdError(command, workspace) {
     }
     const resolved = path.resolve(workspace, target);
     if (resolved === workspace || resolved.startsWith(workspace + path.sep)) continue;
-    return `ERROR: shell already runs in workspace: ${workspace}. Do not cd to ${target}; run the command directly.`;
+    // Never silently reinterpret an absolute path. Only suggest a plain,
+    // real top-level directory in this workspace. A subsequent shell action
+    // must independently pass all normal checks.
+    let hint = "Use paths relative to the project root.";
+    if (/^\/[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,119}$/.test(target)) {
+      const name = target.slice(1);
+      try {
+        if (fs.lstatSync(path.join(workspace, name)).isDirectory()) {
+          hint = `If you meant the relative directory in this project, use \`cd ${name} && …\`.`;
+        }
+      } catch { /* No verified directory to suggest. */ }
+    }
+    return `ERROR: shell already runs in workspace: ${workspace}. Do not cd to ${target}; the command did not run. ${hint}`;
   }
   return null;
 }

@@ -15,6 +15,15 @@ export function fileWorkGuidance(task) {
     return "Inspect related modules together. Prefer short exact replacements in large batches. "
       + "Verify shared behavior with one parameterized check. Keep the final answer to a count, checks and any exceptions.";
   }
+  // Authority matters when different revisions state different values.
+  // These cues do not satisfy an instruction to read a source in full.
+  if (/\b(?:docs|documentation|manuals?|specifications?|reference guides?|release notes)\b/i.test(text)
+      && /\b(?:set|update|implement|fill|configure|replace|fix|choose|use|select)\b/i.test(text)
+      && /\b(?:values?|constants?|defaults?|parameters?|thresholds?|settings?)\b/i.test(text)
+      && /\b(?:current|latest|effective|active|superseded|deprecated|obsolete|historical|version|revision)\b/i.test(text)) {
+    return "Locate the requested settings in the documentation before editing. When permitted, search that directory for a shared phrase or key names together. "
+      + "Read surrounding lines where needed, reconcile versions and confirm a source for every value. Honor any required full reads. Check the result against the requested revision.";
+  }
   if (!/\b(?:run|execute|write|save|create|generate|produce|export|output)\b/i.test(text)) return "";
   const stages = text.match(/^\s*\d+[.)]\s+\S+/gm);
   if (stages?.length >= 2 && /\b(?:workflow|pipeline|in order|in sequence|step[- ]by[- ]step)\b/i.test(text)) {

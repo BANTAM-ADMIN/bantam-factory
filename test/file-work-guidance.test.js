@@ -42,3 +42,23 @@ test("a named exact line layout gets format guidance even without a statistical 
   assert.equal(fileWorkGuidance("Explain why members.csv and regions.tsv have exactly three lines."), "");
   assert.equal(fileWorkGuidance("Write regions.tsv from members.csv with exactly as many lines."), "");
 });
+
+test("source and revision guidance requires a concrete settings task", () => {
+  for (const request of [
+    "Use the current defaults from the deployment manual to configure our service.",
+    "Update the thresholds using the effective revision of the specification.",
+    "Replace obsolete values according to the docs. Read each document in full.",
+  ]) {
+    const guide = fileWorkGuidance(request);
+    assert.match(guide, /before editing/);
+    assert.match(guide, /search.*directory/);
+    assert.match(guide, /source for every value/);
+    assert.match(guide, /required full reads/);
+  }
+  for (const request of [
+    "Summarize the historical values in our docs.",
+    "Update the documentation for the latest build.",
+    "Configure the current parameters.",
+    "Update settings in the manual.",
+  ]) assert.equal(fileWorkGuidance(request), "");
+});

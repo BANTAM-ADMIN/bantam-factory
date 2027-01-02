@@ -1,6 +1,25 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { fileWorkGuidance } from "../src/logic/file-work-guidance.js";
+import { exampleReplyStyle, fileWorkGuidance } from "../src/logic/file-work-guidance.js";
+
+test("only suggest counts for simple repairs without additional instructions", () => {
+  const batch = "Correct the files to satisfy their docstring examples.";
+  assert.equal(exampleReplyStyle(batch), "counts");
+  assert.match(fileWorkGuidance(batch), /final answer to a count/);
+  for (const extra of [
+    "Explain the changes in each module.", "Also compile the package.",
+    "List the changed paths.", "Reply with just one word.", "Provide a JSON report.",
+    "Run the existing tests first.", "Write notes to disk.", "Give the output as a table.",
+    "Do a final check with `make verify`.", "Give a short summary with filenames.",
+  ]) {
+    const request = batch + " " + extra;
+    assert.equal(exampleReplyStyle(request), "requested");
+    assert.doesNotMatch(fileWorkGuidance(request), /final answer to a count/);
+  }
+  for (const task of [null, "Correct two files.", "Show the examples.", batch+" ".repeat(12000)]) {
+    assert.equal(exampleReplyStyle(task), null);
+  }
+});
 
 test("connect dependent stages, then check the completed outputs separately", () => {
   const guide = fileWorkGuidance("Run this pipeline in order:\n1. Build the data.\n2) Generate an index.");
@@ -41,4 +60,24 @@ test("a named exact line layout gets format guidance even without a statistical 
   assert.match(fileWorkGuidance(text), /splitlines/);
   assert.equal(fileWorkGuidance("Explain why members.csv and regions.tsv have exactly three lines."), "");
   assert.equal(fileWorkGuidance("Write regions.tsv from members.csv with exactly as many lines."), "");
+});
+
+test("source and revision guidance requires a concrete settings task", () => {
+  for (const request of [
+    "Use the current defaults from the deployment manual to configure our service.",
+    "Update the thresholds using the effective revision of the specification.",
+    "Replace obsolete values according to the docs. Read each document in full.",
+  ]) {
+    const guide = fileWorkGuidance(request);
+    assert.match(guide, /before editing/);
+    assert.match(guide, /search.*directory/);
+    assert.match(guide, /source for every value/);
+    assert.match(guide, /required full reads/);
+  }
+  for (const request of [
+    "Summarize the historical values in our docs.",
+    "Update the documentation for the latest build.",
+    "Configure the current parameters.",
+    "Update settings in the manual.",
+  ]) assert.equal(fileWorkGuidance(request), "");
 });

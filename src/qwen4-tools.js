@@ -4,6 +4,7 @@ import { examplesTool, pythonExampleCommand } from './logic/python-examples.js';
 import { createHash } from 'node:crypto';
 import { actionDefinition, actionDefinitionsInGroup, INSPECT_MAX_OPS } from './action-protocol.js';
 import { decomposeRenderedPrompt } from './chat-transport.js';
+import { clipText } from './clip.js';
 
 function fieldName(key, verb) {
   if (key === 'p') return 'path';
@@ -30,7 +31,8 @@ function parameters(fields, verb, allowed) {
         : { type: 'string', ...(field.allowEmpty ? {} : { minLength: 1 }) };
       if (verb === 'shell' && field.key === 'c') {
         schema.description = 'Already at the workspace root. Run commands directly with relative paths. Do not start with cd to an absolute path.';
-        if (allowed.includes('read_file')) schema.description += ' For workspace file previews use read_file, not cat or head.';
+        if (allowed.includes('read_file')) schema.description += ' Use read_file for previews, not cat or head.';
+        if (allowed.includes('search')) schema.description += ' Use search for locations. For exact counts or rankings, run one complete calculation with Python or awk.';
       }
       if (verb === 'list_dir' && field.key === 'p') schema.description = 'Use "." to list the workspace root.';
     }
@@ -61,6 +63,50 @@ function translateFields(fields, source, verb, toNative) {
   return translated;
 }
 
+// The rendered observation may have lost the middle of a long generated
+// command. Only shorten it if the entire result is still present in the tail,
+// and clipping the exact recorded command and that result reproduces it.
+// This never changes the shell log or interprets the command's outcome.
+function checkerObservation(content, command) {
+  const open = '<observation>\n';
+  const prefix = '$ ' + command + '\n';
+  const label = open + '$ check_python_examples\n';
+  if (content.startsWith(open + prefix)) return label + content.slice(open.length + prefix.length);
+  if (!content.startsWith(open)) return content;
+  const end = content.lastIndexOf('\n</observation>');
+  if (end < open.length) return content;
+  const body = content.slice(open.length, end);
+  const mark = /\n\.\.\. \[(\d+) chars clipped\] \.\.\.\n/.exec(body);
+  if (!mark || mark.index >= prefix.length) return content;
+  const tail = body.slice(mark.index + mark[0].length);
+  const remainingEcho = prefix.length - mark.index - Number(mark[1]);
+  if (remainingEcho < 0 || remainingEcho > tail.length) return content;
+  const result = tail.slice(remainingEcho);
+  if (clipText(prefix + result) !== body) return content;
+  return label + result + content.slice(end);
+}
+
+// Only suggest a reporting format after an unambiguous, complete batch.
+// The rule is fixed. Neither file text nor shell output becomes an instruction.
+// The agent still decides what is left to test and its done gates still run.
+function completeExampleBatch(receipt, action, observations) {
+  if (!receipt.examplesOffered || action.a !== 'shell' || observations.length !== 1
+      || receipt.message.tool_calls[0].function.name !== 'check_python_examples') return false;
+  const match = /^<observation>\n\$ check_python_examples\n(?:cwd: [^\n]+\nsandbox: [^\n]+|\[shell metadata unchanged: [^\n]+\])\nexit 0\nChecked (\d+) literal examples in (\d+) edited modules\. Skipped 0 unsupported calls\.\nThe parameterized check passed for these examples\.[^\n]*\n+<\/observation>\s*$/.exec(observations[0].content);
+  return Boolean(match && Number(match[2]) > 1 && Number(match[1]) >= Number(match[2]));
+}
+
+// Keep the original request at user priority, and only repeat a short task
+// that survived prompt sanitization verbatim. Never parse a task out of a
+// tool result, contract, or the workspace listing.
+function originalExampleRequest(messages, task) {
+  if (typeof task !== 'string' || !task.trim() || task.length > 2000) return null;
+  const users = messages.filter(m => m.role === 'user');
+  const text = 'Task: ' + task;
+  if (users.length !== 1 || (users[0].content !== text && !users[0].content.startsWith(text + '\n\n'))) return null;
+  return { role: 'user', content: 'Check the request below for remaining requirements. Keep the final response concise and put the entire answer in done.summary. Respect the requested format and details. Do not repeat completed edits.\n\n' + text };
+}
+
 // The executor labels each read in an inspect batch. Reattach only uniquely
 // identified sections. A clipped or ambiguous batch keeps its aggregate receipt.
 function nativeObservations({ message, examplesOffered }, action, content, allowed) {
@@ -70,16 +116,25 @@ function nativeObservations({ message, examplesOffered }, action, content, allow
     // that exact echo in the model view for our no-argument native checker.
     // Preserve the cwd, status, skipped cases, output and any failure detail.
     if (calls[0].function?.name === 'check_python_examples' && action.a === 'shell' && action.c) {
-      const prefix = '<observation>\n$ ' + action.c + '\n';
-      if (content.startsWith(prefix)) {
-        content = '<observation>\n$ check_python_examples\n' + content.slice(prefix.length);
-      }
+      content = checkerObservation(content, action.c);
     }
     // Remember capability at the time of this call, never infer it from
     // project text or from a different turn's tool list. A single menu can
     // otherwise be several edit batches away from the point of verification.
-    if (examplesOffered && allowed?.includes('check_python_examples') && allowed.includes('shell')
-        && action.a === 'patch' && calls[0].function?.name === 'patch'
+    const canCheck = examplesOffered && allowed?.includes('check_python_examples') && allowed.includes('shell');
+    if (canCheck && action.a === 'shell' && calls[0].function?.name === 'shell'
+        && /^(?:cd[ \t]+[-\w./]+[ \t]*&&[ \t]*)?python3?[ \t]+-c[ \t]/.test(action.c)) {
+      // Preserve the entire failure. A failed check never becomes a success
+      // or an implicit retry. NameError can also come from the edited code.
+      const rejected = /^<observation>\nERROR: shell already runs in workspace:/.test(content);
+      const echo = '<observation>\n$ ' + action.c + '\n';
+      const missing = content.startsWith(echo)
+        && /\nexit [1-9]\d*\n[\s\S]*\nNameError: name ['"][^'"\n]+['"] is not defined\b/.test(content.slice(echo.length));
+      if (rejected || missing) {
+        content = content.replace(/\n<\/observation>(\s*)$/, '\n[verification] For documented cases, check_python_examples loads the edited modules directly. Each shell starts a fresh process. Include any imports needed by a custom check.\n</observation>$1');
+      }
+    }
+    if (canCheck && action.a === 'patch' && calls[0].function?.name === 'patch'
         && /^<observation>\npatched \d+ edits? across \d+ files?: /.test(content)
         && Array.isArray(action.edits) && action.edits.some(e => typeof e?.p === 'string' && e.p.endsWith('.py'))) {
       content = content.replace(/\n<\/observation>(\s*)$/, '\n[verification] When the edits are complete, use check_python_examples once for all edited modules.\n</observation>$1');
@@ -148,6 +203,16 @@ export function qwen4ToolConversation(prompt, allowed, history, menu, sharedMenu
       if (observations) {
         if (menu) appendMenu(receipt.menu);
         messages.push(receipt.message, ...observations);
+        // A past example check must not steer a later request. System
+        // reminders are static. Never promote a task or project text.
+        if (i + 2 === rendered.messages.length && completeExampleBatch(receipt, action, observations)) {
+          if (receipt.exampleReply === 'counts') {
+            messages.push({ role: 'system', content: 'Unless the user asks for details, return a minimal done.summary using just the file count and verified test results. Use this format and stop: "<file count> files edited. <test count> examples passed. <number skipped> skipped." Report any issues and finish all required checks.' });
+          } else if (receipt.exampleReply === 'requested') {
+            messages.push(originalExampleRequest(messages, receipt.exampleTask)
+              ?? { role: 'system', content: 'Recheck the original user request. Finish any remaining work and required tests. Follow the requested answer format exactly. Include every requested detail and explanation in done.summary.' });
+          }
+        }
         i++;
         continue;
       }

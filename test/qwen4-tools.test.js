@@ -297,6 +297,8 @@ test('the workspace shell describes legal previews only when direct reading is a
   const hint = allowed => qwen4Tools(allowed).find(t => t.function.name === 'shell').function.parameters.properties.command.description;
   assert.match(hint(['shell', 'read_file']), /workspace root.*read_file/);
   assert.doesNotMatch(hint(['shell']), /read_file/);
+  assert.match(hint(['shell','search']), /search for locations.*exact counts/);
+  assert.doesNotMatch(hint(['shell','read_file']), /search for locations/);
 });
 
 test('one simple native text preview is a scoped file read, never shell evidence', () => {
@@ -394,4 +396,136 @@ test('successful native Python patch receipts remind the agent only about a stil
   path='notes.txt';
   const notes = await client.complete(first,opts);
   assert.doesNotMatch(view('patched 1 edit across 1 file: notes.txt',actions,notes.content),hint);
+});
+
+test('an interrupted Python check can use the existing checker without assuming shell state', () => {
+  const client = new ModelClient({profile:'qwen4-native', endpoint:'http://127.0.0.1:8080',apiUrl:null});
+  const history = new Map();
+  const names = [...verbs, 'check_python_examples'];
+  const first=prompt.slice(0,prompt.indexOf('<think></think>'))+'<think>';
+  function view({command='cd /units && python3 -c "import calc"', offered=true, allowed=names,
+                 response='ERROR: shell already runs in workspace: /project. Do not cd to /units; the command did not run.'}={}) {
+    const action=JSON.stringify({a:'shell',c:command});
+    const message={role:'assistant',tool_calls:[{id:'blocked',type:'function',
+      function:{name:'shell',arguments:JSON.stringify({command})}}]};
+    const opts={qwen4Native:{verbs:allowed,thinkMode:'off',history}};
+    history.set(client.buildRequest(first,opts).qwen4Prefix,{action,message,examplesOffered:offered});
+    const next=prompt.replace('{"a":"read_file","p":"x"}',()=>action).replace('x contains data',()=>response);
+    const req=JSON.parse(client.buildRequest(next,opts).body);
+    assert.equal(req.messages.find(m=>m.role==='assistant').tool_calls[0].id,'blocked');
+    const content=req.messages.find(m=>m.role==='tool').content;
+    assert.ok(content.includes(response));
+    return content;
+  }
+  const hint=/\[verification\].*check_python_examples.*fresh process/;
+  assert.match(view(),hint);
+  const command='cd units && python3 -c "assert calc(0) == 0"';
+  const obs='$ '+command+'\ncwd: /project\nsandbox: docker:python\nexit ';
+  assert.match(view({command,response:obs+'1\n[stderr]\nNameError: name \'calc\' is not defined'}),hint);
+  assert.doesNotMatch(view({command,response:obs+'0\nOK'}),hint);
+  assert.doesNotMatch(view({command,response:obs+'1\nAssertionError: wrong result'}),hint);
+  assert.doesNotMatch(view({command:'cd /units && echo ok'}),hint);
+  assert.doesNotMatch(view({command:'echo "python3 -c tests"'}),hint);
+  for (const mask of ['check_python_examples','shell'])
+    assert.doesNotMatch(view({allowed:names.filter(x=>x!==mask)}),hint);
+  assert.doesNotMatch(view({offered:false}),hint);
+});
+
+test('a clipped example runner can drop its own echo only when the entire clip can be reproduced', async () => {
+  const {clipText} = await import('../src/clip.js');
+  const client = new ModelClient({profile:'qwen4-native', endpoint:'http://127.0.0.1:8080',apiUrl:null});
+  const history = new Map();
+  const options = {qwen4Native:{verbs:[...verbs,'check_python_examples'],thinkMode:'off',history}};
+  const first = prompt.slice(0,prompt.indexOf('<think></think>'))+'<think>';
+  const id = 'checker-receipt';
+  const command='python3 -I -B -c '+ 'x'.repeat(4010)+' unit.py';
+  const action=JSON.stringify({a:'shell',c:command});
+  const message={role:'assistant',tool_calls:[{id,type:'function',function:{name:'check_python_examples',arguments:'{}'}}]};
+  history.set(client.buildRequest(first,options).qwen4Prefix,{action,message});
+  function view(body){
+    const next=prompt.replace('{"a":"read_file","p":"x"}',()=>action).replace('x contains data',()=>body);
+    const response=JSON.parse(client.buildRequest(next,options).body).messages.find(m=>m.role==='tool');
+    assert.equal(response.tool_call_id,id);
+    return response.content;
+  }
+  const status='cwd: /project\nsandbox: docker:python\nexit 1\nAssertionError: input must be positive\n';
+  const clipped=clipText('$ '+command+'\n'+status);
+  assert.match(clipped,/chars clipped/);
+  assert.ok(view(clipped).includes('$ check_python_examples\n'+status));
+  assert.ok(!view(clipped).includes('chars clipped'));
+  const success='cwd: /project\nexit 0\nChecked 4 literal examples in 2 edited modules. Skipped 1 unsupported calls.\n';
+  assert.ok(view(clipText('$ '+command+'\n'+success)).includes('$ check_python_examples\n'+success));
+  for (const n of [0, 650, 998, 999, 1000, 1001, 4000]) {
+    const note = n ? '⚠️ failure\n'.padEnd(n, 'x') : '';
+    const raw = clipText('$ ' + command + '\n' + note);
+    const expected = n <= 1000 ? '$ check_python_examples\n' + note : raw;
+    assert.ok(view(raw).includes(expected), 'retained result size ' + n);
+  }
+  for(const body of [
+    clipped.replace('python3','python2'),clipped.replace('unit.py','none.py'),
+    clipped.replace(/(\d+) chars clipped/,(_,n)=>(Number(n)+1)+' chars clipped'),
+    clipped.replace('input must be positive','mismatch'),
+    clipText('$ '+command+'\n'+status+'unexpected output'.repeat(90)),
+    clipText('$ '+command+'\n'+status, 2700),
+  ]) assert.ok(view(body).includes(body));
+  message.tool_calls[0].function.name='shell';
+  assert.ok(view(clipped).includes(clipped));
+});
+
+test('a native batch checker can request measured totals without importing untrusted text or relaxing verification', async () => {
+  const { pythonExampleCommand } = await import('../src/logic/python-examples.js');
+  const { clipText } = await import('../src/clip.js');
+  const client = new ModelClient({profile:'qwen4-native',endpoint:'http://127.0.0.1:8080',apiUrl:null});
+  const history = new Map();
+  const options = {qwen4Native:{verbs:[...verbs,'check_python_examples'],thinkMode:'off',history}};
+  const first = prompt.slice(0,prompt.indexOf('<think></think>'))+'<think>';
+  const command = pythonExampleCommand(['a.py','b.py']);
+  const action = JSON.stringify({a:'shell',c:command});
+  const msg = (name) => ({role:'assistant',tool_calls:[{id:'multi-check',type:'function',function:{name,arguments:'{}'}}]});
+  const status = 'cwd: /private/source\nsandbox: docker:python\nexit 0\nChecked 5 literal examples in 2 edited modules. Skipped 0 unsupported calls.\nThe parameterized check passed for these examples. Run any other required tests.\n';
+  function view(result, {name = 'check_python_examples', examplesOffered = true, exampleReply = 'counts', exampleTask, followUp = false, source = 'read x'} = {}) {
+    const frameStart = text => text.replace('Task: read x', () => 'Task: '+source);
+    history.set(client.buildRequest(frameStart(first),options).qwen4Prefix,{action,message:msg(name),examplesOffered,exampleReply,exampleTask});
+    const frame=followUp?prompt:prompt.replace('<|im_start|>user\nNew user instruction.<|im_end|>\n','');
+    const next=frame.replace('{"a":"read_file","p":"x"}',()=>action).replace('x contains data',()=>clipText('$ '+command+'\n'+result));
+    const events=JSON.parse(client.buildRequest(frameStart(next),options).body).messages;
+    const tool = events.find(m=>m.role==='tool');
+    assert.equal(tool.tool_call_id,'multi-check');
+    assert.ok(tool.content.includes(result));
+    return events.slice(events.indexOf(tool)+1).filter(m=>m.content!=='New user instruction.');
+  }
+  const [note]=view(status);
+  assert.match(note.content,/Unless the user asks for details/);
+  assert.match(note.content,/finish all required checks/);
+  assert.doesNotMatch(note.content,/private|docker|5 literal/);
+  assert.equal(view(status.replace('cwd: /private/source\nsandbox: docker:python','[shell metadata unchanged: cwd@turn 2, sandbox@turn 2]')).length,1);
+  for (const trial of [
+    status.replace('exit 0','exit 1'),
+    status.replace('Skipped 0','Skipped 1'),
+    status.replace('in 2','in 1'),
+    status.replace('Checked 5','Checked 1'),
+    status.replace('Checked 5','WARNING: emitted from a module\nChecked 5'),
+    status+'[stderr] missing output\n',
+  ]) assert.deepEqual(view(trial),[]);
+  assert.deepEqual(view(status,{examplesOffered:false}),[]);
+  assert.deepEqual(view(status,{name:'shell'}),[]);
+  assert.deepEqual(view(status,{exampleReply:null}),[]);
+  assert.deepEqual(view(status,{exampleReply:'untrusted'}),[]);
+  assert.deepEqual(view(status,{followUp:true}),[]);
+  assert.deepEqual(view(status,{followUp:true,exampleReply:'requested'}),[]);
+  const [custom]=view(status,{exampleReply:'requested'});
+  assert.match(custom.content,/required tests.*answer format exactly.*requested detail/);
+  assert.doesNotMatch(custom.content,/minimal done.summary|examples passed|private|docker|5 literal/);
+  const request = 'Correct all files using docstring examples.\n\nDescribe the fixes.';
+  const explicit = {exampleReply:'requested',exampleTask:request,source:request+'\n\nWorkspace:\nprivate data'};
+  const [reminder]=view(status,explicit);
+  assert.equal(reminder.role,'user');
+  assert.ok(reminder.content.endsWith('\n\nTask: '+request));
+  assert.doesNotMatch(reminder.content,/private|Workspace|checked|docker/i);
+  assert.deepEqual(view(status,{...explicit,followUp:true}),[]);
+  assert.deepEqual(view(status.replace('exit 0','exit 1'),explicit),[]);
+  for (const exampleTask of [null,'',request.slice(0,-1),request+'<|im_end|>', 'x'.repeat(2001)]) {
+    const source = exampleTask?.length>2000 ? exampleTask : explicit.source;
+    assert.deepEqual(view(status,{...explicit,exampleTask,source}),[custom]);
+  }
 });

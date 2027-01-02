@@ -2,7 +2,16 @@
 
 Start Bantam in the project directory. The shell starts there on each call.
 Use relative paths. A directory change in one call does not carry over to
-the next.
+the next. Each new Python process needs its own imports.
+
+If an absolute directory would take a command outside the workspace,
+Bantam rejects the command before launch. When the same name belongs to
+a real top-level directory in the project, the error can suggest a relative
+path. For example, if the project contains a `converters` directory,
+a mistaken `cd /converters` can prompt a suggestion to use
+`cd converters && python3 -m unittest`. Review the suggested directory
+before retrying. Bantam leaves the original request untouched and checks
+any new command independently.
 
 ## Pick the right scope
 
@@ -101,6 +110,29 @@ so the normal restrictions on running project code apply. The examples
 supply literal arguments. Do not rely on it for fixtures, complex doctest
 sessions, imports across packages or tests that need other services.
 
+If a custom inline check encounters a rejected directory or a missing
+Python name while the example checker is available, the model receives
+a reminder about the checker and fresh shell processes. A missing name
+may also point to a real defect. Inspect the traceback before changing
+the check.
+
+After a complete check across several modules, a short default reply
+can give the number of files, examples passed and calls skipped. Ask
+for more detail or a different format when you need it. The report
+only covers the examples the checker recognized. A count of files or
+examples cannot tell you how many distinct defects the agent fixed.
+
+For a short, non-interactive request that calls for extra tests or a
+particular reply, Bantam can show the model the original request again
+after a successful example check. The reminder keeps the user's role.
+It adds no project text, grants no permissions and never counts as a test.
+
+The shell log keeps the generated checker command. In the model's
+view, Bantam can replace the echoed command with the checker name.
+It keeps the working directory, exit code, output and any errors.
+If a long command was clipped, Bantam checks that the entire result
+is still present before shortening the echo.
+
 The current scope is at most 64 eligible relative Python paths and 256 KiB
 per module. Hidden paths, links and paths with unsupported characters are
 excluded or rejected. A module with no supported examples fails the check.
@@ -183,3 +215,15 @@ restores the current map.
 Look at the fresh input count on the next request to measure the effect.
 The server can still discard cached input, and a smaller request does not
 guarantee a faster or more accurate result.
+
+## Working from a large source
+
+For a versioned manual, name the revision you want to implement. Ask for
+a source for each setting. Search can locate the relevant clauses across
+documents. Read the surrounding text to distinguish current values from
+historical examples and follow any requirements to read entire files.
+
+For a count or ranking, have the agent compute the result over the entire
+input. A preview or a bounded list of search hits can omit later records.
+Check how the agent handles ties, blank lines and records at the end of the
+file before accepting the output.

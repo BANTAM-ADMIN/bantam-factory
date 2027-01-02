@@ -246,6 +246,19 @@ export function qwen4Tools(allowed, lean = false, focusJs = false, append = fals
   });
 }
 
+// A single, bare text preview is already expressible as a native read.
+// Normalize before validation so the actual read, file scope and receipt
+// go through the same path as read_file. Never interpret a command line.
+function previewAction(command) {
+  if (typeof command !== 'string' || command.length > 1024) return null;
+  const hit = /^(?:cat|head(?:[ \t]+-(?:n[ \t]*)?([1-9][0-9]{0,2}))?)[ \t]+((?:\.\/)?[A-Za-z0-9_][A-Za-z0-9_.-]*(?:\/[A-Za-z0-9_][A-Za-z0-9_.-]*)*)$/.exec(command);
+  if (!hit) return null;
+  const read = { a:'read_file', p:hit[2] };
+  if (command.startsWith('cat')) return read;
+  const limit = Number(hit[1] ?? 10);
+  return limit <= 200 ? { ...read, start:1, limit } : null;
+}
+
 export function qwen4ToolAction(data, allowed, focusJs = false, append = null, examples = null) {
   const message = data.choices?.[0]?.message;
   if (data.choices?.[0]?.finish_reason === 'length') return '';
@@ -289,6 +302,10 @@ export function qwen4ToolAction(data, allowed, focusJs = false, append = null, e
     let args = call.function.arguments;
     try { if (typeof args === 'string') args = JSON.parse(args); } catch { return ''; }
     if (!args || typeof args !== 'object' || Array.isArray(args)) return '';
+    if (verb === 'shell' && calls.length === 1 && allowed.includes('read_file') && Object.keys(args).length === 1) {
+      const preview = previewAction(args.command);
+      if (preview) return JSON.stringify(preview);
+    }
     if (verb === 'check_python_examples') {
       if (!allowed.includes('shell') || calls.length !== 1 || Object.keys(args).length) return '';
       const command = pythonExampleCommand(examples);

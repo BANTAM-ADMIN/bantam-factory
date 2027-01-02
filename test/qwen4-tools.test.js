@@ -298,3 +298,22 @@ test('the workspace shell describes legal previews only when direct reading is a
   assert.match(hint(['shell', 'read_file']), /workspace root.*read_file/);
   assert.doesNotMatch(hint(['shell']), /read_file/);
 });
+
+test('one simple native text preview is a scoped file read, never shell evidence', () => {
+  const translate = (command, allowed = verbs) => JSON.parse(qwen4ToolAction(reply(['shell', { command }]), allowed));
+  assert.deepEqual(translate('cat lib/item-2.txt'), {a:'read_file', p:'lib/item-2.txt'});
+  for (const [command, limit] of [
+    ['head log',10], ['head -n 7 log',7], ['head -n30 log',30], ['head -200 log',200],
+  ]) assert.deepEqual(translate(command), {a:'read_file', p:'log', start:1, limit});
+  assert.deepEqual(translate('cat ./a'), {a:'read_file',p:'./a'});
+  assert.deepEqual(translate('head log',['shell']),{a:'shell',c:'head log'});
+  assert.equal(qwen4ToolAction(reply(['shell',{command:'cat a'}]),['read_file']), '');
+  for (const command of [
+    'cat a b','cat /etc/file','cat ../a','cat a/../file','cat .hidden','cat a/.hidden',
+    'cat -A a','cat -- a','cat $FILE','cat *','cat log | wc -l','cat log && exit','cat a; echo ok',
+    'cat a\npwd', 'cat a\n', 'head -2 file > out','head -n 0 file','head -201 file','head -c5 file',
+    'head --bytes=5 file', 'tail -n5 file', 'grep -r x lib', 'cat a\\ b', 'cat <log', 'cat file\0',
+  ]) assert.deepEqual(translate(command), {a:'shell', c:command}, command);
+  assert.equal(qwen4ToolAction(reply(['shell',{command:'cat a'}],['read_file',{path:'b'}]),verbs),'');
+  assert.deepEqual(JSON.parse(qwen4ToolAction(reply(['shell',{command:'cat a', extra:1}]),verbs)),{a:'shell',c:'cat a'});
+});

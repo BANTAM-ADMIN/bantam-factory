@@ -109,6 +109,23 @@ export function buildSessionTask({ request, sessionLog = [], maxHistoryChars = n
   return parts.filter(Boolean).join("\n\n");
 }
 
+// A native chat model can see the original speakers instead of a transcript
+// nested inside one user message. Only replay complete, bounded exchanges.
+// The controller always retains the original session task for its checks.
+export function recentChat({ task, request, sessionLog, compactedThrough = 0 }) {
+  if (!sessionLog?.length || isAffirmation(request)) return null;
+  const start = Math.max(0, sessionLog.length - 6);
+  if (compactedThrough > start) return null;
+  const exchanges = [];
+  for (const item of sessionLog.slice(start)) {
+    if (!item.request || !item.chatReply || item.pendingOutputCheckpoint || item.turns?.length) return null;
+    exchanges.push({ request: item.request, reply: item.chatReply });
+  }
+  // Extra instructions, resume state and compacted histories stay intact.
+  if (task !== buildSessionTask({ request, sessionLog, compactedThrough })) return null;
+  return { task, current: request, exchanges };
+}
+
 // Kept for compatibility with the first iteration's API; delegates to the
 // uniform builder so there is exactly one composition path.
 export function buildContinuationTask({ request, lastRequest, lastReport, sessionContext }) {

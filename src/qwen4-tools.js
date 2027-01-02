@@ -169,7 +169,9 @@ export function qwen4ToolConversation(prompt, allowed, history, menu, sharedMenu
     if (!text || text === lastMenu) return;
     // Only the initial, server-rendered schema is eligible. Later policies stay
     // beside their turns. Never promote an assignment or a tool observation.
-    if (sharedMenu && !lastMenu && !messages.some(m => m.role === 'assistant' || m.role === 'tool')) {
+    // Prior plain chat replies do not change the initial tool list.
+    if (sharedMenu && !lastMenu && !messages.some(m => m.role === 'tool'
+        || (m.role === 'assistant' && (!directReply || m.tool_calls)))) {
       if (messages[0]?.role === 'system') messages[0].content += '\n\n' + text;
       else messages.unshift({ role: 'system', content: text });
     } else messages.push({ role: 'system', content: text });

@@ -115,7 +115,7 @@ import {
 import { RunCheckpoint, attachModelRequestCheckpoint } from "../src/run-checkpoint.js";
 import { createLiveReview } from "../src/live-review.js";
 import { captureFinalDiff, prepareDiffBaseline } from "../src/diff.js";
-import { buildSessionTask, extractNextStep, isStatusQuestion } from "../src/continuation.js";
+import { buildSessionTask, extractNextStep, isStatusQuestion, recentChat } from "../src/continuation.js";
 import { beginChatEvidence } from "../src/chat-evidence.js";
 import { chatStorage, prepareChatStorage } from "../src/chat-storage.js";
 import { listSavedChatRuns, describeSavedChatRun } from "../src/chat-resume-picker.js";
@@ -6211,6 +6211,7 @@ async function repl() {
         });
         res = await runAgent({
           task, currentRequest: request, workspace, model, imageJobs, jevDecide, ...swarmTools,
+          chatHistory: model.profile?.nativeTools ? recentChat({ task, request, sessionLog, compactedThrough }) : null,
           supportingContext: swarmInfo && lastSwarmJob
             ? "Last separate Factory build in this chat: " + lastSwarmJob.jobId + " · " + lastSwarmJob.status + ". It did not apply files to this workspace."
             : "",
@@ -6476,7 +6477,9 @@ async function repl() {
       startAnswer();
       const lines = wrapForTerminal(res.summary, 4, 100).map(l => l ? "  " + displayLine(l) : l);
       console.log(`${interactiveCard ? "" : "\n"}${lines.join("\n")}\n  ${meta}\n`);
-      sessionLog.push({ request, summary: String(res.summary).replace(/\s+/g, " ").slice(0, 220) });
+      const reply = String(res.summary);
+      sessionLog.push({ request, summary: reply.replace(/\s+/g, " ").slice(0, 220),
+        ...(reply.length <= 900 && { chatReply: reply }) });
     } else if (verdict.kind === "invalid_output") {
       console.log(`\n${paint("33", "✗ invalid model output")} ${res.summary} ${meta}`);
       console.log(paint("2", '  Try a smaller step or select another model with :model. A higher turn limit will not fix malformed output.\n'));

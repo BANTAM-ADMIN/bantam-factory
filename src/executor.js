@@ -58,6 +58,7 @@ const COLLATERAL_CONFIRM_MAX = 16;
 // 4096 still stops a fork bomb long before it reaches the host.
 const SANDBOX_PIDS_LIMIT = Math.max(256, Number(process.env.BANTAM_SANDBOX_PIDS) || 4096);
 const SANDBOX_MEMORY = process.env.BANTAM_SANDBOX_MEMORY || "4g";
+import { frequencyRankingKind } from "./logic/frequency-ranking.js";
 import { isTestCommand, isDeliverableRun } from "./logic/deliverable-signals.js";
 import { collateralRefusal } from "./collateral.js";
 import { renderFailingTests } from "./logic/test-focus.js";
@@ -1385,7 +1386,8 @@ export class Executor {
     const verificationCommand = testCommand || isFocusedAuditCommand(c);
     // Ad-hoc executable checks deserve the same exit integrity as a named
     // suite. A successful tail must not turn a crashed node/python script green.
-    const pipefail = verificationCommand || isDeliverableRun(c);
+    const pipefail = verificationCommand || isDeliverableRun(c)
+      || (c.includes("uniq") && frequencyRankingKind(c) === "pipeline");
     const timeoutMs = verificationCommand
       ? Math.min(this.shellTimeoutMs, this.testTimeoutMs)
       : this.shellTimeoutMs;

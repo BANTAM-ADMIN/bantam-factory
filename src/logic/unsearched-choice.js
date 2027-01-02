@@ -17,8 +17,7 @@
 // answer to a decidable question, produced without executing anything that could
 // have decided it, is a guess wearing an argument's clothes.
 
-import { shellSegments, splitShellWords } from "../shell-lex.js";
-import { verificationShellStatusRisk } from "../verification-command.js";
+import { frequencyRankingKind } from "./frequency-ranking.js";
 import { turnEditApplied } from "../edit-actions.js";
 
 // The task wants one distinguished element, or all of them, out of a space.
@@ -52,23 +51,8 @@ function ranFrequencyRanking(turn) {
   const run = turn?.shellExecution;
   if (run?.exitCode !== 0 || run.blocked || run.timedOut || run.interrupted
       || run.bufferExceeded || run.error || run.signal || turn.shellScopeRollback?.violations?.length) return false;
-  const program = String(run.executedCommand ?? "").trim();
-  if (!program || /<<|`|\$\(/.test(program)) return false;
-  // A simple successful directory change cannot mask a failure in the pipeline.
-  const command = program.replace(/^cd\s+[\w./-]+\s*&&\s+/, "");
-  if (verificationShellStatusRisk(command, { pipefail: run.pipefail === true })) return false;
-  const ops = shellSegments(command).map(splitShellWords);
-  if (ops.length === 1) {
-    const [tool, body, file] = ops[0];
-    return /^(?:[gm]?awk)$/.test(tool) && Boolean(file) && !file.startsWith("-")
-      && /\w+\[[^\]]+\]\s*(?:\+\+|\+=)/.test(body)
-      && /\bEND\s*\{[\s\S]*\bfor\s*\(\s*\w+\s+in\s+\w+\s*\)/.test(body);
-  }
-  if (!run.pipefail || /&&/.test(command)
-      || ops.some(([op]) => !/^(?:cat|grep|rg|sed|cut|tr|[gm]?awk|sort|uniq|head|tail)$/.test(op))) return false;
-  const i = ops.findIndex(([op, flag]) => op === "uniq" && /^(-c|--count)$/.test(flag));
-  return i > 0 && ops[i - 1][0] === "sort" && ops[i + 1]?.[0] === "sort"
-    && ops[i + 1].slice(1).some(arg => /^(-[a-zA-Z]*n[a-zA-Z]*|-k[\d,]+[a-zA-Z]*n[a-zA-Z]*|--numeric-sort)$/.test(arg));
+  const kind = frequencyRankingKind(run.executedCommand);
+  return kind === "awk" || (kind === "pipeline" && run.pipefail === true);
 }
 
 /**

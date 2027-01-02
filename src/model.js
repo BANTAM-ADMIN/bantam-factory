@@ -1258,7 +1258,12 @@ export class ModelClient {
       const message = data.choices?.[0]?.message;
       if (request.qwen4Prefix && opts.qwen4Native?.history && result.content && !result.stoppedLimit
           && message?.tool_calls?.length && message.tool_calls.every(call => call.id)) {
-        opts.qwen4Native.history.set(request.qwen4Prefix, { action: result.content, message, menu: opts.qwen4Native.menu });
+        const examplesOffered = opts.qwen4Native.examples?.length > 0
+          && request.qwen4Tools.includes("shell") && request.qwen4Tools.includes("check_python_examples");
+        opts.qwen4Native.history.set(request.qwen4Prefix, {
+          action: result.content, message, menu: opts.qwen4Native.menu,
+          ...(examplesOffered && { examplesOffered: true }),
+        });
       }
       if (request.qwen4Tools) {
         const cacheHit = data.usage?.prompt_tokens_details?.cached_tokens ?? data.timings?.cache_n;

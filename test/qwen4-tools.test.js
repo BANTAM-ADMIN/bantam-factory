@@ -357,3 +357,41 @@ test('native example checks keep the actual result and elide only the exact scri
   message.tool_calls[0].function.name='shell';
   assert.match(content('long example checker'),/\$ long example checker/);
 });
+
+test('successful native Python patch receipts remind the agent only about a still-available checker', async t => {
+  const client = new ModelClient({profile:'qwen4-native',endpoint:'http://127.0.0.1:8080',apiUrl:null});
+  client.qwen4Menus = new Map();
+  client.qwen4Menus.unsupported = true;
+  const history = new Map();
+  const actions = [...verbs, 'patch', 'replace', 'check_python_examples'];
+  const opts = {qwen4Native:{verbs:actions, thinkMode:'off', history, examples:['a.py']}};
+  const first=prompt.slice(0,prompt.indexOf('<think></think>'))+'<think>';
+  let path = 'next.py';
+  t.mock.method(globalThis, 'fetch', async () => {
+    const response = reply(['patch',{edits:[{path,old:'return 1',new:'return 2'}]}]);
+    response.choices[0].message.tool_calls[0].id='patch-id';
+    response.usage={prompt_tokens:4,completion_tokens:8};
+    return Response.json(response);
+  });
+  const result = await client.complete(first,opts);
+  assert.equal(history.size,1);
+  const receipt = [...history.values()][0];
+  assert.equal(receipt.examplesOffered,true);
+  const text = 'patched 1 edit across 1 file: next.py';
+  function view(input=text, allowed=actions, action=result.content) {
+    const next=prompt.replace('{"a":"read_file","p":"x"}',action).replace('x contains data', input);
+    return JSON.parse(client.buildRequest(next,{qwen4Native:{...opts.qwen4Native,verbs:allowed}}).body).messages.find(m=>m.role==='tool').content;
+  }
+  const hint=/\[verification\].*check_python_examples/;
+  assert.match(view(),hint);
+  assert.match(view(),/patched 1 edit across 1 file: next\.py/);
+  assert.doesNotMatch(view('ERROR: overlapping edit'),hint);
+  for (const mask of ['check_python_examples', 'shell'])
+    assert.doesNotMatch(view(text, actions.filter(v=>v!==mask)),hint);
+  assert.doesNotMatch(qwen4ToolMessages(prompt, actions)[0].content,/loop over cases/);
+  const cold = await client.complete(first, {qwen4Native:{...opts.qwen4Native, verbs:actions.slice(0,-1)}});
+  assert.doesNotMatch(view(text, actions, cold.content),hint);
+  path='notes.txt';
+  const notes = await client.complete(first,opts);
+  assert.doesNotMatch(view('patched 1 edit across 1 file: notes.txt',actions,notes.content),hint);
+});

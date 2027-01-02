@@ -63,7 +63,7 @@ function translateFields(fields, source, verb, toNative) {
 
 // The executor labels each read in an inspect batch. Reattach only uniquely
 // identified sections. A clipped or ambiguous batch keeps its aggregate receipt.
-function nativeObservations(message, action, content) {
+function nativeObservations({ message, examplesOffered }, action, content, allowed) {
   const calls = message.tool_calls;
   if (calls.length === 1) {
     // The runner's source is part of the persisted shell record. Only elide
@@ -74,6 +74,15 @@ function nativeObservations(message, action, content) {
       if (content.startsWith(prefix)) {
         content = '<observation>\n$ check_python_examples\n' + content.slice(prefix.length);
       }
+    }
+    // Remember capability at the time of this call, never infer it from
+    // project text or from a different turn's tool list. A single menu can
+    // otherwise be several edit batches away from the point of verification.
+    if (examplesOffered && allowed?.includes('check_python_examples') && allowed.includes('shell')
+        && action.a === 'patch' && calls[0].function?.name === 'patch'
+        && /^<observation>\npatched \d+ edits? across \d+ files?: /.test(content)
+        && Array.isArray(action.edits) && action.edits.some(e => typeof e?.p === 'string' && e.p.endsWith('.py'))) {
+      content = content.replace(/\n<\/observation>(\s*)$/, '\n[verification] When the edits are complete, use check_python_examples once for all edited modules.\n</observation>$1');
     }
     return [{role:'tool', tool_call_id:calls[0].id, content}];
   }
@@ -135,7 +144,7 @@ export function qwen4ToolConversation(prompt, allowed, history, menu, sharedMenu
     }
     const receipt = prefixes && history.get(prefixes[i]);
     if (receipt && receipt.action === JSON.stringify(action)) {
-      const observations = nativeObservations(receipt.message, action, next.content);
+      const observations = nativeObservations(receipt, action, next.content, allowed);
       if (observations) {
         if (menu) appendMenu(receipt.menu);
         messages.push(receipt.message, ...observations);
@@ -179,9 +188,9 @@ function qwen4SelectionRule(allowed, fileMode) {
   else if (allowed.includes('inspect') && reads.length)
     instructions.push("For independent reads, call inspect once with ops drawn from: " + reads.join(", ") + ".");
   if (allowed.includes('patch') && allowed.includes('replace') && !fileMode && allowed.includes('check_python_examples'))
-    instructions.push("Batch independent replacements in one patch of up to 16 edits. Use short, unique original text in each file. Verify the combined result with the suite or a short loop over cases.");
+    instructions.push("Batch independent replacements in one patch of up to 16 edits. Use short, unique original text in each file.");
   if (allowed.includes('check_python_examples') && allowed.includes('shell'))
-    instructions.push("After all edits, call check_python_examples once for the documented cases. Summarize the outcome briefly.");
+    instructions.push("After all edits, call check_python_examples once for the documented cases. Run any required suite too. Summarize the outcome briefly.");
   if (allowed.includes('query')) instructions.push("Call query on its own turn.");
   if (allowed.includes('parallel_files') && allowed.includes('shell'))
     instructions.push("Run the requested check directly in the workspace. Omit cd.");

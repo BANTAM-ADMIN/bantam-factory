@@ -113,7 +113,10 @@ function outputScopes(sentence) {
   for (const clause of sentence.split(NEXT_OUTPUT)) {
     const before = clause.split(/\bcontaining\b/i, 1)[0];
     if (!OUTPUT_VERB.test(before) || PROVIDED.test(before)) continue;
-    if (before === clause || /\.[a-z0-9]{1,8}[`"')]*\s*$/i.test(before)) scopes.push(before);
+    // A location qualifier belongs to the output, even when its
+    // description starts with "containing" and mentions other files.
+    const target = before.replace(/\s+in (?:the )?(?:(?:project|repository|repo|workspace) )?root\s*$/i, "");
+    if (before === clause || /\.[a-z0-9]{1,8}[`"')]*\s*$/i.test(target)) scopes.push(target);
   }
   return scopes;
 }
@@ -122,6 +125,9 @@ function outputScopes(sentence) {
 // output requests such as "labels.csv should be written" and output lists.
 function inputOperand(scope, start, link) {
   const lead = scope.slice(0, start).slice(-240);
+  // A leading source also precedes the output verb in "From X, create Y".
+  // An input must never count as evidence of a requested shell output.
+  if (/^\s*(?:(?:please|first)\s+)?(?:from|using|read|load|parse)\s+(?:(?:the|input|source|file|supplied|provided)\s+)*['`"(]*$/i.test(lead)) return true;
   // Run a supplied program, then save its output. An output verb later
   // in this instruction cannot make the executable another deliverable.
   if (/\b(?:run|execute|invoke)\s+[`"']?(?:(?:python(?:[23](?:\.\d+)?)?|node|ruby|bash|sh|deno(?:\s+run)?)\s+(?:-[a-zA-Z]+\s+)*)?[`"']?$/i.test(lead)) return true;
@@ -212,15 +218,49 @@ function candidates(p, workspace) {
   return out;
 }
 
-/**
- * Returns "missing" | "empty" | "untouched" | null.
- *
- * "untouched" is the case query-optimize (2026-08-21) exposed: the grader reads
- * /app/my-sql-query.sql, the image SHIPS that path as a stub, and the run was
- * developing in sol.sql. The file exists and is non-empty, so an existence check
- * passes while the deliverable was never written. A required output older than
- * the run that was asked to produce it is not a deliverable.
- */
+// Only a real current workspace file can establish authorship. A tool's text,
+// a matching basename, or the contents of an old read are insufficient.
+function matchesFileReceipt(turn, target, samePath) {
+  const fingerprints = turn.workspaceCoherence?.fingerprints;
+  if (!fingerprints || typeof fingerprints !== "object" || Array.isArray(fingerprints)) return false;
+  const matching = Object.entries(fingerprints).filter(([file]) => samePath(file));
+  if (matching.length !== 1 || !/^file:\d+:\d+:[a-f0-9]{64}$/.test(matching[0][1])) return false;
+  const stat = fs.lstatSync(target);
+  if (!stat.isFile() || stat.size === 0 || stat.size > 64 * 1024 * 1024) return false;
+  const bytes = fs.readFileSync(target);
+  const current = `file:${stat.mode}:${bytes.length}:${crypto.createHash("sha256").update(bytes).digest("hex")}`;
+  return current === matching[0][1];
+}
+
+// Count a named shell output for the empty-work gate. Command success is
+// evidence of authorship here, never a passing verification. A shell edit
+// invalidates prior checks by design. Its original completion is still known.
+export function hasCurrentShellOutput(turns, task, workspace) {
+  if (!workspace || !Array.isArray(turns) || !turns.some(t => t?.shellChangedPaths?.length)) return false;
+  try {
+    const root = fs.realpathSync(workspace);
+    for (const file of requiredOutputPaths(task)) {
+      const rel = file.replace(/^\/(?:app|workspace)\//, "");
+      if (!rel || path.isAbsolute(rel) || rel.split(/[\\/]/).includes("..")) continue;
+      const target = path.resolve(root, rel);
+      const samePath = name => typeof name === "string" && name.length > 0
+        && path.resolve(root, name) === target;
+      for (let i = turns.length - 1; i >= 0; i--) {
+        const turn = turns[i];
+        if (turn?.workspaceCoherence?.pendingPaths?.some(samePath)) break;
+        if (!turn?.shellChangedPaths?.some(samePath)) continue;
+        const exec = turn.shellExecution;
+        if (exec?.exitCode !== 0 || exec.error || exec.blocked || exec.timedOut || exec.interrupted
+            || exec.bufferExceeded || exec.workspaceReadOnly || turn.controllerStop
+            || turn.shellScopeRollback?.violations?.length || turn.shellScopeRollback?.restored?.some(samePath)) break;
+        if (fs.realpathSync(target) === target && matchesFileReceipt(turn, target, samePath)) return true;
+        break;
+      }
+    }
+  } catch { /* Missing or uninspectable files cannot establish a current write. */ }
+  return false;
+}
+
 // Resume starts a new wall clock, not a new authorship history. Reuse the
 // controller's successful edit outcome plus its SAME-turn byte fingerprint;
 // an action, a claimed write, or a later read snapshot does not establish this.
@@ -242,20 +282,21 @@ function recordedCurrentEdit(turns, full, workspace) {
       if (edit.applied !== true || edit.reason !== "applied" || turn.editApplied === false
           || turn.controllerStop || turn.shellScopeRollback?.violations?.length
           || edit.invalidated || edit.blocked) return false;
-      const fingerprints = turn.workspaceCoherence?.fingerprints;
-      if (!fingerprints || typeof fingerprints !== "object" || Array.isArray(fingerprints)) return false;
-      const matching = Object.entries(fingerprints).filter(([file]) => samePath(file));
-      if (matching.length !== 1 || !/^file:\d+:\d+:[a-f0-9]{64}$/.test(matching[0][1])) return false;
-      const stat = fs.lstatSync(target);
-      if (!stat.isFile() || stat.size === 0 || stat.size > 64 * 1024 * 1024) return false;
-      const bytes = fs.readFileSync(target);
-      const current = `file:${stat.mode}:${bytes.length}:${crypto.createHash("sha256").update(bytes).digest("hex")}`;
-      return current === matching[0][1];
+      return matchesFileReceipt(turn, target, samePath);
     }
   } catch { /* Unknown provenance cannot waive the old-mtime finding. */ }
   return false;
 }
 
+/**
+ * Returns "missing" | "empty" | "untouched" | null.
+ *
+ * "untouched" is the case query-optimize (2026-08-21) exposed: the grader reads
+ * /app/my-sql-query.sql, the image SHIPS that path as a stub, and the run was
+ * developing in sol.sql. The file exists and is non-empty, so an existence check
+ * passes while the deliverable was never written. A required output older than
+ * the run that was asked to produce it is not a deliverable.
+ */
 function problem(p, workspace, runStartedAt, turns) {
   try {
     let sawEmpty = false;
@@ -278,6 +319,47 @@ function problem(p, workspace, runStartedAt, turns) {
   }
 }
 
+// Validate only a literal count attached to a named output. A list of
+// values in prose can be comma-separated even when the file must be lines.
+const LINE_WORDS = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"];
+function requestedLines(task, file) {
+  if (!/\bexactly\s+\w+\s+lines?\b/i.test(task)) return null;
+  const counts = new Set();
+  for (const hit of task.matchAll(new RegExp(PATH_RE.source, "g"))) {
+    if (hit[1] !== file) continue;
+    const tail = task.slice(hit.index + hit[0].length, hit.index + hit[0].length + 148);
+    const count = /^[`"')]*(?:\s+in (?:the )?(?:(?:project|repository|repo|workspace) )?root)?\s+(?:with|containing|must contain)\s+exactly\s+(\w+)\s+lines?\b(?!\s+(?:per|each|of code|starting|beginning|matching|for each)\b)/i.exec(tail)?.[1];
+    if (!count) continue;
+    const n = /^[1-9]\d{0,4}$/.test(count) ? Number(count) : LINE_WORDS.indexOf(count.toLowerCase());
+    if (n > 0) counts.add(n);
+  }
+  return counts.size === 1 ? [...counts][0] : null;
+}
+
+// Text-only and bounded. Never follow a link or read outside this workspace
+// to decide whether a closing summary needs a correction.
+function observedLines(workspace, file) {
+  if (path.isAbsolute(file) || file.split("/").includes("..")) return null;
+  let fd;
+  try {
+    const root = fs.realpathSync(workspace);
+    const full = path.resolve(root, file);
+    const rel = path.relative(root, full);
+    if (rel.startsWith("..") || path.isAbsolute(rel) || fs.realpathSync(full) !== full) return null;
+    const max = 128 * 1024;
+    if (!fs.lstatSync(full).isFile()) return null;
+    fd = fs.openSync(full, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK | fs.constants.O_NOFOLLOW);
+    const st = fs.fstatSync(fd);
+    if (!st.isFile() || st.size > max || st.size === 0) return null;
+    const data = Buffer.alloc(st.size + 1);
+    if (fs.readSync(fd, data, 0, data.length, 0) !== st.size) return null;
+    const text = data.subarray(0, st.size);
+    if (text.includes(0)) return null;
+    return text.toString("utf8").replace(/\r\n?/g, "\n").replace(/\n$/, "").split("\n").length;
+  } catch { return null; }
+  finally { if (fd !== undefined) fs.closeSync(fd); }
+}
+
 /**
  * Refuse a done while a file the task named as output is absent or empty.
  * Bounded like every gate; a task that names no output path never evaluates.
@@ -295,7 +377,18 @@ export function missingOutputsObjection(turns, alreadyRejected = 0, opts = {}) {
     const why = problem(p, workspace, runStartedAt, turns);
     if (why) bad.push(`${p} (${why})`);
   }
-  if (!bad.length) return null;
+  if (!bad.length) {
+    for (const file of required) {
+      const n = requestedLines(String(task), file);
+      if (n === null) continue;
+      const actual = observedLines(workspace, file);
+      if (actual !== null && actual !== n) {
+        return `${file} contains ${actual} line${actual === 1 ? "" : "s"}. The request requires exactly ${n}. `
+          + "Correct the line breaks in the saved file. Verify its contents and count the lines before finishing.";
+      }
+    }
+    return null;
+  }
   // If EVERY named path is missing the task may simply not be output-shaped and
   // the extraction may have misread it; still worth saying, but say it softly.
   const all = bad.length === required.length;

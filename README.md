@@ -156,12 +156,15 @@ Me:   {"a":"done","summary":"Fixed auth bug. Tests pass."}
 
 ## 🛠️ Available Actions
 
+See [Making and checking several edits](docs/VERIFIED-EDITS.md) for batch repairs,
+Python examples, saved outputs and when a full test run is still required.
+
 | Action | Description |
 |---|---|
 | `read_file` | Read a file |
 | `write_file` | Create/overwrite a file |
 | `replace` | Edit by exact match |
-| `patch` | Apply a diff |
+| `patch` | Apply up to 16 exact replacements together, or none if validation fails |
 | `search` | Regex code search |
 | `query` | Semantic code query |
 | `inspect` | Batch read-only ops |

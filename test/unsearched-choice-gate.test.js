@@ -105,3 +105,26 @@ test("SEAM: the real done-gate chain reaches it", async () => {
   assert.ok(d, "chain produced no decision");
   assert.equal(d.gate, "unsearched_choice");
 });
+
+test("verified shell frequency rankings count as enumeration, viewers and masked failures do not", () => {
+  const pipeline = "grep open agents.log | cut -f2 | sort | uniq -c | sort -rn | head -n 2";
+  const awk = "awk '{ counts[$1]++ } END {for (item in counts) print counts[item],item}' events";
+  const search = (command, overrides) => ranASearch([{
+    action: { a: "shell", c: pipeline },
+    shellExecution: { executedCommand: command, exitCode: 0, pipefail: true, ...overrides },
+  }], () => false);
+  assert.ok(search(pipeline));
+  assert.ok(search("cd records && " + pipeline));
+  assert.ok(search(awk));
+  for (const command of [
+    "wc -l events", "awk '{print $1}' events", "echo '" + pipeline + "'",
+    "false || " + pipeline, "cat <<'EOF'\n" + pipeline + "\nEOF",
+    "echo test | sort | uniq -c | sort -n", "cat events | sort | uniq -c | sort",
+    "cat events | sort | uniq -c | sort -n ; true", "cat events && sort && uniq -c && sort -n",
+  ]) assert.equal(search(command), false, command);
+  for (const flags of [
+    { pipefail: false }, { exitCode: 1 }, { timedOut: true }, { error: "failed" },
+    { interrupted: true }, { bufferExceeded: true }, { blocked: true }, { signal: "SIGTERM" },
+    { executedCommand: undefined },
+  ]) assert.equal(search(pipeline, flags), false);
+});

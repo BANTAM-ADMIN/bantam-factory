@@ -8,6 +8,21 @@ const verbs = ['list_dir','read_file','write_file','shell','inspect','done'];
 const prompt = '<|im_start|>system\nReasoning effort is set to off.<|im_end|>\n<|im_start|>system\nHonor local instructions.<|im_end|>\n<|im_start|>user\nTask: read x<|im_end|>\n<|im_start|>assistant\n<think></think>{"a":"read_file","p":"x"}<|im_end|>\n<|im_start|>user\n<observation>\nx contains data\n</observation><|im_end|>\n<|im_start|>user\nNew user instruction.<|im_end|>\n<|im_start|>assistant\n<think></think>';
 const reply = (...calls) => ({choices:[{message:{tool_calls:calls.map(([name,args])=>({function:{name,arguments:JSON.stringify(args)}}))},finish_reason:'tool_calls'}]});
 
+test('native shell tells the model where commands start without rewriting them', () => {
+  for (const lean of [true, false]) {
+    const tool = qwen4Tools(['shell'], lean)[0].function;
+    const { properties, required } = tool.parameters;
+    assert.match(properties.command.description, /workspace root.*relative paths/);
+    assert.deepEqual(required, ['command']);
+    assert.equal(properties.command.minLength, 1);
+  }
+  for (const command of ['python -m unittest', 'cd src && ls', 'cd /tmp && ls']) {
+    // Preserve the actual request so the executor still applies the workspace guard.
+    const raw = qwen4ToolAction(reply(['shell', { command }]), ['shell']);
+    assert.deepEqual(JSON.parse(raw), { a: 'shell', c: command });
+  }
+});
+
 test('directory listings accept the native empty-root spelling while file paths stay required', () => {
   const tools = qwen4Tools(verbs);
   assert.equal(tools[0].function.parameters.properties.path.minLength, 1);
@@ -259,4 +274,27 @@ test('adaptive last resort drops old schemas before fitting a bounded reply, wit
   await assert.rejects(client.complete(prompt,{qwen4Native:{...retry,thinkMode:'always'}}),{code:'context_overflow'});
   assert.equal(sent.length,2);
   assert.deepEqual(counts,[]);
+});
+
+test('batching advice matches the patch action actually available on this turn', () => {
+  const actions = [...verbs, 'patch', 'replace'];
+  const rule = set => qwen4ToolMessages(prompt, set)[0].content;
+  assert.doesNotMatch(rule(actions), /Batch independent replacements/);
+  assert.match(rule([...actions, 'check_python_examples']), /Batch independent replacements/);
+  assert.doesNotMatch(rule([...verbs, 'check_python_examples']), /Batch independent replacements/);
+  assert.doesNotMatch(rule(verbs), /Batch independent replacements/);
+  const edits = [
+    { path: 'tax.js', old: '/ 90', new: '/ 100' },
+    { path: 'time.js', old: '+ 60', new: '- 60' },
+  ];
+  const raw = qwen4ToolAction(reply(['patch', { edits }]), actions);
+  assert.deepEqual(parseAction(raw, { features: ['patch'] }).action, {
+    a: 'patch', edits: edits.map(({ path: p, ...rest }) => ({ p, ...rest })),
+  });
+});
+
+test('the workspace shell describes legal previews only when direct reading is available', () => {
+  const hint = allowed => qwen4Tools(allowed).find(t => t.function.name === 'shell').function.parameters.properties.command.description;
+  assert.match(hint(['shell', 'read_file']), /workspace root.*read_file/);
+  assert.doesNotMatch(hint(['shell']), /read_file/);
 });

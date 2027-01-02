@@ -1,0 +1,44 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { fileWorkGuidance } from "../src/logic/file-work-guidance.js";
+
+test("connect dependent stages, then check the completed outputs separately", () => {
+  const guide = fileWorkGuidance("Run this pipeline in order:\n1. Build the data.\n2) Generate an index.");
+  assert.match(guide, /&&/);
+  assert.match(guide, /separate read-only check/);
+});
+
+test("an aggregate across actual data files gets one pass and an independent check", () => {
+  const guide = fileWorkGuidance("Compute a median per region from towns.csv and save groups.json.");
+  assert.match(guide, /one pass/);
+  assert.match(guide, /assertion.*original data/);
+  for (const request of [
+    null, "Explain a pipeline", "Write two paragraphs about median income.",
+    "Run 1. format 2. validate", "Count columns in towns.csv and save towns.csv.",
+    "Export cities.csv to rows.tsv.", "Write averages.py and test.py.",
+  ]) assert.equal(fileWorkGuidance(request), "");
+});
+
+test("give batch and line hints only for matching requests", () => {
+  const batch = fileWorkGuidance("Repair the files listed here. Their docstrings contain worked examples.");
+  assert.match(batch, /parameterized/);
+  assert.equal(fileWorkGuidance("Read the files and explain the docstring examples."), "");
+  const fixed = fileWorkGuidance("Read totals from jobs.csv and write status.txt with exactly five lines.");
+  assert.match(fixed, /splitlines/);
+  assert.doesNotMatch(fileWorkGuidance("Write counts from jobs.csv to status.txt."), /splitlines/);
+});
+
+test("one rename across many references differs from independent repairs", () => {
+  const guide = fileWorkGuidance("Rename the store key throughout the project and update all callers.");
+  assert.match(guide, /single scoped refactor/);
+  assert.match(guide, /identifier boundaries/);
+  assert.equal(fileWorkGuidance("Rename the folder in my example."), "");
+  assert.equal(fileWorkGuidance("Change the code across all modules."), "");
+});
+
+test("a named exact line layout gets format guidance even without a statistical keyword", () => {
+  const text = "Write regions.tsv from members.csv with exactly three lines.";
+  assert.match(fileWorkGuidance(text), /splitlines/);
+  assert.equal(fileWorkGuidance("Explain why members.csv and regions.tsv have exactly three lines."), "");
+  assert.equal(fileWorkGuidance("Write regions.tsv from members.csv with exactly as many lines."), "");
+});

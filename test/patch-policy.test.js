@@ -37,3 +37,21 @@ test("Codex auto mode exposes guarded batching while preserving explicit setting
   }
   assert.equal(decidePatchAction(task, true, { codex: true }).reason, 'forced-on');
 });
+
+test("independent local defects expose patch only in the supported modes", () => {
+  for (const task of [
+    "Correct a separate issue per module.",
+    "Each of the 7 source files has its own configuration error. Repair them.",
+    "Every file under parsers has one faulty branch with one bug. Fix them all.",
+    "Update imports to fix one typo in each file.",
+  ]) {
+    assert.equal(decidePatchAction(task, "auto").reason, "auto-independent-multifile", task);
+    assert.equal(decidePatchAction(task, "off").enabled, false);
+  }
+  for (const task of [
+    "Read each file and report its own syntax error.",
+    "Fix a shared bug. Each file reports one error.",
+    "Fix the root cause of a crash across files.",
+    "Correct each file's spelling and explain any issues.",
+  ]) assert.equal(decidePatchAction(task, "auto").enabled, false, task);
+});

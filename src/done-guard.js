@@ -19,6 +19,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { editPaths, turnEditApplied } from "./edit-actions.js";
 import { isDeliverableRun, isInlineEvalProbe, isTestCommand } from "./logic/deliverable-signals.js";
+import { hasCurrentShellOutput } from "./logic/missing-outputs.js";
 import { extractTaskOutputPaths, sameArtifactPath } from "./progress-awareness.js";
 
 // Documentation files cannot be "exercised" by running anything; edits to them
@@ -222,8 +223,14 @@ export function emptyDoneObjection(turns, alreadyRejected = 0, opts = {}) {
   if (alreadyRejected >= maxRejections) return null;      // never trap forever
   if (!BUILD_TASK_RE.test(String(task))) return null;      // a read-only ask may end with no edits
   if ((turns || []).some((tn) => turnEditedSource(tn))) return null;
+  if (hasCurrentShellOutput(turns, task, opts.workspace)) return null;
+  // Keep the narrower historical heuristic for callers without receipts.
   const targets = extractTaskOutputPaths(task);
   if ((turns ?? []).some(t => t.shellChangedPaths?.some(p => targets.some(target => sameArtifactPath(p, target))))) return null;
+  if (turns?.some(t => t.shellChangedPaths?.length)) {
+    return "A shell command changed the workspace, but there is no confirmed edit to a requested deliverable. "
+      + "Check the requested output path and contents. Correct any missing work, then verify the result.";
+  }
 
   return "You called done, and this run has not written a single byte to the workspace. Not one edit has "
     + "landed on disk. Whatever you believe you implemented, it does not exist — you have been reading and "
@@ -348,6 +355,13 @@ function prematureDoneCore(turns, opts = {}) {
   // check. Turn ordering alone would otherwise certify the restored tree using
   // a receipt captured before that tree existed.
   if (!verificationIsCurrent(all[lastTestIdx], opts.workspaceGeneration)) {
+    if (!hasRealTests) {
+      // A previous deliverable command may be a producer. Repeating it would
+      // advance the workspace generation again and stale the next receipt.
+      return "The latest verification belongs to an earlier workspace state. Check the current files "
+        + "with a separate read-only assertion against the inputs or requirements. "
+        + "Do not regenerate the outputs in the check. Run the project suite if available.";
+    }
     return "You called done, but the latest verification belongs to an earlier workspace state. "
       + "The workspace changed or was restored after that check. Re-run the verification on the "
       + "current files before finishing. Run the check by itself, without regenerating output files"

@@ -330,7 +330,7 @@ export class ModelClient {
     }
     if (opts.actTemperature !== undefined || envActTemperature?.trim()) this.pinned.add("actTemperature");
     this.cachePrompt = opts.cachePrompt ?? true;
-    this.contextPreflightTimeoutMs = opts.contextPreflightTimeoutMs ?? 5000;
+    this.contextPreflightTimeoutMs = opts.contextPreflightTimeoutMs;
     // Opt-in chat transport (see src/chat-transport.js). `null` means the byte-
     // fidelity gate has not run yet; it runs once, on the first request, and a
     // failure pins this to false for the session.
@@ -645,12 +645,17 @@ export class ModelClient {
     const window = this.contextWindowTokens;
     if (!window || this._qwen4ContextUnsupported === this.endpoint) return;
     const { messages, tools, tool_choice, parallel_tool_calls, chat_template_kwargs, reasoning_effort, max_tokens: outputTokens } = JSON.parse(request.body);
+    // A local worker can be waking up after lending its GPU to a render.
+    // Allow the same bounded wait as Factory on the original request. Keep
+    // the remote limit and explicit overrides, even after endpoint changes.
+    const preflightMs = this.contextPreflightTimeoutMs
+      ?? (localModelEndpoint(this) ? Math.min(30_000, this.timeoutMs) : 5000);
     const post = async (route, payload) => {
       const response = await fetch(this.endpoint + route, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify(payload),
-        signal: AbortSignal.any([AbortSignal.timeout(this.contextPreflightTimeoutMs), ...(signal ? [signal] : [])]),
+        signal: AbortSignal.any([AbortSignal.timeout(preflightMs), ...(signal ? [signal] : [])]),
       });
       if (response.status === 404 || response.status === 405 || response.status === 501) {
         this._qwen4ContextUnsupported = this.endpoint;

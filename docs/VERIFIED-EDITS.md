@@ -216,6 +216,47 @@ Look at the fresh input count on the next request to measure the effect.
 The server can still discard cached input, and a smaller request does not
 guarantee a faster or more accurate result.
 
+## Keep a test for a teammate
+
+Save the `doubled` function above in `units.py`. With Python 3.9 or newer
+on the host, preview a regression test from the project root.
+
+```sh
+bantamfactory save-examples units.py
+```
+
+Read the captured arguments and expected results. The preview only
+parses source files. It does not import the project or contact a model.
+To keep the test, supply a new filename at the project root.
+
+```sh
+bantamfactory save-examples units.py --out test_units.py
+```
+
+The command refuses to replace an existing file. It captures the current
+examples once. If someone later changes both the function and its
+docstring, the saved test still checks that `doubled(4)` returns `8`.
+
+**Running the saved test executes project code.** Review it first and use
+a trusted checkout or a disposable sandbox. The test uses the Python
+standard library and runs without Bantam.
+
+```sh
+python3 -I -B test_units.py
+```
+
+One `unittest` method runs a subtest per example. A failure shows the
+module, function and arguments. To test the example above, change the
+multiplier in a scratch copy to `3`. The test should report `12 != 8`.
+
+You can list several relative Python paths or use `--workspace DIR`.
+Choose self-contained modules without package-relative imports. Export
+accepts up to 64 files, 256 KiB each and 4 MiB combined, subject to a
+command length limit. It rejects symlinks and any module without a
+supported example. The skip count covers recognized calls the parser
+could not convert. Unrecognized prose may contain further requirements.
+Keep the existing project tests and add cases for uncovered behavior.
+
 ## Working from a large source
 
 For a versioned manual, name the revision you want to implement. Ask for

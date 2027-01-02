@@ -38,14 +38,7 @@ export const examplesTool = {
 // Read literal operands from Python syntax. Never run a docstring as source.
 // Each target has to supply at least one supported case. Unsupported expressions
 // are counted and reported, never converted into green assertions.
-const runner = String.raw`import ast, pathlib, re, runpy, sys
-total = skipped = 0
-paths = sys.argv[1:]
-for rel in paths:
-    path = pathlib.Path(rel)
-    if path.resolve() != path.absolute() or not path.is_file() or path.stat().st_size > 262144:
-        raise ValueError("unsupported example path: " + rel)
-    tree = ast.parse(path.read_bytes(), filename=rel)
+export const exampleDiscovery = String.raw`    tree = ast.parse(path.read_bytes(), filename=rel)
     cases = []
     for node in tree.body:
         if not isinstance(node, ast.FunctionDef):
@@ -76,7 +69,16 @@ for rel in paths:
                 except (SyntaxError, ValueError, TypeError, IndexError):
                     skipped += 1
     if not cases:
-        raise ValueError("no supported examples in " + rel)
+        raise ValueError("no supported examples in " + rel)`;
+
+const runner = String.raw`import ast, pathlib, re, runpy, sys
+total = skipped = 0
+paths = sys.argv[1:]
+for rel in paths:
+    path = pathlib.Path(rel)
+    if path.resolve() != path.absolute() or not path.is_file() or path.stat().st_size > 262144:
+        raise ValueError("unsupported example path: " + rel)
+${exampleDiscovery}
     try:
         scope = runpy.run_path(rel)
         for name, args, kwargs, want, identity in cases:

@@ -1,0 +1,73 @@
+# Making and checking several edits
+
+Start Bantam in the project directory. The shell starts there on each call.
+Use relative paths. A directory change in one call does not carry over to
+the next.
+
+## Pick the right scope
+
+For independent defects, describe the behavior that should hold in each
+module. For example, ask Bantam to repair the documented behaviors in your
+conversion utilities, keep the public interface unchanged and run the
+existing suite.
+
+The default `BANTAM_PATCH_ACTION=auto` setting offers a guarded `patch`
+when the request describes independent changes. It can apply 1 to 16 exact
+replacements across files at once. Each old fragment must identify a single
+location in the original file, with a line number when necessary. Overlapping,
+ambiguous or out-of-scope edits can reject a batch. Read the failure and
+refresh the affected files before retrying. Several batches are separate
+transactions.
+
+For a shared bug, start with the failing behavior and find its common cause.
+For a single symbol rename, specify the project boundary, references to
+migrate and behavior to preserve. Review the diff for unrelated changes and
+look for leftover references. Run the tests that exercise the changed paths.
+
+## Check documented Python examples
+
+In native Qwen chat, the agent can call `check_python_examples` when a
+request mentions docstrings, doctests or worked examples and it has edited
+Python sources. This shortcut requires the shell tool, offline Docker and
+Python 3 in the image. It sends an ordinary shell action through the existing
+executor. It does not grant a new permission.
+
+A small module might contain this example.
+
+```python
+def doubled(n):
+    """Return twice the input. doubled(4) == 8."""
+    return n * 2
+```
+
+The check reads literal calls and comparisons in docstrings of top-level
+functions. It also understands simple one-line `>>>` calls followed by a
+literal expected value. It runs the edited modules and their functions,
+so the normal restrictions on running project code apply. The examples
+supply literal arguments. Do not rely on it for fixtures, complex doctest
+sessions, imports across packages or tests that need other services.
+
+The current scope is at most 64 eligible relative Python paths and 256 KiB
+per module. Hidden paths, links and paths with unsupported characters are
+excluded or rejected. A module with no supported examples fails the check.
+The command reports the number of examples it ran and any unsupported calls
+it recognized. A passing subset can miss a bug. Run the requested project
+suite and test boundary conditions separately.
+
+## Verify the saved result
+
+Name the deliverable and its constraints. For example, ask for a plain-text
+report with exactly two lines, one per department. Read it back and compare
+its values with the source. When generating a file changes the workspace,
+run the final check as a separate read-only action.
+
+On a completion attempt, Bantam can flag a missing or stale output. For an
+explicit line count attached to a named relative path, it can also flag a
+mismatch in small regular text files up to 128 KiB. A final newline ends
+the last record. A second trailing newline adds a blank record. The check
+handles CRLF and LF, skips binary data and does not follow symbolic links.
+
+These bounded reminders are a chance to repair the work. A final answer,
+an exit code and a passing project test each tell you something different.
+For a release, verify the saved artifact independently and keep the result
+with the version you tested.

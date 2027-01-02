@@ -149,6 +149,29 @@ The model sees the check result, including errors and skipped examples.
 Bantam omits the repeated checker source from the model’s view when it
 exactly matches the command. The original command stays in the run log.
 
+## Replace a dependency without changing behavior
+
+Check what the old helper does with intermediate values. For example,
+if a normalizer trims whitespace and then removes a prefix, reversing
+those operations can change the result for a name with leading spaces.
+Check an ordinary case and one where the order matters.
+
+For a refactor of one named Python function without a configured test
+runner, Bantam can recognize two different inputs in the same successful
+process. After the last edit, put the import and direct assertions first.
+For example, if `labels.clean` strips spaces before removing a prefix,
+try a shell check like this one.
+
+```sh
+python3 -c "from labels import clean
+assert clean('red') == 'red'
+assert clean('  tag:blue ') == 'blue'"
+```
+
+This check only covers the inputs you ran. It does not replace a project
+test suite or check what happens when users run a command. For a CLI,
+also check the output and exit status for valid and invalid arguments.
+
 ## Keep the same behavior while speeding up Python
 
 Tell Bantam which behavior matters and how to test it. For example, in

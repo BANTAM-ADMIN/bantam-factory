@@ -18,6 +18,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { editPaths, turnEditApplied } from "./edit-actions.js";
+import { functionTarget, sufficientFunctionChecks } from "./logic/python-function-surface.js";
 import { isDeliverableRun, isInlineEvalProbe, isTestCommand } from "./logic/deliverable-signals.js";
 import { hasCurrentShellOutput } from "./logic/missing-outputs.js";
 import { extractTaskOutputPaths, sameArtifactPath } from "./progress-awareness.js";
@@ -556,7 +557,8 @@ const EXIT_CAPTURE_RE = /\$\?|--check-exit|set -e/;
  * baseline capture was a single invocation. Scoped to refactor-shaped tasks
  * with NO configured verifier — where a real suite exists, suite-green is the
  * contract. Requires, after the last edit, at least two DISTINCT deliverable
- * invocations with exit-code capture.
+ * invocations with exit-code capture. For a single named Python function,
+ * two distinct direct assertions can exercise that function in one process.
  */
 export function refactorSurfaceObjection(turns, alreadyRejected = 0, opts = {}) {
   const { task = "", verifierConfigured = true, maxRejections = 1 } = opts;
@@ -567,6 +569,12 @@ export function refactorSurfaceObjection(turns, alreadyRejected = 0, opts = {}) 
   let lastEditIdx = -1;
   all.forEach((tn, i) => { if (turnEditedSource(tn)) lastEditIdx = i; });
   if (lastEditIdx === -1) return null;
+
+  const target = functionTarget(task, all);
+  if (target) {
+    if (sufficientFunctionChecks(all.slice(lastEditIdx + 1), target, opts.workspaceGeneration)) return null;
+    return `Check the function after the last edit. In one direct Python invocation, import ${target.name} from ${target.module} and assert expected returns for two different inputs, including a boundary case. Compare with the original behavior and honor any required tests.`;
+  }
 
   const shapes = new Set();
   all.forEach((tn, i) => {
